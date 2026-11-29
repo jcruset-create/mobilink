@@ -8,6 +8,7 @@ import '../services/preferencias.dart';
 import '../services/session.dart';
 import '../services/tracker.dart';
 import '../theme.dart';
+import '../widgets/version_app.dart';
 import 'inbox_screen.dart';
 
 /// Acceso del operario: código de taller (lo facilita la central), su usuario
@@ -254,9 +255,9 @@ class _LoginScreenState extends State<LoginScreen> {
                     style: TextStyle(color: AppColors.textMuted, fontSize: 12),
                   ),
                   const SizedBox(height: 8),
-                  const Text('Versión $kAppVersion',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
+                  // La versión instalada de verdad, no la constante que
+                  // escribe la CI: ver widgets/version_app.dart.
+                  const Center(child: VersionApp(tamano: 12)),
                 ],
               ),
             ),
