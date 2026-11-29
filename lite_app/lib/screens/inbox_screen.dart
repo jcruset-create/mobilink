@@ -11,6 +11,7 @@ import '../services/session.dart';
 import '../services/tracker.dart';
 import '../theme.dart';
 import '../widgets/plate_badge.dart';
+import '../widgets/version_app.dart';
 import 'assistance_screen.dart';
 import 'login_screen.dart';
 import 'profile_screen.dart';
@@ -217,12 +218,22 @@ class _InboxScreenState extends State<InboxScreen> with WidgetsBindingObserver {
               semanticLabel: 'Mobilink Assist Lite',
             ),
             const SizedBox(width: 10),
+            // El taller y, debajo, la versión instalada: a la derecha del
+            // logotipo hay sitio de sobra y así se sabe de un vistazo si la
+            // tablet está al día, sin entrar en Perfil.
             Flexible(
-              child: Text(
-                widget.session.workshopName,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, color: AppColors.textMuted),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.session.workshopName,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13, color: AppColors.textMuted),
+                  ),
+                  const VersionApp(tamano: 10),
+                ],
               ),
             ),
           ],

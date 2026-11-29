@@ -13,6 +13,7 @@ import '../services/queue.dart';
 import '../services/session.dart';
 import '../services/tracker.dart';
 import '../theme.dart';
+import '../widgets/version_app.dart';
 import 'login_screen.dart';
 
 /// Perfil, permisos del dispositivo, estado de la cola offline y cierre de
@@ -291,7 +292,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ListTile(
           leading: const Icon(Icons.info_outline),
           title: const Text('Versión'),
-          subtitle: const Text('Mobilink Assist Lite $kAppVersion'),
+          subtitle: const Row(children: [
+            Text('Mobilink Assist Lite '),
+            VersionApp(tamano: 13),
+          ]),
         ),
         const SizedBox(height: 16),
         Padding(
