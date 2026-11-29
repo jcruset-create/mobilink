@@ -1,15 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../avisos.dart';
 import '../models/job.dart';
 import '../nombres.dart';
 import '../services/api_service.dart';
 import '../services/biometria.dart';
 import '../services/offline_store.dart';
 import '../services/preferencias.dart';
+import '../services/push.dart';
 import '../theme.dart';
 import '../widgets/bloqueo_inactividad.dart';
 import '../widgets/boton_pausa.dart';
 import '../widgets/version_app.dart';
 import '../workshops.dart';
+import 'aviso_screen.dart';
 import 'login_screen.dart';
 import 'task_detail_screen.dart';
 import 'create_task_screen.dart';
@@ -24,8 +30,15 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Job> _jobs = [];
+
+  // ── Avisos: trabajo nuevo y mensajes de la oficina ──
+  Timer? _timerAvisos;
+  StreamSubscription<Map<String, dynamic>>? _subPush;
+  List<MensajeApp> _mensajes = [];
+  final Set<int> _mensajesEnsenados = {};
+  bool _avisando = false;
   bool _loading = true;
   String? _error;
   String _tallerFilter = 'all'; // 'all' | id de taller
@@ -36,7 +49,124 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _load();
     _cargarBiometria();
+    WidgetsBinding.instance.addObserver(this);
+    _iniciarAvisos();
   }
+
+  @override
+  void dispose() {
+    _timerAvisos?.cancel();
+    _subPush?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Al volver a la app, lo que haya llegado mientras tanto.
+    if (state == AppLifecycleState.resumed) _comprobarAvisos();
+  }
+
+  /// Avisos: se pregunta al servidor cada 15 segundos (y al volver a la app,
+  /// y al llegar un push). Con push configurado suena también con la app
+  /// cerrada; sin él, mientras está abierta.
+  void _iniciarAvisos() {
+    Future<void>.delayed(const Duration(seconds: 2), _comprobarAvisos);
+    _timerAvisos = Timer.periodic(const Duration(seconds: 15), (_) => _comprobarAvisos());
+    Push.init().then((_) {
+      final t = Push.token;
+      if (t != null) widget.api.registrarTokenPush(t);
+    });
+    _subPush = Push.eventos.listen((_) => _comprobarAvisos());
+  }
+
+  String get _claveVistos => 'avisos_trabajos_vistos_${normalizaNombre(widget.api.techName)}';
+
+  Future<void> _comprobarAvisos() async {
+    if (_avisando || !mounted) return;
+    _avisando = true;
+    try {
+      // 1) Trabajos nuevos.
+      List<Job>? jobs;
+      try {
+        jobs = await widget.api.getJobs();
+      } catch (_) {
+        jobs = null;
+      }
+      if (jobs != null && mounted) {
+        setState(() => _jobs = jobs!);
+        final prefs = await SharedPreferences.getInstance();
+        final guardados = prefs.getStringList(_claveVistos);
+        final vistos = (guardados ?? <String>[]).toSet();
+        final mios = jobs.where((j) => j.isActive && estaAsignado(j.assignedNames, widget.api.techName));
+        if (guardados == null) {
+          // Primera vez en este móvil: lo que ya tiene no es nuevo.
+          await prefs.setStringList(_claveVistos, mios.map(claveDeTrabajo).toList());
+        } else {
+          for (final j in trabajosNuevos(vistos, jobs, widget.api.techName)) {
+            if (!mounted) return;
+            vistos.add(claveDeTrabajo(j));
+            final lista = vistos.toList();
+            await prefs.setStringList(_claveVistos, lista.length > 200 ? lista.sublist(lista.length - 200) : lista);
+            final papel = papelEnTrabajo(j, widget.api.techName);
+            final otros = companeros(j, widget.api.techName);
+            final ver = await Navigator.of(context).push<bool>(MaterialPageRoute(
+              fullscreenDialog: true,
+              builder: (_) => AvisoScreen(
+                tipo: TipoAviso.trabajo,
+                titulo: 'Trabajo nuevo',
+                matricula: j.plate,
+                texto: [if (j.reason.isNotEmpty) j.reason.split('.').first, if (j.customerName.isNotEmpty) j.customerName]
+                    .join(' · '),
+                detalle: 'Eres $papel${otros.isEmpty ? '' : ' · ${papel == 'Responsable' ? 'Apoyo' : 'Con'}: ${otros.join(', ')}'}',
+                botonPrincipal: 'Ver la tarea',
+                botonSecundario: 'Más tarde',
+              ),
+            ));
+            if (ver == true && mounted) {
+              final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(
+                builder: (_) => TaskDetailScreen(api: widget.api, job: j, esSupervisor: widget.esSupervisor),
+              ));
+              if (changed == true) _load();
+            }
+          }
+        }
+      }
+
+      // 2) Mensajes de la oficina.
+      final mensajes = await widget.api.getMensajes();
+      if (mensajes != null && mounted) {
+        setState(() => _mensajes = mensajes);
+        for (final m in mensajesPorAvisar(mensajes, _mensajesEnsenados)) {
+          if (!mounted) return;
+          _mensajesEnsenados.add(m.id);
+          final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+            fullscreenDialog: true,
+            builder: (_) => AvisoScreen(
+              tipo: m.urgente ? TipoAviso.urgente : TipoAviso.mensaje,
+              titulo: m.urgente ? 'URGENTE · ${m.autor}' : 'Mensaje de ${m.autor}',
+              texto: m.texto,
+              botonPrincipal: m.urgente ? 'Recibido' : 'Leído',
+              botonSecundario: m.urgente ? null : 'Más tarde',
+            ),
+          ));
+          if (ok == true) await _marcarLeido(m);
+        }
+      }
+    } finally {
+      _avisando = false;
+    }
+  }
+
+  Future<void> _marcarLeido(MensajeApp m) async {
+    final ok = await widget.api.marcarMensajeLeido(m.id);
+    if (!ok || !mounted) return;
+    setState(() {
+      _mensajes = _mensajes.map((x) => x.id == m.id ? x.leidoAhora() : x).toList();
+    });
+  }
+
+  int get _sinLeer => _mensajes.where((m) => !m.leido).length;
 
   Future<void> _load() async {
     setState(() {
@@ -128,6 +258,23 @@ class _HomeScreenState extends State<HomeScreen> {
       // Recepción la ve cualquier operario, no sólo el supervisor: el que
       // recibe el coche en el patio normalmente no lo es.
       const Tab(text: 'Recepción'),
+      // Los mensajes de la oficina, con cuántos hay sin leer.
+      Tab(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Mensajes'),
+            if (_sinLeer > 0) ...[
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(color: AppColors.primary, borderRadius: BorderRadius.circular(10)),
+                child: Text('$_sinLeer', style: const TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ],
+        ),
+      ),
       if (widget.esSupervisor) const Tab(text: 'Gestión'),
     ];
 
@@ -215,6 +362,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     anchoTablet,
                   ),
                   _panelRecepcion(),
+                  _panelMensajes(),
                   if (widget.esSupervisor) _buildGestion(anchoTablet),
                 ],
               ),
@@ -222,6 +370,55 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
       ),
+      ),
+    );
+  }
+
+  /// Pestaña de mensajes: el historial de lo que ha mandado la oficina.
+  Widget _panelMensajes() {
+    if (_mensajes.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'No hay mensajes de la oficina.\nCuando llegue uno, sonará y saldrá en pantalla.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.textMuted),
+          ),
+        ),
+      );
+    }
+    String hora(int ms) {
+      final d = DateTime.fromMillisecondsSinceEpoch(ms);
+      final hoy = DateTime.now();
+      final hh = '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+      final mismoDia = d.year == hoy.year && d.month == hoy.month && d.day == hoy.day;
+      return mismoDia ? hh : '${d.day}/${d.month} $hh';
+    }
+
+    return RefreshIndicator(
+      onRefresh: _comprobarAvisos,
+      child: ListView.separated(
+        itemCount: _mensajes.length,
+        separatorBuilder: (_, __) => const Divider(height: 1),
+        itemBuilder: (_, i) {
+          final m = _mensajes[i];
+          return ListTile(
+            tileColor: m.leido ? null : const Color(0x331E3A8A),
+            leading: Text(m.urgente ? '🚨' : '✉️', style: const TextStyle(fontSize: 22)),
+            title: Text(m.texto, style: TextStyle(fontWeight: m.leido ? FontWeight.normal : FontWeight.bold)),
+            subtitle: Text(
+              '${m.autor} · ${hora(m.createdAtMs)} · '
+              '${m.leido ? (m.urgente ? 'Recibido ${hora(m.leidoAtMs!)}' : 'leído') : 'sin leer'}',
+            ),
+            trailing: m.leido
+                ? null
+                : TextButton(
+                    onPressed: () => _marcarLeido(m),
+                    child: Text(m.urgente ? 'Recibido' : 'Leído'),
+                  ),
+          );
+        },
       ),
     );
   }

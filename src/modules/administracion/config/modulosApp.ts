@@ -336,6 +336,7 @@ export const MODULOS_APP: ModuloApp[] = [
       // WorkPlannerApp.tsx): lo que se desmarca aquí desaparece de allí.
       { key: "recepciones", label: "Recepción vehículos" },
       { key: "salidas", label: "Salidas de taller" },
+      { key: "mensajes", label: "Mensajes a la app del taller" },
       { key: "partes", label: "Partes de trabajo" },
       { key: "pedidos", label: "Pedidos ERP" },
       { key: "plantillas", label: "Plantillas de checklist" },

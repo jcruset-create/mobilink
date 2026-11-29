@@ -1,7 +1,7 @@
 name: taller_app
 description: "WorkPlanner Taller — tareas del técnico en la tablet del taller"
 publish_to: "none"
-version: 1.0.8+297
+version: 1.0.9+298
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
@@ -20,6 +20,12 @@ dependencies:
   # local_auth pide el Face ID / huella al sistema; flutter_secure_storage
   # guarda el PIN en el llavero, no en preferencias. Como en Assist lite.
   local_auth: ^3.0.1
+  # Sonido de los avisos (trabajo nuevo y mensajes de la oficina).
+  audioplayers: ^6.1.0
+  # Avisos push con la app cerrada. Sin google-services.json /
+  # GoogleService-Info.plist la app sigue funcionando: avisa solo abierta.
+  firebase_core: ^3.6.0
+  firebase_messaging: ^15.1.3
   flutter_secure_storage: ^10.3.1
   package_info_plus: ^8.0.0
   url_launcher: ^6.3.0
@@ -36,3 +42,5 @@ flutter:
     # Logotipo de la cabecera. Va con transparencia y el texto en blanco: está
     # hecho para el fondo oscuro de la app, no sirve sobre claro.
     - assets/logo-workplanner.png
+    # Los sonidos de los avisos: timbre corto y alarma de los urgentes.
+    - assets/sonidos/

@@ -226,6 +226,7 @@ import { resolverRolDelPanel, type RolResuelto } from "./core/rolDelPanel.ts";
 import { TIPO_SALIDA, esMotivoDeSalida, pasoDeSalida, validarSalida } from "../src/modules/salidasTaller.ts";
 import { pasoDeOtfGps, otfSigueEnCurso } from "../src/modules/seguimientoOtf.ts";
 import { normalizarBloqueos } from "../src/modules/bloqueosDeArea.ts";
+import { destinatarios as destinatariosMensaje, nombresDe, nuevosEnTrabajo, validarMensaje } from "../src/modules/mensajesOperario.ts";
 import { AJUSTES_POR_DEFECTO, normalizarAjustes, type AjustesWorkplanner } from "../src/modules/ajustesWorkplanner.ts";
 import { siguienteReferencia } from "./cobros/referencias.ts";
 import { saveCaptureAnalysis, reconcileCaptureAiStatus } from "./core/whatsappCapture.ts";
@@ -1409,6 +1410,62 @@ async function sendFcmNotification(techName: string, title: string, body: string
     });
   } catch (error) {
     console.error("sendFcmNotification error:", error);
+  }
+}
+
+/**
+ * Aviso push a la app del TALLER (no a la de Assist: va a "tallerFcmToken").
+ * Solo identificadores en `data`; la app descarga el detalle con su sesión.
+ * Nunca lanza: si el técnico no tiene la app con avisos, la verá al abrirla.
+ */
+async function avisarAppTaller(
+  techName: string,
+  title: string,
+  body: string,
+  data: Record<string, string>,
+  urgente = false
+) {
+  try {
+    const r = await db.query(`SELECT "tallerFcmToken" FROM techs WHERE name = $1 LIMIT 1`, [techName]);
+    const token = r.rows[0]?.tallerFcmToken;
+    if (!token) return;
+    const accessToken = await getFcmAccessToken();
+    if (!accessToken) return;
+    await fetch(`https://fcm.googleapis.com/v1/projects/sea-tarragona/messages:send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({
+        message: {
+          token,
+          notification: { title, body },
+          data,
+          android: { priority: "high", notification: { sound: "default", channel_id: urgente ? "urgente" : "avisos" } },
+          apns: { payload: { aps: { sound: "default", "interruption-level": urgente ? "time-sensitive" : "active" } } },
+        },
+      }),
+    });
+  } catch (e) {
+    console.warn("avisarAppTaller error:", (e as any)?.message ?? e);
+  }
+}
+
+/** Avisa de «trabajo nuevo» a quien acaba de entrar en un trabajo activo. */
+function avisarTrabajoNuevo(antes: any | null, despues: any) {
+  const nuevos = nuevosEnTrabajo(
+    antes ? { status: antes.status, assignedNames: nombresDe(antes.assignedNames) } : null,
+    { status: despues.status, assignedNames: nombresDe(despues.assignedNames) }
+  );
+  if (nuevos.length === 0) return;
+  const todos = nombresDe(despues.assignedNames);
+  const operacion = String(despues.quickEntryLabel || despues.template || "Trabajo").trim();
+  for (const nombre of nuevos) {
+    const papel = todos[0] === nombre ? "Responsable" : "Apoyo";
+    void avisarAppTaller(
+      nombre,
+      `🔧 Trabajo nuevo · ${despues.plate}`,
+      `${operacion} · ${papel}`,
+      { type: "trabajo_nuevo", jobId: String(despues.id) }
+    );
   }
 }
 
@@ -3706,7 +3763,7 @@ app.post("/api/jobs", requireSupervisorRole, async (req, res) => {
 
     const existingResult = await db.query(
       `
-        SELECT id, plate, status
+        SELECT id, plate, status, "assignedNames"
         FROM jobs
         WHERE id = $1
         LIMIT 1
@@ -3873,6 +3930,8 @@ if (interruptedMaintenanceTasks.length > 0) {
       ]
     );
 
+    // Aviso a la app del taller de quien acaba de entrar en un trabajo activo.
+    avisarTrabajoNuevo(existingResult.rows[0] ?? null, result.rows[0]);
     res.json(normalizeJobRow(result.rows[0]));
   } catch (error) {
     console.error("POST /api/jobs error:", error);
@@ -3895,6 +3954,9 @@ app.put("/api/jobs/:id", requireSupervisorRole, async (req, res) => {
     if (!incomingPlate) {
       return res.status(400).json({ error: "La matrícula es obligatoria" });
     }
+
+    // Cómo estaba, para avisar solo a quien entra nuevo en el trabajo.
+    const antesPut = (await db.query(`SELECT status, "assignedNames" FROM jobs WHERE id = $1`, [id])).rows[0] ?? null;
 
     const assignedNames = Array.isArray(job.assignedNames)
       ? job.assignedNames
@@ -4010,6 +4072,7 @@ app.put("/api/jobs/:id", requireSupervisorRole, async (req, res) => {
       ]
     );
 
+    if (result.rows[0]) avisarTrabajoNuevo(antesPut, result.rows[0]);
     res.json(normalizeJobRow(result.rows[0]));
   } catch (error) {
     console.error("PUT /api/jobs/:id error:", error);
@@ -4275,6 +4338,160 @@ app.get("/api/taller-operator/me", requireTallerOperator, async (req, res) => {
   } catch (error) {
     console.error("GET /api/taller-operator/me error:", error);
     res.status(500).json({ error: "Error obteniendo operario" });
+  }
+});
+
+/* =========================================================
+   MENSAJES AL OPERARIO (WorkPlanner → Mensajes ↔ app del taller)
+   La lógica de a quién y qué se puede enviar está en
+   src/modules/mensajesOperario.ts.
+========================================================= */
+
+async function mensajesConDestinos(where: string, params: unknown[]) {
+  const m = await db.query(
+    `SELECT id, "workshopId", autor, texto, urgente, "createdAtMs" FROM mensajes_operario ${where}
+      ORDER BY "createdAtMs" DESC LIMIT 100`,
+    params
+  );
+  const ids = m.rows.map((r: any) => Number(r.id));
+  const d = ids.length
+    ? await db.query(
+        `SELECT "mensajeId", "techName", "entregadoAtMs", "leidoAtMs" FROM mensajes_operario_destino
+          WHERE "mensajeId" = ANY($1) ORDER BY "techName"`,
+        [ids]
+      )
+    : { rows: [] as any[] };
+  return m.rows.map((r: any) => ({
+    id: Number(r.id),
+    workshopId: r.workshopId ?? null,
+    autor: r.autor,
+    texto: r.texto,
+    urgente: r.urgente === true,
+    createdAtMs: Number(r.createdAtMs),
+    destinos: d.rows
+      .filter((x: any) => Number(x.mensajeId) === Number(r.id))
+      .map((x: any) => ({
+        techName: x.techName,
+        entregadoAtMs: x.entregadoAtMs != null ? Number(x.entregadoAtMs) : null,
+        leidoAtMs: x.leidoAtMs != null ? Number(x.leidoAtMs) : null,
+      })),
+  }));
+}
+
+// Oficina: enviar un mensaje a uno, a varios o a todos los del taller.
+app.post("/api/mensajes-operario", requireSupervisorRole, async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const v = validarMensaje(body.texto, body.para);
+    if ("error" in v) return res.status(400).json({ error: v.error });
+    const workshopId = String(body.workshopId ?? "").trim() || null;
+    const t = await db.query(`SELECT name, activo, "workshopId" FROM techs`);
+    const para = destinatariosMensaje(body.para, t.rows, workshopId);
+    if (para.length === 0) return res.status(400).json({ error: "Ninguno de los elegidos está de alta." });
+    const urgente = body.urgente === true;
+    const autor = String(req.headers["x-user-name"] ?? "").trim() || "Oficina";
+    const ahora = Date.now();
+    const m = await db.query(
+      `INSERT INTO mensajes_operario ("workshopId", autor, texto, urgente, "createdAtMs")
+       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [workshopId, autor, v.texto, urgente, ahora]
+    );
+    const id = Number(m.rows[0].id);
+    for (const nombre of para) {
+      await db.query(
+        `INSERT INTO mensajes_operario_destino ("mensajeId", "techName") VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+        [id, nombre]
+      );
+      void avisarAppTaller(
+        nombre,
+        urgente ? `🚨 URGENTE · ${autor}` : `✉️ ${autor}`,
+        v.texto,
+        { type: "mensaje", mensajeId: String(id) },
+        urgente
+      );
+    }
+    const [creado] = await mensajesConDestinos(`WHERE id = $1`, [id]);
+    res.json(creado);
+  } catch (e) {
+    console.error("POST /api/mensajes-operario error:", e);
+    res.status(500).json({ error: "Error enviando el mensaje" });
+  }
+});
+
+// Oficina: lo enviado en los últimos días, con quién lo ha leído.
+app.get("/api/mensajes-operario", requireSupervisorRole, async (req, res) => {
+  try {
+    const dias = Math.min(30, Math.max(1, Number(req.query.dias) || 2));
+    res.json(await mensajesConDestinos(`WHERE "createdAtMs" > $1`, [Date.now() - dias * 24 * 60 * 60 * 1000]));
+  } catch (e) {
+    console.error("GET /api/mensajes-operario error:", e);
+    res.status(500).json({ error: "Error cargando los mensajes" });
+  }
+});
+
+// App del taller: mis mensajes. Al pedirlos quedan como entregados.
+app.get("/api/taller-operator/mensajes", requireTallerOperator, async (req, res) => {
+  try {
+    const { techName } = (req as any).roadsideOperator as { techName: string };
+    await db.query(
+      `UPDATE mensajes_operario_destino SET "entregadoAtMs" = $2
+        WHERE "techName" = $1 AND "entregadoAtMs" IS NULL`,
+      [techName, Date.now()]
+    );
+    const r = await db.query(
+      `SELECT m.id, m.autor, m.texto, m.urgente, m."createdAtMs", d."leidoAtMs"
+         FROM mensajes_operario m JOIN mensajes_operario_destino d ON d."mensajeId" = m.id
+        WHERE d."techName" = $1
+        ORDER BY m."createdAtMs" DESC LIMIT 50`,
+      [techName]
+    );
+    res.json(
+      r.rows.map((x: any) => ({
+        id: Number(x.id),
+        autor: x.autor,
+        texto: x.texto,
+        urgente: x.urgente === true,
+        createdAtMs: Number(x.createdAtMs),
+        leidoAtMs: x.leidoAtMs != null ? Number(x.leidoAtMs) : null,
+      }))
+    );
+  } catch (e) {
+    console.error("GET /api/taller-operator/mensajes error:", e);
+    res.status(500).json({ error: "Error cargando los mensajes" });
+  }
+});
+
+// App del taller: «Leído» (o «Recibido» en un urgente).
+app.post("/api/taller-operator/mensajes/:id/leido", requireTallerOperator, async (req, res) => {
+  try {
+    const { techName } = (req as any).roadsideOperator as { techName: string };
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Mensaje no válido" });
+    const ahora = Date.now();
+    await db.query(
+      `UPDATE mensajes_operario_destino
+          SET "leidoAtMs" = COALESCE("leidoAtMs", $3), "entregadoAtMs" = COALESCE("entregadoAtMs", $3)
+        WHERE "mensajeId" = $1 AND "techName" = $2`,
+      [id, techName, ahora]
+    );
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("POST /api/taller-operator/mensajes/:id/leido error:", e);
+    res.status(500).json({ error: "Error marcando el mensaje" });
+  }
+});
+
+// App del taller: su token de avisos push (aparte del de Assist).
+app.post("/api/taller-operator/register-token", requireTallerOperator, async (req, res) => {
+  try {
+    const { techName } = (req as any).roadsideOperator as { techName: string };
+    const token = String(req.body?.fcmToken || "").trim();
+    if (!token) return res.status(400).json({ error: "Token requerido" });
+    await db.query(`UPDATE techs SET "tallerFcmToken" = $1 WHERE name = $2`, [token, techName]);
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("POST /api/taller-operator/register-token error:", e);
+    res.status(500).json({ error: "Error registrando el token" });
   }
 });
 

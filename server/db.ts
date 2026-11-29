@@ -1563,6 +1563,32 @@ export async function initDb() {
   // propio de ese técnico (antigüedad, jornada parcial, incorporación a mitad
   // de año). Se guarda fila a fila, nunca reemplazando la colección entera.
   await pool.query(`
+    -- Mensajes de la oficina a la app del taller (WorkPlanner → Mensajes).
+    -- Uno por envío; un destino por operario, con cuándo le llegó a la app y
+    -- cuándo lo leyó (o pulsó «Recibido» si era urgente).
+    CREATE TABLE IF NOT EXISTS mensajes_operario (
+      id SERIAL PRIMARY KEY,
+      "workshopId" TEXT,
+      autor TEXT NOT NULL DEFAULT 'Oficina',
+      texto TEXT NOT NULL,
+      urgente BOOLEAN NOT NULL DEFAULT false,
+      "createdAtMs" BIGINT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS mensajes_operario_destino (
+      "mensajeId" INTEGER NOT NULL REFERENCES mensajes_operario(id) ON DELETE CASCADE,
+      "techName" TEXT NOT NULL,
+      "entregadoAtMs" BIGINT,
+      "leidoAtMs" BIGINT,
+      PRIMARY KEY ("mensajeId", "techName")
+    );
+    CREATE INDEX IF NOT EXISTS mensajes_operario_destino_tech_idx
+      ON mensajes_operario_destino ("techName");
+
+    -- Token de avisos push de la app del TALLER, aparte del de Assist
+    -- ("fcmToken"): el mismo técnico puede llevar las dos apps y cada aviso
+    -- tiene que llegar a la suya.
+    ALTER TABLE techs ADD COLUMN IF NOT EXISTS "tallerFcmToken" TEXT;
+
     CREATE TABLE IF NOT EXISTS vacaciones_config (
       id                 SERIAL PRIMARY KEY,
       "workshopId"       TEXT NOT NULL DEFAULT '',

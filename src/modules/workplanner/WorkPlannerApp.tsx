@@ -18,6 +18,7 @@ import {
   FileScan,
   CarFront,
   Truck,
+  Mail,
 } from "lucide-react";
 import logoMobilink from "../../assets/logo-mobilink.png";
 import SeaTarragonaV1 from "../../SeaTarragonaV1";
@@ -30,6 +31,7 @@ import PartesTrabajoPage from "./PartesTrabajoPage";
 import RecepcionesPage from "./RecepcionesPage";
 import SalidasPage from "./SalidasPage";
 import ConfiguracionPage from "./ConfiguracionPage";
+import MensajesPage from "./MensajesPage";
 import { supabase } from "../administracion/services/supabase";
 import { useEsAdministrador } from "../esAdministrador";
 import { seccionMarcadaEnCore, seccionVisible } from "../vistasDelModulo";
@@ -64,6 +66,8 @@ const SECCIONES = [
   // Un operario sale con una furgoneta a repartir o a buscar recambios y
   // vuelve; se sigue por el GPS de la furgoneta, como una asistencia.
   { key: "salidas", label: "Salidas", icon: Truck, proximamente: false },
+  // Mensajes a la app del taller, con sonido en el móvil y «leído».
+  { key: "mensajes", label: "Mensajes", icon: Mail, proximamente: false },
   { key: "partes", label: "Partes de trabajo", icon: FileScan, proximamente: false },
   { key: "pedidos", label: "Pedidos ERP", icon: FileInput, proximamente: false },
   { key: "plantillas", label: "Plantillas", icon: ListChecks, proximamente: false },
@@ -372,6 +376,7 @@ export default function WorkPlannerApp() {
               )
             }
           />
+          <Route path="mensajes" element={<MensajesPage />} />
           <Route
             path="configuracion"
             element={

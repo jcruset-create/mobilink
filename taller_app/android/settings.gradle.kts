@@ -24,6 +24,9 @@ plugins {
     id("dev.flutter.flutter-plugin-loader") version "1.0.0"
     id("com.android.application") version "8.11.1" apply false
     id("org.jetbrains.kotlin.android") version "2.2.20" apply false
+    // Firebase Cloud Messaging (avisos con la app cerrada). Se declara aquí y
+    // se aplica en app/ solo si existe google-services.json, como Assist Lite.
+    id("com.google.gms.google-services") version "4.4.2" apply false
 }
 
 include(":app")
