@@ -5,6 +5,7 @@ import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import '../config.dart';
+import '../avisos.dart';
 import '../models/job.dart';
 import 'offline_store.dart';
 import 'outbox_politica.dart';
@@ -657,6 +658,51 @@ class ApiService {
     } catch (_) {
       return false;
     }
+  }
+
+  // ── Mensajes de la oficina y avisos push ─────────────────────
+
+  /// Mis mensajes (los últimos 50). Al pedirlos, el servidor los marca como
+  /// entregados. Sin red devuelve null y la pantalla se queda con lo que tenía.
+  Future<List<MensajeApp>?> getMensajes() async {
+    try {
+      final res = await http
+          .get(Uri.parse('$kBackendUrl/api/taller-operator/mensajes'), headers: await _authHeaders())
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) return null;
+      final l = jsonDecode(res.body);
+      if (l is! List) return null;
+      return l.whereType<Map>().map((m) => MensajeApp.fromJson(Map<String, dynamic>.from(m))).toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// «Leído» (o «Recibido» en un urgente).
+  Future<bool> marcarMensajeLeido(int id) async {
+    try {
+      final res = await http
+          .post(Uri.parse('$kBackendUrl/api/taller-operator/mensajes/$id/leido'), headers: await _authHeaders())
+          .timeout(const Duration(seconds: 15));
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// El token de avisos push de esta app, para que la oficina pueda avisar
+  /// con la app cerrada.
+  Future<void> registrarTokenPush(String token) async {
+    try {
+      final h = await _authHeaders();
+      await http
+          .post(
+            Uri.parse('$kBackendUrl/api/taller-operator/register-token'),
+            headers: {...h, 'Content-Type': 'application/json'},
+            body: jsonEncode({'fcmToken': token}),
+          )
+          .timeout(const Duration(seconds: 15));
+    } catch (_) {/* se reintenta al volver a entrar */}
   }
 
   // ── Cola offline ─────────────────────────────────────────────

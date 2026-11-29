@@ -188,6 +188,28 @@ function MatriculaEditable({
   );
 }
 
+/**
+ * «✉» junto al nombre: abre WorkPlanner → Mensajes con ese operario elegido.
+ * Solo dentro de WorkPlanner, que es donde está la pantalla de mensajes; se
+ * navega sin recargar (el router escucha popstate).
+ */
+function BotonMensaje({ nombre }: { nombre: string }) {
+  if (!window.location.pathname.startsWith("/workplanner")) return null;
+  return (
+    <button
+      type="button"
+      title={`Mensaje a ${nombre}`}
+      onClick={() => {
+        window.history.pushState({}, "", `/workplanner/mensajes?para=${encodeURIComponent(nombre)}`);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }}
+      className="opacity-60 hover:opacity-100"
+    >
+      ✉
+    </button>
+  );
+}
+
 export default function Operativo2View({
   userName,
   setView,
@@ -395,7 +417,7 @@ export default function Operativo2View({
           <div className="mb-1 text-[10px] font-bold text-sky-700 dark:text-sky-300">TRABAJANDO ({trabajando.length})</div>
           <div className="flex flex-wrap gap-1">
             {trabajando.length === 0 ? <span className="text-[11px] text-slate-500">—</span> :
-              trabajando.map((t) => <span key={t.name} className={`rounded bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 text-[11px] font-semibold ${techColor(t.name)}`}>{t.name}</span>)}
+              trabajando.map((t) => <span key={t.name} className={`inline-flex items-center gap-1 rounded bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 text-[11px] font-semibold ${techColor(t.name)}`}>{t.name}<BotonMensaje nombre={t.name} /></span>)}
           </div>
           <div className="mt-1 text-[9px] text-slate-500"><span className="text-rose-600 dark:text-rose-400">●</span> responsable · <span className="text-orange-600 dark:text-orange-400">●</span> soporte</div>
         </div>
@@ -403,7 +425,7 @@ export default function Operativo2View({
           <div className="mb-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">DISPONIBLES ({disponibles.length})</div>
           <div className="flex flex-wrap gap-1">
             {disponibles.length === 0 ? <span className="text-[11px] text-slate-500">—</span> :
-              disponibles.map((t) => <span key={t.name} className="rounded bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">{t.name}</span>)}
+              disponibles.map((t) => <span key={t.name} className="inline-flex items-center gap-1 rounded bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">{t.name}<BotonMensaje nombre={t.name} /></span>)}
           </div>
         </div>
         <div className="rounded-lg bg-white dark:bg-slate-800 p-2">

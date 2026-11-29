@@ -40,11 +40,29 @@ jobs:
       # secrets no está disponible en los `if:` de los steps; via env sí.
       KS_B64: ${{ secrets.MOBILINK_KEYSTORE_BASE64 }}
       KS_PASS: ${{ secrets.MOBILINK_KEYSTORE_PASSWORD }}
+      # google-services.json en base64. Sin él la APK sale SIN avisos push:
+      # avisa de trabajos y mensajes solo con la app abierta (no falla el build).
+      GS_B64: ${{ secrets.TALLER_GOOGLE_SERVICES_BASE64 }}
     defaults:
       run:
         working-directory: taller_app
     steps:
       - uses: actions/checkout@v4
+
+      # El fichero de Firebase nunca entra en el repositorio: lleva la clave de
+      # API del proyecto y este repositorio es público.
+      - name: Preparar google-services.json
+        run: |
+          if [ -z "$GS_B64" ]; then
+            echo "::warning::Falta el secret TALLER_GOOGLE_SERVICES_BASE64." \
+                 "La APK saldrá SIN avisos push: suena solo con la app abierta."
+            exit 0
+          fi
+          echo "$GS_B64" | base64 -d > android/app/google-services.json
+          python3 -c "import json,sys; d=json.load(open('android/app/google-services.json')); \
+            ids=[c['client_info']['android_client_info']['package_name'] for c in d['client']]; \
+            print('Apps declaradas:', ids); \
+            sys.exit(0 if 'com.mobilink.taller' in ids else 'El google-services.json no incluye com.mobilink.taller')"
 
       - uses: actions/setup-java@v4
         with:
