@@ -3,6 +3,7 @@ import '../services/api_service.dart';
 import '../services/biometria.dart';
 import '../services/preferencias.dart';
 import '../theme.dart';
+import '../widgets/version_app.dart';
 import 'home_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -146,7 +147,9 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 28),
+                const SizedBox(height: 6),
+                const Center(child: VersionApp(tamano: 12)),
+                const SizedBox(height: 22),
                 if (_loadingTechs)
                   const Padding(
                     padding: EdgeInsets.all(16),

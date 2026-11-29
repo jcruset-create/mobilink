@@ -8,6 +8,7 @@ import '../services/preferencias.dart';
 import '../theme.dart';
 import '../widgets/bloqueo_inactividad.dart';
 import '../widgets/boton_pausa.dart';
+import '../widgets/version_app.dart';
 import '../workshops.dart';
 import 'login_screen.dart';
 import 'task_detail_screen.dart';
@@ -146,11 +147,20 @@ class _HomeScreenState extends State<HomeScreen> {
           // la barra mide 56 y el dibujo es dos veces y media más ancho que
           // alto, así que a 30 deja sitio de sobra para los tres botones de
           // la derecha incluso en un móvil estrecho.
-          title: Image.asset(
-            'assets/logo-workplanner.png',
-            height: 30,
-            fit: BoxFit.contain,
-            errorBuilder: (_, __, ___) => const Text('WorkPlanner Taller'),
+          title: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Image.asset(
+                'assets/logo-workplanner.png',
+                height: 30,
+                fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) => const Text('WorkPlanner Taller'),
+              ),
+              // La versión instalada, para saber de un vistazo si la tablet
+              // está al día.
+              const VersionApp(tamano: 10),
+            ],
           ),
           actions: [
             if (_bioDisponible)
