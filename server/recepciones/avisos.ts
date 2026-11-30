@@ -29,18 +29,34 @@
  * fallo y se sigue. Por eso esto no lanza NUNCA.
  */
 
-import { aWhatsApp, clienteTwilio, enmascararTelefono, hayCredencialesTwilio, numeroWhatsAppEmisor } from "../core/twilio.ts";
+import { aE164, aWhatsApp, clienteTwilio, enmascararTelefono, hayCredencialesTwilio, numeroWhatsAppEmisor } from "../core/twilio.ts";
 import {
   motivoParaNoAvisar,
   motivoParaNoAvisarFalta,
   textoAviso,
   textoFaltaAlbaran,
+  textoSms,
   variablesFaltaAlbaran,
   variablesPlantilla,
   type DatosAviso,
   type DatosFaltaAlbaran,
 } from "./domain/aviso.ts";
 import * as repo from "./repository.ts";
+import { RUTA_ESTADO_AVISO } from "./routerEstadoAviso.ts";
+import { urlBaseParaCallbacks } from "../citasWhatsapp/envio.ts";
+
+/** Adónde cuenta Twilio lo que pasó con el mensaje después de aceptarlo. */
+function urlEstado(): string {
+  return `${urlBaseParaCallbacks()}${RUTA_ESTADO_AVISO}`;
+}
+
+/**
+ * Quién firma el SMS de respaldo: un número de Twilio con SMS o un remitente
+ * alfanumérico («COMERCIALSEA»). Sin él no hay respaldo: es el interruptor.
+ */
+export function remitenteSms(): string {
+  return String(process.env.RECEPCIONES_SMS_FROM || "").trim();
+}
 
 export type ResultadoAviso = { estado: "ENVIADO" | "OMITIDO" | "ERROR"; motivo: string | null; referencia: string | null };
 
@@ -93,6 +109,7 @@ export async function avisarRecepcion(
   try {
     const mensaje = await clienteTwilio().messages.create({
       from: numeroWhatsAppEmisor(),
+      statusCallback: urlEstado(),
       to: aWhatsApp(datos.telefono!),
       ...(contentSid
         ? { contentSid, contentVariables: JSON.stringify(variablesPlantilla(datos)) }
@@ -103,6 +120,56 @@ export async function avisarRecepcion(
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
     console.error(`[Recepciones] el aviso a ${enmascararTelefono(datos.telefono)} ha fallado:`, error);
+    return anotar({ estado: "ERROR", motivo: error, referencia: null });
+  }
+}
+
+/**
+ * El SMS de respaldo: cuando el WhatsApp no ha llegado —el número no tiene
+ * WhatsApp, Meta lo rechaza—, el cliente se entera igual. Texto corto (lo
+ * esencial; el detalle del material es cosa del WhatsApp). Nunca lanza y deja
+ * su propia fila, con canal SMS.
+ */
+export async function avisarPorSms(
+  ctx: { empresaId: string; userId: string | null; userNombre: string },
+  destino: { recepcionId: string; albaranId: string },
+  datos: DatosAviso
+): Promise<ResultadoAviso> {
+  const anotar = async (r: ResultadoAviso): Promise<ResultadoAviso> => {
+    try {
+      await repo.anotarAviso(ctx.empresaId, {
+        canal: "SMS",
+        recepcionId: destino.recepcionId,
+        albaranId: destino.albaranId,
+        destinatario: datos.destinatario,
+        telefono: datos.telefono,
+        estado: r.estado,
+        motivo: r.motivo,
+        referenciaExterna: r.referencia,
+        creadoPor: ctx.userId,
+        creadoNombre: ctx.userNombre,
+      });
+    } catch (e) {
+      console.error("[Recepciones] no se ha podido anotar el SMS:", (e as Error).message);
+    }
+    return r;
+  };
+  const remitente = remitenteSms();
+  if (!remitente) return anotar({ estado: "OMITIDO", motivo: "Sin remitente de SMS configurado (RECEPCIONES_SMS_FROM): no hay respaldo.", referencia: null });
+  if (!datos.telefono) return anotar({ estado: "OMITIDO", motivo: "Sin móvil al que mandar el SMS.", referencia: null });
+  if (!hayCredencialesTwilio()) return anotar({ estado: "OMITIDO", motivo: "Sin credenciales de Twilio: no hay con qué mandarlo.", referencia: null });
+  try {
+    const mensaje = await clienteTwilio().messages.create({
+      from: remitente,
+      to: aE164(datos.telefono),
+      body: textoSms(datos),
+      statusCallback: urlEstado(),
+    });
+    console.log(`[Recepciones] SMS de respaldo a ${enmascararTelefono(datos.telefono)} (${mensaje.sid})`);
+    return anotar({ estado: "ENVIADO", motivo: "Respaldo: el WhatsApp no llegó.", referencia: mensaje.sid ?? null });
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    console.error(`[Recepciones] el SMS a ${enmascararTelefono(datos.telefono)} ha fallado:`, error);
     return anotar({ estado: "ERROR", motivo: error, referencia: null });
   }
 }
@@ -151,6 +218,7 @@ export async function avisarFaltaAlbaran(
   try {
     const mensaje = await clienteTwilio().messages.create({
       from: numeroWhatsAppEmisor(),
+      statusCallback: urlEstado(),
       to: aWhatsApp(telefono!),
       ...(contentSid
         ? { contentSid, contentVariables: JSON.stringify(variablesFaltaAlbaran(datos)) }

@@ -17,7 +17,7 @@ import { Link } from "react-router-dom";
 import * as api from "../services/api";
 import { useRecepciones } from "../contexts/RecepcionesContext";
 import { Aviso, EmptyRow, ErrorBox, Pill, TableWrap, btnMini, inputCls, tdCls, thCls } from "../components/ui";
-import { COLOR_ESTADO_AVISO, ETIQUETA_ESTADO_AVISO, ETIQUETA_TIPO_AVISO, type EstadoAvisos } from "../types";
+import { COLOR_ESTADO_AVISO, ETIQUETA_ENTREGA_AVISO, ETIQUETA_ESTADO_AVISO, ETIQUETA_TIPO_AVISO, type EstadoAvisos } from "../types";
 import { fmtFechaHora } from "../../administracion/types";
 
 export default function Avisos() {
@@ -99,7 +99,7 @@ export default function Avisos() {
 
       {error && <ErrorBox>{error}</ErrorBox>}
 
-      <div className="mb-3 grid gap-2 md:grid-cols-3">
+      <div className="mb-3 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-xl border border-slate-700 bg-slate-800 p-3">
           <div className="text-[10px] font-bold uppercase text-slate-400">Estado</div>
           <label className={`mt-2 flex items-center gap-2 text-sm ${puedeGestionar ? "cursor-pointer" : ""}`}>
@@ -130,6 +130,15 @@ export default function Avisos() {
           </div>
           <p className="mt-1 text-[11px] text-slate-500">
             WhatsApp exige plantilla aprobada para escribir primero. Va en RECEPCIONES_WHATSAPP_CONTENT_SID.
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-700 bg-slate-800 p-3">
+          <div className="text-[10px] font-bold uppercase text-slate-400">SMS de respaldo</div>
+          <div className="mt-1 text-sm">
+            {estado?.sms ? "Configurado" : <span className="text-amber-300">Sin remitente: no hay respaldo</span>}
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Si el WhatsApp no llega (el número no tiene WhatsApp, Meta lo rechaza), sale un SMS corto. El remitente va en RECEPCIONES_SMS_FROM.
           </p>
         </div>
       </div>
@@ -242,7 +251,10 @@ export default function Avisos() {
           {estado?.avisos.map((a) => (
             <tr key={a.id} className="border-t border-slate-700/60">
               <td className={`${tdCls} whitespace-nowrap text-[12px] text-slate-400`}>{fmtFechaHora(a.createdAt)}</td>
-              <td className={`${tdCls} text-[12px]`}>{ETIQUETA_TIPO_AVISO[a.tipo] ?? a.tipo}</td>
+              <td className={`${tdCls} text-[12px]`}>
+                {ETIQUETA_TIPO_AVISO[a.tipo] ?? a.tipo}
+                {a.canal === "SMS" && <span className="ml-1 rounded bg-sky-500/15 px-1 text-[10px] font-bold text-sky-300">SMS</span>}
+              </td>
               <td className={tdCls}>
                 {a.recepcionId ? (
                   <Link className="font-bold text-sky-300 hover:underline" to={`/recepciones/recepciones/${a.recepcionId}`}>
@@ -266,11 +278,18 @@ export default function Avisos() {
               <td className={tdCls}>
                 <Pill className={COLOR_ESTADO_AVISO[a.estado] ?? "bg-slate-700 text-slate-400"}>{ETIQUETA_ESTADO_AVISO[a.estado] ?? a.estado}</Pill>
                 {a.motivo && <div className="mt-1 text-[11px] text-slate-400">{a.motivo}</div>}
+                {/* «Enviado» sólo es que Twilio lo aceptó: esto es si llegó. */}
+                {a.estadoEntrega && (
+                  <div className={`mt-1 text-[11px] font-semibold ${["failed", "undelivered"].includes(a.estadoEntrega) ? "text-rose-300" : "text-emerald-300"}`}>
+                    {ETIQUETA_ENTREGA_AVISO[a.estadoEntrega] ?? a.estadoEntrega}
+                    {a.errorEntregaTexto && <span className="font-normal text-slate-400"> · {a.errorEntregaTexto}</span>}
+                  </div>
+                )}
               </td>
               <td className={`${tdCls} whitespace-nowrap`}>
                 {/* Sin móvil, se pone en la ficha del albarán; con él, se vuelve
                     a mandar lo que se omitió o falló. */}
-                {a.tipo === "MATERIAL_RECIBIDO" && a.recepcionId && a.estado !== "ENVIADO" && puedeGestionar && (
+                {a.tipo === "MATERIAL_RECIBIDO" && a.recepcionId && (a.estado !== "ENVIADO" || ["failed", "undelivered"].includes(a.estadoEntrega ?? "")) && puedeGestionar && (
                   <button className={btnMini} disabled={reenviando === a.id} onClick={() => void reenviar(a.id, a.recepcionId!)}>
                     Reenviar
                   </button>

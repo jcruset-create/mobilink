@@ -559,6 +559,10 @@ export type Aviso = {
   estado: "ENVIADO" | "OMITIDO" | "ERROR";
   motivo: string | null;
   referenciaExterna: string | null;
+  /** Lo que Twilio contó después: delivered, read, failed… Nulo si aún nada. */
+  estadoEntrega: string | null;
+  errorEntrega: string | null;
+  entregaAt: string | null;
   creadoNombre: string | null;
   createdAt: string;
 };
@@ -577,6 +581,9 @@ const aAviso = (r: any): Aviso => ({
   estado: r.estado,
   motivo: r.motivo ?? null,
   referenciaExterna: r.referencia_externa ?? null,
+  estadoEntrega: r.estado_entrega ?? null,
+  errorEntrega: r.error_entrega ?? null,
+  entregaAt: iso(r.entrega_at),
   creadoNombre: r.creado_nombre ?? null,
   createdAt: iso(r.created_at)!,
 });
@@ -585,6 +592,7 @@ export async function anotarAviso(
   empresaId: string,
   datos: {
     tipo?: "MATERIAL_RECIBIDO" | "FALTA_ALBARAN";
+    canal?: "WHATSAPP" | "SMS";
     recepcionId: string | null;
     albaranId: string;
     destinatario: string | null;
@@ -599,8 +607,8 @@ export async function anotarAviso(
 ): Promise<void> {
   await db(ejecutor).query(
     `INSERT INTO rcp_avisos
-       (empresa_id, recepcion_id, albaran_id, destinatario, telefono, estado, motivo, referencia_externa, creado_por, creado_nombre, tipo)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+       (empresa_id, recepcion_id, albaran_id, destinatario, telefono, estado, motivo, referencia_externa, creado_por, creado_nombre, tipo, canal)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
     [
       empresaId,
       datos.recepcionId,
@@ -613,7 +621,34 @@ export async function anotarAviso(
       datos.creadoPor,
       datos.creadoNombre,
       datos.tipo ?? "MATERIAL_RECIBIDO",
+      datos.canal ?? "WHATSAPP",
     ]
+  );
+}
+
+/** ¿Ya salió (o se intentó) un SMS de respaldo para esta recepción? */
+export async function haySmsDeRecepcion(empresaId: string, recepcionId: string, ejecutor?: Ejecutor): Promise<boolean> {
+  const { rows } = await db(ejecutor).query(
+    `SELECT 1 FROM rcp_avisos WHERE empresa_id = $1 AND recepcion_id = $2 AND canal = 'SMS' AND estado = 'ENVIADO' LIMIT 1`,
+    [empresaId, recepcionId]
+  );
+  return rows.length > 0;
+}
+
+/** El aviso que Twilio identifica con este SID, para apuntarle su estado. */
+export async function avisoPorReferencia(referencia: string, ejecutor?: Ejecutor): Promise<(Aviso & { empresaId: string }) | null> {
+  const { rows } = await db(ejecutor).query(`SELECT * FROM rcp_avisos WHERE referencia_externa = $1 LIMIT 1`, [referencia]);
+  return rows[0] ? { ...aAviso(rows[0]), empresaId: rows[0].empresa_id } : null;
+}
+
+export async function fijarEntregaAviso(
+  id: string,
+  datos: { estado: string; error: string | null },
+  ejecutor?: Ejecutor
+): Promise<void> {
+  await db(ejecutor).query(
+    `UPDATE rcp_avisos SET estado_entrega = $2, error_entrega = COALESCE($3, error_entrega), entrega_at = now() WHERE id = $1`,
+    [id, datos.estado, datos.error]
   );
 }
 
