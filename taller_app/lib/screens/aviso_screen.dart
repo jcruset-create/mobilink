@@ -3,8 +3,9 @@ import 'package:flutter/material.dart';
 import '../services/sonido.dart';
 
 /// Aviso a pantalla completa: trabajo nuevo, mensaje de la oficina o mensaje
-/// urgente. Suena al abrirse; el urgente suena en bucle hasta que se pulsa
-/// «Recibido». Devuelve true si se pulsa el botón principal.
+/// urgente. Suena al abrirse; el trabajo nuevo y el urgente suenan como alarma
+/// en bucle hasta que se pulsa «Ver la tarea» o «Recibido». Devuelve true si
+/// se pulsa el botón principal.
 enum TipoAviso { trabajo, mensaje, urgente }
 
 class AvisoScreen extends StatefulWidget {
@@ -35,10 +36,11 @@ class _AvisoScreenState extends State<AvisoScreen> {
   @override
   void initState() {
     super.initState();
-    if (widget.tipo == TipoAviso.urgente) {
-      Sonido.alarma();
-    } else {
+    // Trabajo nuevo y urgente: alarma en bucle hasta pulsar el botón.
+    if (widget.tipo == TipoAviso.mensaje) {
       Sonido.aviso();
+    } else {
+      Sonido.alarma();
     }
   }
 
@@ -60,9 +62,10 @@ class _AvisoScreenState extends State<AvisoScreen> {
       TipoAviso.mensaje => (const Color(0xFF1E3A8A), const Color(0xFF38BDF8), '✉️'),
       TipoAviso.urgente => (const Color(0xFF7F1D1D), const Color(0xFFF87171), '🚨'),
     };
-    // El urgente no se puede cerrar con «atrás»: hay que pulsar «Recibido».
+    // El trabajo nuevo y el urgente no se cierran con «atrás»: hay que pulsar
+    // «Ver la tarea» o «Recibido».
     return PopScope(
-      canPop: widget.tipo != TipoAviso.urgente,
+      canPop: widget.tipo == TipoAviso.mensaje,
       child: Scaffold(
         backgroundColor: fondo,
         body: SafeArea(

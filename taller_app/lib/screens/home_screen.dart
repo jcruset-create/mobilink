@@ -100,8 +100,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final vistos = (guardados ?? <String>[]).toSet();
         final mios = jobs.where((j) => j.isActive && estaAsignado(j.assignedNames, widget.api.techName));
         if (guardados == null) {
-          // Primera vez en este móvil: lo que ya tiene no es nuevo.
+          // Primera vez en este móvil: lo que ya tiene no es nuevo, y la
+          // oficina lo da por visto.
           await prefs.setStringList(_claveVistos, mios.map(claveDeTrabajo).toList());
+          for (final j in mios) {
+            widget.api.marcarTrabajoVisto(j.id);
+          }
         } else {
           for (final j in trabajosNuevos(vistos, jobs, widget.api.techName)) {
             if (!mounted) return;
@@ -110,20 +114,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             await prefs.setStringList(_claveVistos, lista.length > 200 ? lista.sublist(lista.length - 200) : lista);
             final papel = papelEnTrabajo(j, widget.api.techName);
             final otros = companeros(j, widget.api.techName);
-            final ver = await Navigator.of(context).push<bool>(MaterialPageRoute(
+            // Suena como alarma hasta pulsar «Ver la tarea»: no hay «Más tarde».
+            await Navigator.of(context).push<bool>(MaterialPageRoute(
               fullscreenDialog: true,
               builder: (_) => AvisoScreen(
                 tipo: TipoAviso.trabajo,
-                titulo: 'Trabajo nuevo',
+                titulo: 'TRABAJO NUEVO',
                 matricula: j.plate,
                 texto: [if (j.reason.isNotEmpty) j.reason.split('.').first, if (j.customerName.isNotEmpty) j.customerName]
                     .join(' · '),
                 detalle: 'Eres $papel${otros.isEmpty ? '' : ' · ${papel == 'Responsable' ? 'Apoyo' : 'Con'}: ${otros.join(', ')}'}',
                 botonPrincipal: 'Ver la tarea',
-                botonSecundario: 'Más tarde',
               ),
             ));
-            if (ver == true && mounted) {
+            // La oficina queda informada y deja de repetirse el aviso.
+            final avisada = await widget.api.marcarTrabajoVisto(j.id);
+            if (mounted && avisada) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('✓ Visto ${j.plate}: la oficina ya lo sabe')),
+              );
+            }
+            if (mounted) {
               final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(
                 builder: (_) => TaskDetailScreen(api: widget.api, job: j, esSupervisor: widget.esSupervisor),
               ));

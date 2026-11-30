@@ -227,6 +227,7 @@ import { TIPO_SALIDA, esMotivoDeSalida, pasoDeSalida, validarSalida } from "../s
 import { pasoDeOtfGps, otfSigueEnCurso } from "../src/modules/seguimientoOtf.ts";
 import { normalizarBloqueos } from "../src/modules/bloqueosDeArea.ts";
 import { destinatarios as destinatariosMensaje, nombresDe, nuevosEnTrabajo, validarMensaje } from "../src/modules/mensajesOperario.ts";
+import { debeReavisar, type AvisoTrabajo } from "../src/modules/avisoTrabajo.ts";
 import { AJUSTES_POR_DEFECTO, normalizarAjustes, type AjustesWorkplanner } from "../src/modules/ajustesWorkplanner.ts";
 import { siguienteReferencia } from "./cobros/referencias.ts";
 import { saveCaptureAnalysis, reconcileCaptureAiStatus } from "./core/whatsappCapture.ts";
@@ -1456,18 +1457,81 @@ function avisarTrabajoNuevo(antes: any | null, despues: any) {
     { status: despues.status, assignedNames: nombresDe(despues.assignedNames) }
   );
   if (nuevos.length === 0) return;
-  const todos = nombresDe(despues.assignedNames);
-  const operacion = String(despues.quickEntryLabel || despues.template || "Trabajo").trim();
+  const ahora = Date.now();
   for (const nombre of nuevos) {
-    const papel = todos[0] === nombre ? "Responsable" : "Apoyo";
-    void avisarAppTaller(
-      nombre,
-      `🔧 Trabajo nuevo · ${despues.plate}`,
-      `${operacion} · ${papel}`,
-      { type: "trabajo_nuevo", jobId: String(despues.id) }
-    );
+    // Queda apuntado para que la oficina vea si lo ha visto, y para repetir
+    // el aviso si no (vigilarAvisosTrabajo).
+    void db
+      .query(
+        `INSERT INTO avisos_trabajo ("jobId", "techName", "avisadoAtMs", "vistoAtMs", reenvios, "ultimoAvisoAtMs")
+         VALUES ($1, $2, $3, NULL, 0, $3)
+         ON CONFLICT ("jobId", "techName") DO UPDATE
+           SET "avisadoAtMs" = $3, "vistoAtMs" = NULL, reenvios = 0, "ultimoAvisoAtMs" = $3`,
+        [Number(despues.id), nombre, ahora]
+      )
+      .catch((e) => console.warn("avisos_trabajo insert:", (e as any)?.message ?? e));
+    pushTrabajoNuevo(despues, nombre, false);
   }
 }
+
+/** El push de «trabajo nuevo» (urgente: suena como alarma). */
+function pushTrabajoNuevo(trabajo: any, nombre: string, repetido: boolean) {
+  const todos = nombresDe(trabajo.assignedNames);
+  const operacion = String(trabajo.quickEntryLabel || trabajo.template || "Trabajo").trim();
+  const papel = todos[0] === nombre ? "Responsable" : "Apoyo";
+  void avisarAppTaller(
+    nombre,
+    `🔧 TRABAJO NUEVO · ${trabajo.plate}`,
+    `${repetido ? "Sigue sin ver · " : ""}${operacion} · ${papel}`,
+    { type: "trabajo_nuevo", jobId: String(trabajo.id) },
+    true
+  );
+}
+
+function filaAviso(r: any): AvisoTrabajo {
+  return {
+    jobId: Number(r.jobId),
+    techName: String(r.techName),
+    avisadoAtMs: Number(r.avisadoAtMs),
+    vistoAtMs: r.vistoAtMs != null ? Number(r.vistoAtMs) : null,
+    reenvios: Number(r.reenvios ?? 0),
+    ultimoAvisoAtMs: Number(r.ultimoAvisoAtMs),
+  };
+}
+
+/*
+ * Si el técnico no ha pulsado «Ver la tarea», se le repite el aviso cada
+ * 2 minutos, hasta 5 veces, mientras siga en el trabajo activo. La regla está
+ * en src/modules/avisoTrabajo.ts (debeReavisar).
+ */
+let vigilarAvisosRunning = false;
+async function vigilarAvisosTrabajo() {
+  if (vigilarAvisosRunning) return;
+  vigilarAvisosRunning = true;
+  try {
+    const r = await db.query(
+      `SELECT a.*, j.status, j."assignedNames", j.plate, j."quickEntryLabel", j.template, j.id
+         FROM avisos_trabajo a JOIN jobs j ON j.id = a."jobId"
+        WHERE a."vistoAtMs" IS NULL AND j.status = 'activo' AND a."avisadoAtMs" > $1`,
+      [Date.now() - 6 * 60 * 60 * 1000]
+    );
+    const ahora = Date.now();
+    for (const row of r.rows) {
+      const aviso = filaAviso(row);
+      if (!debeReavisar(aviso, ahora, { status: row.status, assignedNames: nombresDe(row.assignedNames) })) continue;
+      await db.query(
+        `UPDATE avisos_trabajo SET reenvios = reenvios + 1, "ultimoAvisoAtMs" = $3 WHERE "jobId" = $1 AND "techName" = $2`,
+        [aviso.jobId, aviso.techName, ahora]
+      );
+      pushTrabajoNuevo(row, aviso.techName, true);
+    }
+  } catch (e) {
+    console.warn("vigilarAvisosTrabajo error:", (e as any)?.message ?? e);
+  } finally {
+    vigilarAvisosRunning = false;
+  }
+}
+setInterval(() => void vigilarAvisosTrabajo(), 60 * 1000);
 
 async function sendRoadsideStatusWhatsApp(
   assistance: any,
@@ -4478,6 +4542,64 @@ app.post("/api/taller-operator/mensajes/:id/leido", requireTallerOperator, async
   } catch (e) {
     console.error("POST /api/taller-operator/mensajes/:id/leido error:", e);
     res.status(500).json({ error: "Error marcando el mensaje" });
+  }
+});
+
+// App del taller: el técnico ha pulsado «Ver la tarea». Para la alarma de
+// los repetidos y la oficina lo ve en Operativo 2 y en Pantalla técnicos.
+app.post("/api/taller-operator/jobs/:id/visto", requireTallerOperator, async (req, res) => {
+  try {
+    const { techName } = (req as any).roadsideOperator as { techName: string };
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Trabajo no válido" });
+    const ahora = Date.now();
+    // Si no había aviso apuntado (trabajo de antes de esto), se crea ya visto.
+    await db.query(
+      `INSERT INTO avisos_trabajo ("jobId", "techName", "avisadoAtMs", "vistoAtMs", reenvios, "ultimoAvisoAtMs")
+       VALUES ($1, $2, $3, $3, 0, $3)
+       ON CONFLICT ("jobId", "techName") DO UPDATE SET "vistoAtMs" = COALESCE(avisos_trabajo."vistoAtMs", $3)`,
+      [id, techName, ahora]
+    );
+    res.json({ ok: true, vistoAtMs: ahora });
+  } catch (e) {
+    console.error("POST /api/taller-operator/jobs/:id/visto error:", e);
+    res.status(500).json({ error: "Error marcando el trabajo como visto" });
+  }
+});
+
+// Panel: los avisos de los trabajos activos, para pintar «visto» o «sin ver».
+app.get("/api/avisos-trabajo", exigirCredencial(requirePanelRole), async (_req, res) => {
+  try {
+    const r = await db.query(
+      `SELECT a.* FROM avisos_trabajo a JOIN jobs j ON j.id = a."jobId" WHERE j.status = 'activo'`
+    );
+    res.json(r.rows.map(filaAviso));
+  } catch (e) {
+    console.error("GET /api/avisos-trabajo error:", e);
+    res.json([]);
+  }
+});
+
+// Panel: «🔔 Volver a avisar» a un técnico que no lo ha visto.
+app.post("/api/avisos-trabajo/:jobId/reavisar", requireSupervisorRole, async (req, res) => {
+  try {
+    const jobId = Number(req.params.jobId);
+    const techName = String(req.body?.techName ?? "").trim();
+    if (!Number.isFinite(jobId) || !techName) return res.status(400).json({ error: "Faltan datos" });
+    const j = await db.query(`SELECT id, plate, status, "assignedNames", "quickEntryLabel", template FROM jobs WHERE id = $1`, [jobId]);
+    if (!j.rows[0] || j.rows[0].status !== "activo") return res.status(400).json({ error: "El trabajo no está activo" });
+    const ahora = Date.now();
+    await db.query(
+      `INSERT INTO avisos_trabajo ("jobId", "techName", "avisadoAtMs", "vistoAtMs", reenvios, "ultimoAvisoAtMs")
+       VALUES ($1, $2, $3, NULL, 0, $3)
+       ON CONFLICT ("jobId", "techName") DO UPDATE SET "ultimoAvisoAtMs" = $3`,
+      [jobId, techName, ahora]
+    );
+    pushTrabajoNuevo(j.rows[0], techName, true);
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("POST /api/avisos-trabajo/:jobId/reavisar error:", e);
+    res.status(500).json({ error: "Error repitiendo el aviso" });
   }
 });
 
