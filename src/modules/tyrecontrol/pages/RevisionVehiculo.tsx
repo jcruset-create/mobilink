@@ -1,17 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { profundidadVigente } from "../utils/profundidad";
 import { profundidadDeNuevo } from "../utils/ruedaNueva";
 import type { Medicion } from "../services/ultimaMedicion";
 import { useSearchParams } from "react-router-dom";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import {
-  listarEmpresas, listarVehiculos, listarPosiciones, listarMontajesVehiculo, obtenerVehiculo,
+  listarVehiculos, listarPosiciones, listarMontajesVehiculo, obtenerVehiculo,
   crearRevision, guardarDetalleRevision, completarRevision, listarRevisiones, listarDetalleRevision,
   cambiarFechaRevision, cambiarKmRevision, kilometrajeActualVehiculo,
   listarUltimasMedicionesVehiculo, listarPresionesCatalogoPorModelo, listarProfundidadesCatalogoPorModelo, eliminarRevision, leerMinimosDeEmpresa,
 } from "../services/data";
 import { minimoDeLaGoma, SIN_MINIMOS, type MinimosDeEmpresa } from "../services/umbralProfundidad";
 import type { LecturaKmActual } from "../services/data";
-import type { Empresa, Vehiculo, PosicionVehiculo, MontajeActual, RevisionVehiculo as RevisionVehiculoT, RevisionDetalle } from "../types";
+import type { Vehiculo, PosicionVehiculo, MontajeActual, RevisionVehiculo as RevisionVehiculoT, RevisionDetalle } from "../types";
 import { presionTxt } from "../types";
 import { inputCls, Field, Modal, TableWrap, tdCls, thCls } from "../components/ui";
 import { useTyreAuth } from "../contexts/TyreAuthContext";
@@ -47,11 +48,25 @@ export default function RevisionVehiculo() {
   const { perfil } = useTyreAuth();
   const esCliente = perfil?.rol === "cliente" && !perfil?.es_superadmin;
 
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
+  /*
+   * La empresa es la ACTIVA de la sesión: se elige al entrar en TyreControl y
+   * se cambia en la cabecera. Para un cliente es la suya, la única que ve.
+   *
+   * Esta pantalla hacía DOS cosas con la empresa que ya no hace:
+   *
+   *  · Tenía su desplegable, vacío al entrar («Selecciona empresa…»).
+   *  · El buscador de matrícula miraba en los vehículos de TODAS las empresas
+   *    y, al elegir uno, cambiaba de empresa por debajo sin decirlo. Cómodo,
+   *    y justo lo contrario de «una empresa para toda la sesión»: se entraba
+   *    en la revisión de un autobús de otro cliente por teclear tres letras.
+   *
+   * Ahora el buscador y el desplegable de vehículos son los de la empresa
+   * activa. Lo que se GUARDA no cambia: la revisión y sus medidas llevan la
+   * empresa del vehículo, que ahora es siempre la activa.
+   */
+  const { empresaId, empresa: empresaActiva } = useEmpresaActiva();
   const [vehiculos, setVehiculos] = useState<Vehiculo[]>([]);
-  const [todosVehiculos, setTodosVehiculos] = useState<Vehiculo[]>([]);
   const [busqueda, setBusqueda] = useState("");
-  const [empresaId, setEmpresaId] = useState(esCliente ? (perfil?.empresa_id ?? "") : "");
   const [vehiculoId, setVehiculoId] = useState("");
   const [posiciones, setPosiciones] = useState<PosicionVehiculo[]>([]);
   const [montajes, setMontajes] = useState<MontajeActual[]>([]);
@@ -109,18 +124,54 @@ export default function RevisionVehiculo() {
     listarProfundidadesCatalogoPorModelo().then(setProfundidadesCatalogo).catch(() => setProfundidadesCatalogo({}));
   }, []);
 
-  // Deep-link desde "Vehículos disponibles para revisar": ?vehiculo=&empresa=
+  /*
+   * Los vehículos de la empresa activa y, SOLO la primera vez, el del enlace
+   * (`?vehiculo=`, desde «Disponibles para revisar» o «Vehículos en bases»).
+   *
+   * Van en UN efecto y en este orden a propósito. Eran dos —uno cargaba la
+   * lista, otro abría el vehículo del enlace— y cargar la lista SUELTA el
+   * vehículo elegido: con los dos sueltos, según cuál acabara antes, el
+   * enlace abría el vehículo o lo dejaba en blanco.
+   *
+   * Al cambiar de empresa en la cabecera se vuelve a cargar la lista y se
+   * suelta la revisión que hubiera abierta, que era de la empresa anterior.
+   * Un enlace ya abierto no se vuelve a aplicar: era para la empresa con la
+   * que se entró.
+   *
+   * Un `?vehiculo=` de OTRA empresa no se abre. El `?empresa=` del enlace ya
+   * lo ha resuelto `ConEmpresaActiva` preguntando; si aun así el vehículo no
+   * es de la activa, es que se eligió «quedarme», y abrirlo sería revisar un
+   * autobús de un cliente con la cabecera diciendo que se está en otro. Se
+   * avisa, y el enlace queda PENDIENTE: si después se cambia a su empresa en
+   * la cabecera —que es lo que pide el aviso— se abre entonces.
+   */
+  const enlaceUsado = useRef(false);
   useEffect(() => {
-    const vid = searchParams.get("vehiculo");
-    const emp = searchParams.get("empresa");
-    if (!vid) return;
+    let vivo = true;
+    // Lo que dijera el aviso era de la empresa anterior.
+    setMsg("");
     (async () => {
-      if (emp) { setEmpresaId(emp); await cargarVehiculos(emp); }
-      const veh = await obtenerVehiculo(vid);
-      if (veh) await cargarVehiculo(vid, veh);
+      try {
+        await cargarVehiculos(empresaId);
+        if (!vivo || enlaceUsado.current) return;
+        const vid = searchParams.get("vehiculo");
+        if (!vid) { enlaceUsado.current = true; return; }
+        const veh = await obtenerVehiculo(vid);
+        if (!vivo) return;
+        if (!veh) { enlaceUsado.current = true; return; }
+        if (veh.empresa_id !== empresaId) {
+          setMsg(`El vehículo ${veh.matricula} es de otra empresa${veh.empresa?.nombre ? ` (${veh.empresa.nombre})` : ""}. Para revisarlo, cambia de empresa en la cabecera.`);
+          return;
+        }
+        enlaceUsado.current = true;
+        await cargarVehiculo(vid, veh);
+      } catch (e: any) {
+        if (vivo) setMsg(e?.message || "No se han podido cargar los vehículos");
+      }
     })();
+    return () => { vivo = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [empresaId]);
 
   function referenciasDePosicion(posicionId: string) {
     const m = montajePorPosicion.get(posicionId);
@@ -286,23 +337,16 @@ export default function RevisionVehiculo() {
     } catch (e: any) { setMsg(e?.message || "Error al eliminar"); } finally { setSaving(false); }
   }
 
-  useEffect(() => {
-    if (!esCliente) { listarEmpresas().then(setEmpresas); listarVehiculos().then(setTodosVehiculos); }
-    if (esCliente && perfil?.empresa_id) cargarVehiculos(perfil.empresa_id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const coincidencias = useMemo(() => {
     const s = busqueda.trim().toLowerCase();
     if (!s) return [];
-    return todosVehiculos.filter((v) => v.matricula.toLowerCase().includes(s) || (v.numero_unidad ?? "").toLowerCase().includes(s)).slice(0, 8);
-  }, [busqueda, todosVehiculos]);
+    return vehiculos.filter((v) => v.matricula.toLowerCase().includes(s) || (v.numero_unidad ?? "").toLowerCase().includes(s)).slice(0, 8);
+  }, [busqueda, vehiculos]);
 
   async function elegirDesdeBusqueda(v: Vehiculo) {
+    // El vehículo es de la empresa activa —el buscador solo mira en ella—,
+    // así que no hay empresa que cambiar ni lista que recargar.
     setBusqueda("");
-    setEmpresaId(v.empresa_id);
-    setVehiculoId(""); setPosiciones([]); setMontajes([]); setRevision(null); setDetalles({});
-    setVehiculos(await listarVehiculos({ empresaId: v.empresa_id }));
     await cargarVehiculo(v.id, v);
   }
 
@@ -341,8 +385,8 @@ export default function RevisionVehiculo() {
 
   /* El vehículo elegido, para poder avisar de la casilla «KM.» del papel. */
   const vehiculoElegido = useMemo(
-    () => vehiculos.find((v) => v.id === vehiculoId) ?? todosVehiculos.find((v) => v.id === vehiculoId) ?? null,
-    [vehiculos, todosVehiculos, vehiculoId],
+    () => vehiculos.find((v) => v.id === vehiculoId) ?? null,
+    [vehiculos, vehiculoId],
   );
 
   /* El aviso de «esta fecha es de hace mucho», si procede. */
@@ -461,6 +505,15 @@ export default function RevisionVehiculo() {
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
             />
+            {/* Sin esto, teclear la matrícula de un autobús de otra empresa
+                no enseña nada y parece que el buscador no va. Antes sí salía:
+                el buscador miraba en todas. Ahora se dice por qué no sale. */}
+            {busqueda.trim().length >= 3 && coincidencias.length === 0 && (
+              <div className="absolute z-10 mt-1 w-64 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-[12px] text-slate-400 shadow-lg">
+                Ninguna matrícula así en <b className="text-slate-200">{empresaActiva?.nombre ?? "esta empresa"}</b>.
+                Si es de otra empresa, cámbiala en la cabecera.
+              </div>
+            )}
             {coincidencias.length > 0 && (
               <div className="absolute z-10 mt-1 w-64 rounded-lg border border-slate-700 bg-slate-800 shadow-lg">
                 {coincidencias.map((v) => (
@@ -477,11 +530,6 @@ export default function RevisionVehiculo() {
             )}
           </div>
         )}
-        {!esCliente && (
-          <select className={`${inputCls} w-auto`} value={empresaId} onChange={(e) => { setEmpresaId(e.target.value); cargarVehiculos(e.target.value); }}>
-            <option value="">Selecciona empresa…</option>{empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-          </select>
-        )}
         <select className={`${inputCls} w-auto`} value={vehiculoId} onChange={(e) => cargarVehiculo(e.target.value)} disabled={!empresaId}>
           <option value="">Selecciona vehículo…</option>
           {vehiculos.map((v) => <option key={v.id} value={v.id}>{v.matricula}{v.numero_unidad ? ` · ${v.numero_unidad}` : ""}</option>)}
@@ -489,7 +537,7 @@ export default function RevisionVehiculo() {
       </div>
 
       {!vehiculoId ? (
-        <div className="rounded-lg border border-dashed border-slate-700 bg-slate-800 p-10 text-center text-sm text-slate-500">Selecciona empresa y vehículo.</div>
+        <div className="rounded-lg border border-dashed border-slate-700 bg-slate-800 p-10 text-center text-sm text-slate-500">Selecciona un vehículo.</div>
       ) : !revision ? (
         <div className="rounded-lg bg-slate-800 p-4">
           <div className="flex flex-wrap gap-4">

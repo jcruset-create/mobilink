@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { listarIncidencias, resolverIncidencia, listarMontajesVehiculo, listarTiposIncidencia } from "../services/data";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import type { MontajeActual } from "../types";
 import { Modal, Field, inputCls } from "../components/ui";
 import ModalMontarDesdeFicha from "../components/ModalMontarDesdeFicha";
@@ -121,6 +122,9 @@ function diasTexto(iso: string): string {
 
 export default function Incidencias() {
   const navigate = useNavigate();
+  // La empresa es la activa de la sesión (se elige al entrar, se cambia en la
+  // cabecera). Antes se cargaban las incidencias de todos los clientes juntas.
+  const { empresaId } = useEmpresaActiva();
   const [rows, setRows] = useState<Incidencia[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -135,12 +139,15 @@ export default function Incidencias() {
         const tipos = await listarTiposIncidencia(false);
         PROBLEMA_LABELS = { ...PROBLEMA_LABELS_DEFAULT, ...Object.fromEntries(tipos.map((t) => [t.clave, t.etiqueta])) };
       } catch { /* se mantienen las etiquetas por defecto */ }
-      setRows((await listarIncidencias()).map(parse));
+      setRows((await listarIncidencias({ empresaId })).map(parse));
     }
     catch (e: any) { setError(e?.message || "Error"); }
     finally { setLoading(false); }
   }
-  useEffect(() => { void cargar(); }, []);
+  // Al cambiar de empresa, la incidencia que estuviera abierta para resolver
+  // era de la anterior: se cierra, para no resolver sobre otro cliente.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { setResolver(null); setRows([]); void cargar(); }, [empresaId]);
 
   const deTab = useMemo(() => rows.filter((i) => ESTADOS_TAB[tab].includes(i.estado)), [rows, tab]);
   const grupos = useMemo(() => agrupar(deTab), [deTab]);

@@ -14,11 +14,16 @@
  *
  * ── Por qué es un envoltorio y no vive en el layout ─────────────────────────
  *
- * Porque las pantallas que AÚN no están convertidas usan ese mismo
- * `?empresa=` como su propio selector: lo escriben ellas al cambiar de
- * empresa en su desplegable. Vigilarlo desde el layout las bloquearía a todas
- * con un aviso cada vez que alguien usa el desplegable de siempre. Así solo
- * lo vigila quien ya no tiene desplegable.
+ * Porque no todas las pantallas trabajan con la empresa activa. Las que
+ * tratan de las empresas en sí (Empresas, Delegaciones, Usuarios) y la ficha
+ * de un vehículo, que se abre por su id sea de quien sea, no tienen nada que
+ * vigilar. Y el Inicio y los informes tienen que pintar aunque la lista de
+ * empresas no haya cargado: leen la activa si la hay, pero no se les pone
+ * delante un guardia que pueda dejarlos en blanco.
+ *
+ * (Nació así por otra razón: mientras se convertían las pantallas una a una,
+ * las que quedaban usaban ese mismo `?empresa=` como su propio selector, y
+ * vigilarlo desde el layout las habría bloqueado.)
  *
  * Una empresa que no está en la lista del usuario se quita de la URL sin
  * decir nada: el id de una empresa ajena no debe servir ni para confirmar
