@@ -209,8 +209,8 @@ el resto después. Un PR que toca 26 pantallas de golpe no se puede revisar.
 | Entrega | Qué | Estado |
 |---|---|---|
 | 1 | Contexto, diálogo de entrada, chip de cabecera, aviso de enlace ajeno. Convertidas: **Vehículos en bases** y **Kilómetros por vehículo** | hecha (#821) |
-| 2a | Las de **alcance**: la empresa decide qué se carga y no hay más | hecha |
-| 2b | Las de **filtro y formulario**: listas con «Todas las empresas» y altas con su propio desplegable | pendiente |
+| 2a | Las de **alcance**: la empresa decide qué se carga y no hay más | hecha (#822) |
+| 2b | Las de **filtro y formulario**: listas con «Todas las empresas» y altas con su propio desplegable | hecha |
 | 2c | Las que **escriben** (revisión, montajes) y las que **mezclan todas** sin filtro (inicio, informes) | pendiente |
 
 ### El inventario, pantalla a pantalla
@@ -237,13 +237,13 @@ una cosa distinta:
 | Unidades por identificar | alcance | ✅ 2a | ahora cierra la unidad abierta |
 | Almacén de usados | alcance | ✅ 2a | ahora cierra la goma abierta |
 | Control de tacógrafos | alcance | ✅ 2a | soltaba la base elegida |
-| Vehículos | filtro | ⏳ 2b | el filtro se «fija» en `localStorage`, empresa incluida |
-| Neumáticos | filtro + alta | ⏳ 2b | el alta tiene su desplegable |
-| Operaciones | filtro + alta | ⏳ 2b | planificar tiene su desplegable |
-| Intervenciones | filtro + alta | ⏳ 2b | planificar tiene su desplegable |
-| Histórico de revisiones | filtro | ⏳ 2b | el PDF ya exigía empresa |
-| Planificación de revisiones | filtro | ⏳ 2b | tiene un resumen **por empresa** que deja de tener sentido |
-| Lotes de revisión | alta | ⏳ 2b | la lista es de todas; el alta elige empresa |
+| Vehículos | filtro + alta | ✅ 2b | el «filtro fijado» conserva delegación, tipo y bajas; la empresa ya no |
+| Neumáticos | filtro + alta | ✅ 2b | carga solo los de la activa |
+| Operaciones | filtro + alta | ✅ 2b | |
+| Intervenciones | filtro + alta | ✅ 2b | |
+| Histórico de revisiones | filtro | ✅ 2b | el PDF ya exigía empresa: ahora siempre la tiene |
+| Planificación de revisiones | filtro | ✅ 2b | se filtra en la raíz; fuera la pestaña «Por cliente» |
+| Lotes de revisión | filtro + alta | ✅ 2b | |
 | Revisión de vehículo | alcance, **escribe** | ⏳ 2c | busca vehículos de todas y cambia de empresa al elegir uno |
 | Montajes actuales | alcance, **escribe** | ⏳ 2c | |
 | Inicio (dashboard) | mezcla todas | ⏳ 2c | sin filtro de empresa hoy |
@@ -256,6 +256,27 @@ una cosa distinta:
 | Enlace con almacén | exenta | — | casa empresas con clientes del almacén |
 | Catálogo, medidas, precios | exenta | — | común a todas |
 | Configuración, tipos de incidencia, plantillas | exenta | — | de plataforma |
+
+### Lo que salió al convertir las de filtro (2b)
+
+- **Alta fija, edición libre.** Al DAR DE ALTA un neumático, un vehículo, una
+  operación, una intervención o un lote, la empresa es la activa y no se elige
+  otra. Al EDITAR un neumático o un vehículo que ya existe, el desplegable de
+  empresa **se mantiene**: es la única forma de corregir uno que se creó donde
+  no era, y quitarlo sería perder una capacidad que hoy existe.
+- **«Planificación» tenía el filtro a medias.** «Todos los clientes» solo
+  valía para las listas; el calendario, los indicadores y «por base» se
+  calculaban sobre TODAS las empresas, eligieras la que eligieras. Ahora se
+  filtra en la raíz y todas las pestañas heredan. La pestaña «Por cliente»
+  —una tarjeta por empresa— desaparece: sería siempre una sola.
+- **«Vehículos» ya tenía su propio apaño** para este mismo problema: el
+  «filtro fijado», que guardaba el cliente en el navegador para no perderlo al
+  ir y volver. Se conserva para delegación, tipo y «ver los de baja»; el
+  cliente ya lo lleva la sesión. Una delegación fijada de OTRA empresa no se
+  restaura: dejaría la lista vacía sin que se viera por qué.
+- **Se descarga menos.** Vehículos, Neumáticos, Planificación y Lotes traían
+  los datos de TODAS las empresas y filtraban en el navegador. Ahora piden
+  solo los de la activa.
 
 **Lo que no cubre la prueba de navegador.** Comprueba qué empresa PIDE cada
 pantalla y que no le queda desplegable; el backend simulado contesta error,

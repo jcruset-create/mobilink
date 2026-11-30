@@ -3128,10 +3128,13 @@ export async function aplicarPlantilla(plantillaId: string, vehiculoIds: string[
 }
 
 // ── Lotes de revisión (visitas conjuntas) ──────────────────────
-export async function listarLotes(): Promise<LoteRevision[]> {
-  const { data, error } = await supabase.from("tc_lotes_revision")
+export async function listarLotes(filtros?: { empresaId?: string }): Promise<LoteRevision[]> {
+  let q = supabase.from("tc_lotes_revision")
     .select("*, empresa:tc_empresas(*), delegacion:tc_delegaciones(*)")
     .order("fecha_prevista", { ascending: false, nullsFirst: false });
+  // Opcional, como en `listarVehiculos`: quien no lo pasa recibe lo de siempre.
+  if (filtros?.empresaId) q = q.eq("empresa_id", filtros.empresaId);
+  const { data, error } = await q;
   if (error) throw new Error(error.message);
   return (data ?? []) as unknown as LoteRevision[];
 }

@@ -1,21 +1,25 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   listarLotes, crearLote, listarLoteVehiculos, actualizarLoteVehiculoEstado, quitarLoteVehiculo,
-  finalizarLote, actualizarLote, listarEmpresas, listarDelegaciones, listarUsuarios,
+  finalizarLote, actualizarLote, listarDelegaciones, listarUsuarios,
   listarPlanesMantenimiento, listarPlanEstado, listarVehiculos, listarEstadoWebfleet,
 } from "../services/data";
 import type {
-  LoteRevision, LoteVehiculo, Empresa, Delegacion, Perfil,
+  LoteRevision, LoteVehiculo, Delegacion, Perfil,
   PlanMantenimiento, PlanEstado, Vehiculo, VehiculoWebfleetEstado, EstadoLote,
 } from "../types";
 import { ESTADO_LOTE_LABELS, ESTADO_LOTE_BADGE, ESTADO_PLAN_LABELS } from "../types";
 import { Modal, inputCls, Field, TableWrap, tdCls, thCls } from "../components/ui";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 
 const fechaCorta = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString("es-ES") : "—");
 
 export default function LotesRevision() {
-  const [lotes, setLotes] = useState<LoteRevision[]>([]);
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
+  // La empresa es la ACTIVA de la sesión (se elige al entrar, se cambia en la
+  // cabecera). La lista enseñaba los lotes de todas y el alta dejaba elegir
+  // cliente; ahora las dos cosas son de la empresa activa.
+  const { empresaId, empresa } = useEmpresaActiva();
+  const [todosLotes, setLotes] = useState<LoteRevision[]>([]);
   const [delegaciones, setDelegaciones] = useState<Delegacion[]>([]);
   const [tecnicos, setTecnicos] = useState<Perfil[]>([]);
   const [planes, setPlanes] = useState<PlanMantenimiento[]>([]);
@@ -30,16 +34,32 @@ export default function LotesRevision() {
   async function cargar() {
     setLoading(true);
     try {
-      const [lo, emp, del, tec, pl, est, vs, w] = await Promise.all([
-        listarLotes(), listarEmpresas(), listarDelegaciones(), listarUsuarios(),
-        listarPlanesMantenimiento(), listarPlanEstado(), listarVehiculos(), listarEstadoWebfleet(),
+      const [lo, del, tec, pl, est, vs, w] = await Promise.all([
+        // Los lotes y los vehículos, solo de la empresa activa: antes se
+        // traían los de todas para usar los de una.
+        listarLotes({ empresaId }), listarDelegaciones(), listarUsuarios(),
+        listarPlanesMantenimiento(), listarPlanEstado(), listarVehiculos({ empresaId }), listarEstadoWebfleet(),
       ]);
-      setLotes(lo); setEmpresas(emp); setDelegaciones(del); setTecnicos(tec);
+      setLotes(lo); setDelegaciones(del); setTecnicos(tec);
       setPlanes(pl); setEstados(new Map(est.map((e) => [e.plan_id, e])));
       setVehiculos(new Map(vs.map((v) => [v.id, v]))); setWf(new Map(w.map((x) => [x.vehiculo_id, x])));
     } catch (e: any) { setMsg(e?.message || "Error"); } finally { setLoading(false); }
   }
-  useEffect(() => { void cargar(); }, []);
+  useEffect(() => { void cargar(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [empresaId]);
+
+  // Ya vienen filtrados del servidor; el filtro de aquí es el cinturón por si
+  // entre el cambio de empresa y la recarga queda en pantalla algo de la otra.
+  const lotes = useMemo(() => todosLotes.filter((l) => l.empresa_id === empresaId), [todosLotes, empresaId]);
+
+  // Al cambiar de empresa en la cabecera, el alta a medias y el lote abierto
+  // eran de la anterior: se cierran, para no crear ni tocar un lote ajeno.
+  const [empresaVista, setEmpresaVista] = useState(empresaId);
+  if (empresaVista !== empresaId) {
+    setEmpresaVista(empresaId);
+    setNuevo(false);
+    setDetalle(null);
+    setMsg("");
+  }
 
   const tecNombre = (id?: string | null) => tecnicos.find((t) => t.id === id)?.nombre ?? "—";
 
@@ -75,7 +95,7 @@ export default function LotesRevision() {
       )}
 
       {nuevo && (
-        <ModalNuevoLote empresas={empresas} delegaciones={delegaciones} tecnicos={tecnicos}
+        <ModalNuevoLote empresaId={empresaId} empresaNombre={empresa?.nombre ?? "—"} delegaciones={delegaciones} tecnicos={tecnicos}
           planes={planes} estados={estados} vehiculos={vehiculos} wf={wf}
           onClose={() => setNuevo(false)} onDone={() => { setNuevo(false); cargar(); setMsg("✔ Lote creado"); }} />
       )}
@@ -88,12 +108,12 @@ export default function LotesRevision() {
 }
 
 // ── Crear lote ─────────────────────────────────────────────────
-function ModalNuevoLote({ empresas, delegaciones, tecnicos, planes, estados, vehiculos, wf, onClose, onDone }: {
-  empresas: Empresa[]; delegaciones: Delegacion[]; tecnicos: Perfil[];
+function ModalNuevoLote({ empresaId, empresaNombre, delegaciones, tecnicos, planes, estados, vehiculos, wf, onClose, onDone }: {
+  /** La empresa activa. El lote nace en ella y no se elige otra. */
+  empresaId: string; empresaNombre: string; delegaciones: Delegacion[]; tecnicos: Perfil[];
   planes: PlanMantenimiento[]; estados: Map<string, PlanEstado>; vehiculos: Map<string, Vehiculo>; wf: Map<string, VehiculoWebfleetEstado>;
   onClose: () => void; onDone: () => void;
 }) {
-  const [empresaId, setEmpresaId] = useState("");
   const [baseId, setBaseId] = useState("");
   const [fecha, setFecha] = useState(new Date().toISOString().slice(0, 10));
   const [tecnicoId, setTecnicoId] = useState("");
@@ -129,11 +149,10 @@ function ModalNuevoLote({ empresas, delegaciones, tecnicos, planes, estados, veh
     <Modal title="Nuevo lote de revisión" onClose={onClose}
       footer={<div className="flex justify-end gap-2"><button onClick={onClose} className="rounded-lg border border-slate-600 px-4 py-2 text-sm text-slate-200">Cancelar</button><button onClick={guardar} disabled={saving} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Crear lote ({sel.size})</button></div>}>
       <div className="grid gap-2 sm:grid-cols-2">
-        <Field label="Cliente *">
-          <select className={inputCls} value={empresaId} onChange={(e) => { setEmpresaId(e.target.value); setBaseId(""); setSel(new Set()); }}>
-            <option value="">Selecciona…</option>
-            {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-          </select>
+        <Field label="Cliente">
+          <div className={`${inputCls} flex items-center text-slate-300`} title="La empresa activa. Se cambia en la cabecera.">
+            {empresaNombre}
+          </div>
         </Field>
         <Field label="Base">
           <select className={inputCls} value={baseId} onChange={(e) => { setBaseId(e.target.value); setSel(new Set()); }}>

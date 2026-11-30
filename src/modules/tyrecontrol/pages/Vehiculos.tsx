@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  listarVehiculos, actualizarVehiculo, listarEmpresas, listarDelegaciones, listarTiposVehiculo,
+  listarVehiculos, actualizarVehiculo, listarDelegaciones, listarTiposVehiculo,
   listarMedidas,
   listarEstadoWebfleet, listarPresenciaEnBases, sincronizarWebfleet, listarRevisionEstado,
   listarVehiculosPendientes, validarVehiculo, eliminarVehiculo, urlFotoMatricula,
   calcularBaseHabitual, type BaseHabitual,
 } from "../services/data";
 import { motivoSinBase } from "../services/baseHabitual";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import {
   compararMatricula, compararPosicion, ordenarPendientes, recuentoPorGrupo,
   sitioDeVehiculo, type FilaPendiente, type OrdenPendientes,
@@ -15,7 +16,7 @@ import {
 import EditorVehiculo from "../components/EditorVehiculo";
 import ModalBaseHabitual from "../components/ModalBaseHabitual";
 import type {
-  Delegacion, Empresa, TipoVehiculo, Vehiculo,
+  Delegacion, TipoVehiculo, Vehiculo,
   MedidaNeumatico,
   EstadoWebfleet, VehiculoWebfleetEstado, PresenciaEnBase, RevisionEstado,
 } from "../types";
@@ -48,7 +49,6 @@ function fechaHoraCorta(iso?: string | null): string {
 export default function Vehiculos() {
   const navigate = useNavigate();
   const [items, setItems] = useState<Vehiculo[]>([]);
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [delegaciones, setDelegaciones] = useState<Delegacion[]>([]);
   const [tipos, setTipos] = useState<TipoVehiculo[]>([]);
   // Catálogo de marcas de vehículo: el desplegable de MARCA se filtra por el
@@ -188,7 +188,12 @@ export default function Vehiculos() {
 
   // filtros
   const [q, setQ] = useState("");
-  const [fEmpresa, setFEmpresa] = useState("");
+  // La empresa es la ACTIVA de la sesión: se elige al entrar en TyreControl y
+  // se cambia en la cabecera. Aquí hubo un filtro con «Todas las empresas» y,
+  // además, el «filtro fijado» de abajo, que era el apaño de esta pantalla
+  // para el mismo problema: no perder el cliente al ir y volver. Ahora eso lo
+  // hace la sesión para todas las pantallas.
+  const { empresaId: fEmpresa, empresa: empresaActiva } = useEmpresaActiva();
   const [fDele, setFDele] = useState("");
   const [fTipo, setFTipo] = useState("");
   /*
@@ -209,9 +214,9 @@ export default function Vehiculos() {
    */
   const [fSeguimiento, setFSeguimiento] = useState<"todos" | "con" | "sin">("todos");
 
-  // Filtro fijado: para trabajar un rato con un solo cliente sin que se pierda
-  // el filtro al ir y volver de una ficha. Se guarda en el navegador, así que
-  // aguanta también un F5.
+  // Filtro fijado: conserva la delegación, el tipo y «ver los de baja» al ir y
+  // volver de una ficha. Se guarda en el navegador, así que aguanta un F5. El
+  // cliente ya no lo fija esto: es la empresa activa de la sesión.
   const CLAVE_FIJADO = "tc.vehiculos.filtroFijado";
   const [fijado, setFijado] = useState(false);
   useEffect(() => {
@@ -219,7 +224,9 @@ export default function Vehiculos() {
       const g = localStorage.getItem(CLAVE_FIJADO);
       if (!g) return;
       const f = JSON.parse(g) as { empresa?: string; dele?: string; tipo?: string; estado?: string };
-      setFEmpresa(f.empresa ?? ""); setFDele(f.dele ?? ""); setFTipo(f.tipo ?? "");
+      // La delegación guardada solo vale si era de ESTA empresa: una de otra
+      // dejaría la lista vacía sin que se viera por qué.
+      setFDele(!f.empresa || f.empresa === fEmpresa ? (f.dele ?? "") : ""); setFTipo(f.tipo ?? "");
       setFEstado((f.estado as any) ?? "todos");
       setFijado(true);
     } catch { /* si el guardado está corrupto, se empieza sin filtro */ }
@@ -230,6 +237,14 @@ export default function Vehiculos() {
     if (!fijado) return;
     localStorage.setItem(CLAVE_FIJADO, JSON.stringify({ empresa: fEmpresa, dele: fDele, tipo: fTipo, estado: fEstado }));
   }, [fijado, fEmpresa, fDele, fTipo, fEstado]);
+
+  // Al cambiar de empresa en la cabecera, la delegación elegida era de la
+  // anterior: se suelta, como hacía el `onChange` del desplegable de empresa.
+  const [empresaVista, setEmpresaVista] = useState(fEmpresa);
+  if (empresaVista !== fEmpresa) {
+    setEmpresaVista(fEmpresa);
+    setFDele("");
+  }
 
   function alternarFijado() {
     if (fijado) { localStorage.removeItem(CLAVE_FIJADO); setFijado(false); return; }
@@ -298,16 +313,19 @@ export default function Vehiculos() {
   async function cargar() {
     setLoading(true);
     try {
-      const [v, e, d, t, m] = await Promise.all([
-        listarVehiculos(), listarEmpresas(), listarDelegaciones(), listarTiposVehiculo(),
+      const [v, d, t, m] = await Promise.all([
+        // Solo los de la empresa activa: antes se traían los de TODAS y se
+        // filtraban aquí. Con una flota de 751 al lado, eso es la mayor parte
+        // de lo que se descargaba para no enseñarlo.
+        listarVehiculos({ empresaId: fEmpresa }), listarDelegaciones(), listarTiposVehiculo(),
         listarMedidas(),
       ]);
-      setItems(v); setEmpresas(e); setDelegaciones(d); setTipos(t); setMedidas(m);
+      setItems(v); setDelegaciones(d); setTipos(t); setMedidas(m);
     } catch (er: any) { setMsg(er?.message || "Error cargando"); }
     finally { setLoading(false); }
     await refrescarWebfleet();
   }
-  useEffect(() => { void cargar(); }, []);
+  useEffect(() => { void cargar(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [fEmpresa]);
 
   async function sincronizar() {
     setSincronizando(true); setMsg("");
@@ -740,10 +758,6 @@ export default function Vehiculos() {
             fijado ? "border-amber-500 bg-amber-500/15 text-amber-300" : "border-slate-600 text-slate-300 hover:bg-slate-700"}`}>
           {fijado ? "🔒 Fijado" : "🔓 Fijar"}
         </button>
-        <select className={`${inputCls} w-auto`} value={fEmpresa} onChange={(e) => { setFEmpresa(e.target.value); setFDele(""); }}>
-          <option value="">Todas las empresas</option>
-          {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-        </select>
         <select className={`${inputCls} w-auto`} value={fDele} onChange={(e) => setFDele(e.target.value)}>
           <option value="">Todas las delegaciones</option>
           {delegaciones.filter((d) => !fEmpresa || d.empresa_id === fEmpresa).map((d) => <option key={d.id} value={d.id}>{d.nombre}</option>)}
@@ -781,7 +795,7 @@ export default function Vehiculos() {
         <span className="text-xs text-slate-500">{visibles.length} vehículo(s)</span>
         {fijado && (
           <span className="text-[11px] text-amber-300">
-            Filtro fijado{fEmpresa ? `: ${empresas.find((e) => e.id === fEmpresa)?.nombre ?? ""}` : ""} · se mantiene al salir y volver
+            Filtro fijado · se mantiene al salir y volver
           </span>
         )}
       </div>
@@ -981,7 +995,7 @@ export default function Vehiculos() {
         las matrículas se parecen.
       */}
       {baseHabitual && (
-        <ModalBaseHabitual empresas={empresas} empresaInicial={fEmpresa} onClose={() => setBaseHabitual(false)}
+        <ModalBaseHabitual empresas={empresaActiva ? [empresaActiva] : []} empresaInicial={fEmpresa} onClose={() => setBaseHabitual(false)}
           onAsignado={(m) => { setMsg(m); void cargar(); }} />
       )}
       {aBorrar && (

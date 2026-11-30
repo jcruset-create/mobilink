@@ -99,8 +99,8 @@ export default function TyreControlApp() {
               <Route path="vehiculos/:id" element={<VehiculoDetalle />} />
             </Route>
             <Route path="montajes" element={<MontajesActuales />} />
-            <Route path="operaciones" element={<Operaciones />} />
-            <Route path="intervenciones" element={<Intervenciones />} />
+            <Route path="operaciones" element={<ConEmpresaActiva><Operaciones /></ConEmpresaActiva>} />
+            <Route path="intervenciones" element={<ConEmpresaActiva><Intervenciones /></ConEmpresaActiva>} />
             <Route path="intervenciones/:id" element={<InformeIntervencion />} />
             {/* Hacer una revisión es trabajo, no consulta: fuera del rol
                 cliente, que antes llegaba aquí tecleando la dirección. */}
@@ -152,9 +152,9 @@ export default function TyreControlApp() {
               {/* Convertida a la empresa activa: sin desplegable propio. */}
               <Route path="vehiculos-en-bases" element={<ConEmpresaActiva><VehiculosEnBases /></ConEmpresaActiva>} />
               <Route path="disponibles-revisar" element={<DisponiblesRevisar />} />
-              <Route path="planificacion" element={<PlanificacionRevisiones />} />
+              <Route path="planificacion" element={<ConEmpresaActiva><PlanificacionRevisiones /></ConEmpresaActiva>} />
               <Route path="incidencias" element={<Incidencias />} />
-              <Route path="historico-revisiones" element={<HistoricoRevisiones />} />
+              <Route path="historico-revisiones" element={<ConEmpresaActiva><HistoricoRevisiones /></ConEmpresaActiva>} />
               {/* Etiquetado de números de serie. Las tres pantallas cuelgan de
                   la misma raíz para que «← Etiquetas» y el `imprimir` relativo
                   funcionen sin repetir la ruta en cada enlace. */}
@@ -172,7 +172,7 @@ export default function TyreControlApp() {
               <Route path="empresas/:id" element={<EmpresaDetalle />} />
               <Route path="delegaciones" element={<Delegaciones />} />
               <Route path="usuarios" element={<Usuarios />} />
-              <Route path="vehiculos" element={<Vehiculos />} />
+              <Route path="vehiculos" element={<ConEmpresaActiva><Vehiculos /></ConEmpresaActiva>} />
               <Route path="conciliacion-telematica" element={<ConEmpresaActiva><ConciliacionTelematica /></ConEmpresaActiva>} />
               {/* Convertida a la empresa activa: sin desplegable propio. */}
               <Route path="ranking-kilometraje" element={<ConEmpresaActiva><RankingKilometraje /></ConEmpresaActiva>} />
@@ -182,8 +182,8 @@ export default function TyreControlApp() {
               <Route path="propuestas-medida" element={<ConEmpresaActiva><PropuestasMedida /></ConEmpresaActiva>} />
               <Route path="tipos-incidencia" element={<TiposIncidencia />} />
               <Route path="plantillas-mantenimiento" element={<PlantillasMantenimiento />} />
-              <Route path="lotes-revision" element={<LotesRevision />} />
-              <Route path="neumaticos" element={<Neumaticos />} />
+              <Route path="lotes-revision" element={<ConEmpresaActiva><LotesRevision /></ConEmpresaActiva>} />
+              <Route path="neumaticos" element={<ConEmpresaActiva><Neumaticos /></ConEmpresaActiva>} />
               <Route path="neumaticos/:id" element={<NeumaticoDetalle />} />
               <Route path="almacen-usados" element={<ConEmpresaActiva><AlmacenUsados /></ConEmpresaActiva>} />
               <Route path="autorizaciones" element={<Autorizaciones />} />

@@ -57,8 +57,9 @@ export default function ConEmpresaActiva({ children }: { children: ReactNode }) 
   if (fase !== "lista") {
     return (
       <div className="max-w-xl rounded-2xl border border-amber-500/40 bg-amber-500/10 p-5 text-sm text-amber-200">
-        No se ha podido saber con qué empresa trabajas{error ? `: ${error}` : "."} Recarga la página; si sigue
-        igual, avisa a un administrador.
+        {error
+          ? <>No se ha podido saber con qué empresa trabajas: {error}. Recarga la página; si sigue igual, avisa a un administrador.</>
+          : <>Tu usuario no tiene ninguna empresa asignada, así que aquí no hay nada que enseñar. Pídele a un administrador que te dé acceso a la que te toque.</>}
       </div>
     );
   }

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { listarNeumaticos, crearNeumatico, actualizarNeumatico, listarEmpresas, listarProductosAlmacen, listarMarcas, listarModelos, listarMedidas, listarIndicesCarga, listarIndicesVelocidad, listarReferenciasDeModelo, registrarCombinacionDeAlta } from "../services/data";
+import { listarNeumaticos, crearNeumatico, actualizarNeumatico, listarProductosAlmacen, listarMarcas, listarModelos, listarMedidas, listarIndicesCarga, listarIndicesVelocidad, listarReferenciasDeModelo, registrarCombinacionDeAlta } from "../services/data";
 import { juntarIndice, partirIndice } from "../services/catalogoVinculado";
-import type { Empresa, Neumatico, NeumaticoInput, EstadoNeumatico, ProductoAlmacen, MarcaNeumatico, ModeloNeumatico, MedidaNeumatico, IndiceCarga, IndiceVelocidad, ReferenciaNeumatico } from "../types";
+import type { Neumatico, NeumaticoInput, EstadoNeumatico, ProductoAlmacen, MarcaNeumatico, ModeloNeumatico, MedidaNeumatico, IndiceCarga, IndiceVelocidad, ReferenciaNeumatico } from "../types";
 import { ESTADO_NEUMATICO_LABELS } from "../types";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import { Modal, TableWrap, tdCls, thCls, inputCls, TextField, Field } from "../components/ui";
 
 const VACIO: NeumaticoInput = {
@@ -22,11 +23,14 @@ const ESTADO_COLOR: Record<EstadoNeumatico, string> = {
 export default function Neumaticos() {
   const navigate = useNavigate();
   const [items, setItems] = useState<Neumatico[]>([]);
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
+  // La empresa es la ACTIVA de la sesión: se elige al entrar en TyreControl y
+  // se cambia en la cabecera. Aquí hubo un filtro con «Todas las empresas»; con
+  // una empresa fijada, un listado de todas contradice el bloqueo. `empresas`
+  // solo queda para corregir la empresa de una goma ya creada (ver el modal).
+  const { empresaId: fEmpresa, empresa: empresaActiva, empresas } = useEmpresaActiva();
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
   const [q, setQ] = useState("");
-  const [fEmpresa, setFEmpresa] = useState("");
   const [fEstado, setFEstado] = useState("");
   const [fMarca, setFMarca] = useState("");
   const [fMedida, setFMedida] = useState("");
@@ -79,10 +83,14 @@ export default function Neumaticos() {
 
   async function cargar() {
     setLoading(true);
-    try { const [n, e] = await Promise.all([listarNeumaticos(), listarEmpresas()]); setItems(n); setEmpresas(e); }
+    // Solo los de la empresa activa: antes se traían los de TODAS y se
+    // filtraban aquí, que además de sobrar topaba con el límite de filas.
+    try { setItems(await listarNeumaticos({ empresaId: fEmpresa })); }
     catch (er: any) { setMsg(er?.message || "Error"); } finally { setLoading(false); }
   }
-  useEffect(() => { void cargar(); }, []);
+  // Al cambiar de empresa en la cabecera se recarga, y lo abierto se cierra:
+  // no se guarda una goma con la empresa de la pantalla anterior.
+  useEffect(() => { setModal(null); void cargar(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [fEmpresa]);
 
   const marcas = useMemo(() => Array.from(new Set(items.map((n) => n.marca).filter(Boolean))) as string[], [items]);
   const medidas = useMemo(() => Array.from(new Set(items.map((n) => n.medida).filter(Boolean))) as string[], [items]);
@@ -137,15 +145,12 @@ export default function Neumaticos() {
     <div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-lg font-black">Neumáticos</h1>
-        <button onClick={() => setModal({ id: null, draft: { ...VACIO } })} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-500">+ Nuevo neumático</button>
+        <button onClick={() => setModal({ id: null, draft: { ...VACIO, empresa_id: fEmpresa } })} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-500">+ Nuevo neumático</button>
       </div>
       {msg && <div className={`mb-3 text-sm ${msg.startsWith("✔") ? "text-emerald-400" : "text-red-300"}`}>{msg}</div>}
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <input className={`${inputCls} max-w-[220px]`} placeholder="Buscar código / serie / DOT / RFID…" value={q} onChange={(e) => setQ(e.target.value)} />
-        <select className={`${inputCls} w-auto`} value={fEmpresa} onChange={(e) => setFEmpresa(e.target.value)}>
-          <option value="">Todas las empresas</option>{empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-        </select>
         <select className={`${inputCls} w-auto`} value={fEstado} onChange={(e) => setFEstado(e.target.value)}>
           <option value="">Todos los estados</option>{(Object.keys(ESTADO_NEUMATICO_LABELS) as EstadoNeumatico[]).map((s) => <option key={s} value={s}>{ESTADO_NEUMATICO_LABELS[s]}</option>)}
         </select>
@@ -209,9 +214,19 @@ export default function Neumaticos() {
           </div>}>
           <div className="grid gap-2 sm:grid-cols-2">
             <Field label="Empresa *">
-              <select className={inputCls} value={modal.draft.empresa_id} onChange={(e) => set({ empresa_id: e.target.value })}>
-                <option value="">Selecciona…</option>{empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-              </select>
+              {/* Al DAR DE ALTA, la empresa es la activa y no se elige otra:
+                  es la mitad de las gomas creadas en la empresa equivocada.
+                  Al EDITAR sí se puede cambiar, a propósito: es la única
+                  forma de corregir una que ya se creó donde no era. */}
+              {modal.id ? (
+                <select className={inputCls} value={modal.draft.empresa_id} onChange={(e) => set({ empresa_id: e.target.value })}>
+                  <option value="">Selecciona…</option>{empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
+                </select>
+              ) : (
+                <div className={`${inputCls} flex items-center text-slate-300`} title="La empresa activa. Se cambia en la cabecera.">
+                  {empresaActiva?.nombre ?? "—"}
+                </div>
+              )}
             </Field>
             <Field label="Estado">
               <select className={inputCls} value={modal.draft.estado} onChange={(e) => set({ estado: e.target.value as EstadoNeumatico })}>

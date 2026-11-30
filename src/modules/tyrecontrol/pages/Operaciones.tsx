@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { listarOperacionesPagina, listarOperacionesTodas, listarEmpresas, listarVehiculos, actualizarCosteOperacion, planificarOperacion, cambiarEstadoOperacion, listarUsuarios, listarReservas, liberarReserva, anularOperacion, listarHistorialEstados, listarAuditoriaOperacion, listarMovimientosOperacion, listarAdjuntosOperacion, listarEjecucionesDePrevista, obtenerPrevistaDe, corregirOperacion, listarCatOperaciones } from "../services/data";
+import { listarOperacionesPagina, listarOperacionesTodas, listarVehiculos, actualizarCosteOperacion, planificarOperacion, cambiarEstadoOperacion, listarUsuarios, listarReservas, liberarReserva, anularOperacion, listarHistorialEstados, listarAuditoriaOperacion, listarMovimientosOperacion, listarAdjuntosOperacion, listarEjecucionesDePrevista, obtenerPrevistaDe, corregirOperacion, listarCatOperaciones } from "../services/data";
 import type { EstadoHistorialEntry, AuditoriaEntry, OperacionVinculada } from "../services/data";
-import type { Empresa, OperacionNeumatico, TipoOperacion, Vehiculo, EstadoOperacion, Perfil, ReservaNeumatico, PrioridadOperacion, OperacionMovimiento, OperacionAdjunto } from "../types";
+import type { OperacionNeumatico, TipoOperacion, Vehiculo, EstadoOperacion, Perfil, ReservaNeumatico, PrioridadOperacion, OperacionMovimiento, OperacionAdjunto } from "../types";
 import { TIPO_OPERACION_LABELS, MOTIVO_OPERACION_LABELS, ESTADO_OPERACION_LABELS, ESTADO_OPERACION_BADGE, PRIORIDAD_OPERACION_LABELS } from "../types";
 import { TableWrap, tdCls, thCls, inputCls, Modal, Field } from "../components/ui";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
 import { CabeceraOrden } from "../components/OrdenColumnas";
 import { useTyreAuth } from "../contexts/TyreAuthContext";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import { esHistoricoAlbaran, textoNeumaticoHistorico, textoPosicionHistorica, textoRetirado } from "../../../../shared/historicoAlbaran";
 
 // Acciones de estado disponibles según el estado actual (transiciones simples).
@@ -60,7 +61,6 @@ export default function Operaciones() {
   const { perfil } = useTyreAuth();
   const esCliente = perfil?.rol === "cliente" && !perfil?.es_superadmin;
   const [items, setItems] = useState<OperacionNeumatico[]>([]);
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [vehiculos, setVehiculos] = useState<Vehiculo[]>([]);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
@@ -172,7 +172,7 @@ export default function Operaciones() {
   }
 
   async function abrirPlan() {
-    setPlan({ ...vacioPlan, empresaId: esCliente ? (perfil?.empresa_id ?? "") : (fEmpresa || "") });
+    setPlan({ ...vacioPlan, empresaId: fEmpresa });
     if (tecnicos.length === 0) listarUsuarios().then(setTecnicos).catch(() => {});
   }
 
@@ -205,7 +205,10 @@ export default function Operaciones() {
     catch (e: any) { setMsg(e?.message || "Error"); }
   }
 
-  const [fEmpresa, setFEmpresa] = useState(esCliente ? (perfil?.empresa_id ?? "") : "");
+  // La empresa es la ACTIVA de la sesión: se elige al entrar y se cambia en la
+  // cabecera. Para un cliente es la suya, que es la única que ve. Aquí hubo un
+  // filtro con «Todas las empresas», que con una empresa fijada sobra.
+  const { empresaId: fEmpresa, empresa: empresaActiva } = useEmpresaActiva();
   const [fVehiculo, setFVehiculo] = useState("");
   const [fTipo, setFTipo] = useState<TipoOperacion | "">("");
   const [fEstado, setFEstado] = useState<EstadoOperacion | "">("");
@@ -236,7 +239,6 @@ export default function Operaciones() {
       setItems(pag.filas); setTotal(pag.total); setVehiculos(veh);
     } catch (e: any) { setMsg(e?.message || "Error"); } finally { setLoading(false); }
   }
-  useEffect(() => { if (!esCliente) listarEmpresas().then(setEmpresas); }, [esCliente]);
   // Cambiar un filtro vuelve a la primera página: quedarse en la 7 de un
   // resultado que ahora tiene 2 enseña una tabla vacía que parece un fallo.
   // Los motivos, para que corregir la razón sea elegir del catálogo y no
@@ -247,6 +249,9 @@ export default function Operaciones() {
       .catch(() => setCatMotivos([]));
   }, []);
 
+  // Al cambiar de empresa en la cabecera, el vehículo elegido en el filtro era
+  // de la anterior: se suelta, como hacía el `onChange` del desplegable.
+  useEffect(() => { setFVehiculo(""); }, [fEmpresa]);
   useEffect(() => { setPagina(0); }, [fEmpresa, fVehiculo, fTipo, fEstado, fDesde, fHasta]);
   useEffect(() => { void cargar(); /* eslint-disable-next-line */ }, [fEmpresa, fVehiculo, fTipo, fEstado, fDesde, fHasta, pagina]);
 
@@ -300,11 +305,6 @@ export default function Operaciones() {
       {msg && <div className="mb-3 text-sm text-red-300">{msg}</div>}
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        {!esCliente && (
-          <select className={`${inputCls} w-auto`} value={fEmpresa} onChange={(e) => { setFEmpresa(e.target.value); setFVehiculo(""); }}>
-            <option value="">Todas las empresas</option>{empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-          </select>
-        )}
         <select className={`${inputCls} w-auto`} value={fVehiculo} onChange={(e) => setFVehiculo(e.target.value)}>
           <option value="">Todos los vehículos</option>{vehiculos.map((v) => <option key={v.id} value={v.id}>{v.matricula}</option>)}
         </select>
@@ -496,9 +496,11 @@ export default function Operaciones() {
           <div className="grid gap-2 sm:grid-cols-2">
             {!esCliente && (
               <Field label="Empresa">
-                <select className={inputCls} value={plan.empresaId} onChange={(e) => setPlan({ ...plan, empresaId: e.target.value, vehiculoId: "" })}>
-                  <option value="">Elegir…</option>{empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-                </select>
+                {/* La empresa es la activa y no se elige otra: planificar en
+                    la empresa equivocada es justo lo que el bloqueo evita. */}
+                <div className={`${inputCls} flex items-center text-slate-300`} title="La empresa activa. Se cambia en la cabecera.">
+                  {empresaActiva?.nombre ?? "—"}
+                </div>
               </Field>
             )}
             <Field label="Tipo de operación">
