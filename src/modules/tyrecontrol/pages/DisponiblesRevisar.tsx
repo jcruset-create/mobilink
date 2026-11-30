@@ -6,6 +6,7 @@ import {
 } from "../services/data";
 import type { Vehiculo, VehiculoWebfleetEstado, RevisionEstado, RevisionFlag } from "../types";
 import { ESTADO_PERIODICIDAD_LABELS } from "../types";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 
 function duracionDesde(iso?: string | null): string {
   if (!iso) return "—";
@@ -35,6 +36,9 @@ type Fila = { v: Vehiculo; est: VehiculoWebfleetEstado; rev: RevisionEstado };
 
 export default function DisponiblesRevisar() {
   const navigate = useNavigate();
+  // La empresa es la activa de la sesión (se elige al entrar, se cambia en la
+  // cabecera). Antes salían juntos los camiones en base de TODOS los clientes.
+  const { empresaId } = useEmpresaActiva();
   const [items, setItems] = useState<Vehiculo[]>([]);
   const [estados, setEstados] = useState<Map<string, VehiculoWebfleetEstado>>(new Map());
   const [revs, setRevs] = useState<Map<string, RevisionEstado>>(new Map());
@@ -46,8 +50,11 @@ export default function DisponiblesRevisar() {
   async function cargar() {
     setLoading(true);
     try {
+      // Basta con acotar los vehículos: el estado de Webfleet, el de revisión y
+      // las marcas se cruzan por vehículo, así que lo de otra empresa no casa
+      // con ninguna fila y no se pinta.
       const [v, est, rev, fl] = await Promise.all([
-        listarVehiculos(), listarEstadoWebfleet(), listarRevisionEstado(), listarRevisionFlags(),
+        listarVehiculos({ empresaId }), listarEstadoWebfleet(), listarRevisionEstado(), listarRevisionFlags(),
       ]);
       setItems(v);
       setEstados(new Map(est.map((e) => [e.vehiculo_id, e])));
@@ -56,7 +63,8 @@ export default function DisponiblesRevisar() {
     } catch (e: any) { setMsg(e?.message || "Error cargando"); }
     finally { setLoading(false); }
   }
-  useEffect(() => { void cargar(); }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { setItems([]); setMsg(""); void cargar(); }, [empresaId]);
 
   async function sincronizar() {
     setSincronizando(true); setMsg("");

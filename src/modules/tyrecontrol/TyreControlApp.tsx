@@ -98,14 +98,14 @@ export default function TyreControlApp() {
             <Route element={<RoleRoute roles={["administrador", "cliente"]} />}>
               <Route path="vehiculos/:id" element={<VehiculoDetalle />} />
             </Route>
-            <Route path="montajes" element={<MontajesActuales />} />
+            <Route path="montajes" element={<ConEmpresaActiva><MontajesActuales /></ConEmpresaActiva>} />
             <Route path="operaciones" element={<ConEmpresaActiva><Operaciones /></ConEmpresaActiva>} />
             <Route path="intervenciones" element={<ConEmpresaActiva><Intervenciones /></ConEmpresaActiva>} />
             <Route path="intervenciones/:id" element={<InformeIntervencion />} />
             {/* Hacer una revisión es trabajo, no consulta: fuera del rol
                 cliente, que antes llegaba aquí tecleando la dirección. */}
             <Route element={<RoleRoute roles={["administrador", "operador"]} />}>
-              <Route path="revision-vehiculo" element={<RevisionVehiculo />} />
+              <Route path="revision-vehiculo" element={<ConEmpresaActiva><RevisionVehiculo /></ConEmpresaActiva>} />
             </Route>
 
             {/* Informes: admin y cliente (RLS acota los datos por empresa) */}
@@ -151,9 +151,9 @@ export default function TyreControlApp() {
             <Route element={<RoleRoute roles={["administrador", "operador"]} />}>
               {/* Convertida a la empresa activa: sin desplegable propio. */}
               <Route path="vehiculos-en-bases" element={<ConEmpresaActiva><VehiculosEnBases /></ConEmpresaActiva>} />
-              <Route path="disponibles-revisar" element={<DisponiblesRevisar />} />
+              <Route path="disponibles-revisar" element={<ConEmpresaActiva><DisponiblesRevisar /></ConEmpresaActiva>} />
               <Route path="planificacion" element={<ConEmpresaActiva><PlanificacionRevisiones /></ConEmpresaActiva>} />
-              <Route path="incidencias" element={<Incidencias />} />
+              <Route path="incidencias" element={<ConEmpresaActiva><Incidencias /></ConEmpresaActiva>} />
               <Route path="historico-revisiones" element={<ConEmpresaActiva><HistoricoRevisiones /></ConEmpresaActiva>} />
               {/* Etiquetado de números de serie. Las tres pantallas cuelgan de
                   la misma raíz para que «← Etiquetas» y el `imprimir` relativo

@@ -11,6 +11,7 @@ import {
 } from "../services/data";
 import type { Empresa } from "../types";
 import { TableWrap, tdCls, thCls } from "./ui";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 
 /**
  * Simular la importación del informe de intervenciones de tacógrafo.
@@ -72,8 +73,17 @@ const Cifra = ({ n, de, tono = "" }: { n: number; de: string; tono?: string }) =
 );
 
 export default function ImportarTacografo() {
+  // El cliente en el que se importa es la empresa ACTIVA de la sesión (se
+  // elige al entrar, se cambia en la cabecera). Antes este panel arrancaba en
+  // la PRIMERA de la lista, sin que nadie la hubiera elegido: se simulaba y se
+  // importaba en la que tocara por orden alfabético.
+  //
+  // Sin empresa activa —la lista no cargó y el guardia falló abierto— queda
+  // el desplegable de siempre.
+  const activa = useEmpresaActiva();
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
-  const [empresaId, setEmpresaId] = useState("");
+  const [elegida, setElegida] = useState("");
+  const empresaId = activa.empresaId || elegida;
   const [archivo, setArchivo] = useState<File | null>(null);
   const [res, setRes] = useState<RespuestaSimulacionTacografo | null>(null);
   const [imp, setImp] = useState<ResultadoImportTacografo | null>(null);
@@ -91,10 +101,26 @@ export default function ImportarTacografo() {
   const [msg, setMsg] = useState("");
 
   useEffect(() => {
+    if (activa.empresaId) return;
     listarEmpresas()
-      .then((e) => { setEmpresas(e); if (e.length) setEmpresaId((a) => a || e[0].id); })
+      .then((e) => { setEmpresas(e); if (e.length) setElegida((a) => a || e[0].id); })
       .catch((e) => setError(e.message));
-  }, []);
+  }, [activa.empresaId]);
+
+  // Al cambiar de empresa, lo simulado, lo importado y los lotes listados (con
+  // su botón de deshacer) eran de la anterior: se sueltan en el mismo render.
+  const [empresaVista, setEmpresaVista] = useState(empresaId);
+  if (empresaVista !== empresaId) {
+    setEmpresaVista(empresaId);
+    setRes(null);
+    setImp(null);
+    setLotes([]);
+    setBloqueadas(null);
+    setResPdf(null);
+    setResRecorte(null);
+    setError("");
+    setMsg("");
+  }
 
   const cargarLotes = useCallback(async () => {
     if (!empresaId) return;
@@ -216,7 +242,9 @@ export default function ImportarTacografo() {
     } catch (e: any) { setError(e.message); }
   }
 
-  const nombreCliente = empresas.find((e) => e.id === empresaId)?.nombre ?? "";
+  const nombreCliente = activa.empresaId
+    ? (activa.empresa?.nombre ?? "")
+    : (empresas.find((e) => e.id === empresaId)?.nombre ?? "");
 
   const s = res?.simulacion;
   const seguras = s?.propuestas.filter((p) => p.seguraParaBloque).length ?? 0;
@@ -233,12 +261,20 @@ export default function ImportarTacografo() {
         </p>
 
         <div className="mt-3 flex flex-wrap items-end gap-2">
-          {empresas.length > 1 && (
+          {activa.empresaId ? (
+            <div className="text-xs text-slate-400">
+              <span className="mb-1 block">Cliente</span>
+              <div className="max-w-[260px] truncate rounded-lg border border-slate-700 bg-slate-900/60 px-3 py-2 text-sm text-slate-300"
+                title="Se importa en la empresa activa. Se cambia en la cabecera.">
+                {nombreCliente || "—"}
+              </div>
+            </div>
+          ) : empresas.length > 1 && (
             <label className="text-xs text-slate-400">
               <span className="mb-1 block">Cliente</span>
               <select
-                value={empresaId}
-                onChange={(e) => { setEmpresaId(e.target.value); setRes(null); }}
+                value={elegida}
+                onChange={(e) => setElegida(e.target.value)}
                 className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm text-slate-200"
               >
                 {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}

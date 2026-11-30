@@ -1204,11 +1204,14 @@ export async function sustituirNeumatico(params: {
 const INCIDENCIA_SELECT =
   "*, vehiculo:tc_vehiculos(id, matricula, empresa:tc_empresas(nombre), delegacion:tc_delegaciones(nombre)), posicion:tc_posiciones_vehiculo(nombre, codigo_posicion, eje), problemas:tc_incidencia_problemas(id, tipo, estado), revision:revisiones_vehiculo(id, fecha_revision, created_at, estado_revision, tecnico:tc_usuarios(nombre))";
 
-export async function listarIncidencias(): Promise<any[]> {
-  const { data, error } = await supabase
+export async function listarIncidencias(filtros?: { empresaId?: string }): Promise<any[]> {
+  let q = supabase
     .from("tc_incidencias")
     .select(INCIDENCIA_SELECT)
     .order("detectada_at", { ascending: false });
+  // Opcional, como en `listarVehiculos`: quien no lo pasa recibe lo de siempre.
+  if (filtros?.empresaId) q = q.eq("empresa_id", filtros.empresaId);
+  const { data, error } = await q;
   if (error) throw new Error(error.message);
   return data ?? [];
 }
