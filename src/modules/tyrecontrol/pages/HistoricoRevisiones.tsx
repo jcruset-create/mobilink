@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
 import { CabeceraOrden } from "../components/OrdenColumnas";
 import { useNavigate } from "react-router-dom";
-import { listarRevisionesHistorico, listarEmpresas, listarUsuarios, listarDetalleRevision, listarIncidenciasDeRevision, listarTiposIncidencia, listarMotivosPendiente, abrirInformeRevisionesPdf, abrirInformeRevisionPdf, abrirInformesDelDiaPdf, umbralDesgasteIrregular } from "../services/data";
+import { listarRevisionesHistorico, listarUsuarios, listarDetalleRevision, listarIncidenciasDeRevision, listarTiposIncidencia, listarMotivosPendiente, abrirInformeRevisionesPdf, abrirInformeRevisionPdf, abrirInformesDelDiaPdf, umbralDesgasteIrregular } from "../services/data";
 import CeldaProfundidad from "../components/CeldaProfundidad";
-import type { Empresa, Perfil, RevisionDetalle } from "../types";
+import type { Perfil, RevisionDetalle } from "../types";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import type { MontajeSnapshot } from "../services/data";
 import {
   desglosePausas,
@@ -119,7 +120,6 @@ type FormatoPdf = "resumen" | "detalle" | "vehiculo";
 
 export default function HistoricoRevisiones() {
   const navigate = useNavigate();
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [usuarios, setUsuarios] = useState<Perfil[]>([]);
   const [filas, setFilas] = useState<Fila[]>([]);
   const [loading, setLoading] = useState(true);
@@ -150,7 +150,11 @@ export default function HistoricoRevisiones() {
   // Filtros (por defecto: últimos 7 días)
   const [desde, setDesde] = useState(haceDiasISO(7));
   const [hasta, setHasta] = useState(hoyISO());
-  const [fEmpresa, setFEmpresa] = useState("");
+  // El cliente es la empresa ACTIVA de la sesión (se elige al entrar, se
+  // cambia en la cabecera). Aquí hubo un «Todos los clientes»: con una empresa
+  // fijada sobra, y de paso el informe en PDF —que ya exigía elegir cliente
+  // para no mezclar flotas en un documento que se manda a una— siempre lo tiene.
+  const { empresaId: fEmpresa } = useEmpresaActiva();
   const [fTecnico, setFTecnico] = useState("");
   const [formatoPdf, setFormatoPdf] = useState<FormatoPdf>("resumen");
   const [generandoPdf, setGenerandoPdf] = useState(false);
@@ -209,9 +213,9 @@ export default function HistoricoRevisiones() {
   }
 
   useEffect(() => {
-    Promise.all([listarEmpresas(), listarUsuarios()])
-      .then(([e, u]) => { setEmpresas(e); setUsuarios(u); })
-      .catch(() => {/* los filtros quedan vacíos, la tabla sigue */});
+    listarUsuarios()
+      .then(setUsuarios)
+      .catch(() => {/* el filtro de operario queda vacío, la tabla sigue */});
     // Etiquetas de tipos de problema y motivos (para la ficha); si falla, se usan las claves.
     Promise.all([listarTiposIncidencia(false), listarMotivosPendiente(false)])
       .then(([tipos, motivos]) => {
@@ -340,10 +344,6 @@ export default function HistoricoRevisiones() {
         <label className="flex flex-col text-[10px] text-slate-500">Hasta
           <input type="date" className={`${inputCls} w-auto`} value={hasta} onChange={(e) => setHasta(e.target.value)} />
         </label>
-        <select className={`${inputCls} w-auto`} value={fEmpresa} onChange={(e) => setFEmpresa(e.target.value)}>
-          <option value="">Todos los clientes</option>
-          {empresas.filter((e) => e.activo !== false).map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-        </select>
         <select className={`${inputCls} w-auto`} value={fTecnico} onChange={(e) => setFTecnico(e.target.value)}>
           <option value="">Todos los operarios</option>
           {usuarios.map((u) => <option key={u.id} value={u.id}>{u.nombre}</option>)}

@@ -97,9 +97,15 @@ export default function ModalBaseHabitual({ empresas, empresaInicial, onClose, o
         enseñan con la segunda opción al lado, pero no se asignan solas; sin horas todavía, se propone la base de su última posición.
       </p>
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <select className={`${inputCls} max-w-[260px]`} value={empresaId} onChange={(e) => setEmpresaId(e.target.value)}>
-          {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-        </select>
+        {/* Con una sola empresa —la activa de la sesión, que es lo que le
+            llega ahora— no hay nada que elegir: se dice cuál es y ya. */}
+        {empresas.length > 1 ? (
+          <select className={`${inputCls} max-w-[260px]`} value={empresaId} onChange={(e) => setEmpresaId(e.target.value)}>
+            {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
+          </select>
+        ) : (
+          <span className="text-sm font-bold text-slate-200">{empresas[0]?.nombre ?? ""}</span>
+        )}
         <label className="flex items-center gap-1 text-xs text-slate-300">Últimos
           <select className={`${inputCls} w-auto`} value={dias} onChange={(e) => setDias(Number(e.target.value))}>
             {[7, 14, 30, 60, 90].map((d) => <option key={d} value={d}>{d} días</option>)}
