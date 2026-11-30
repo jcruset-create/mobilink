@@ -9,6 +9,7 @@ import { formatoEntradaParte, resumenTarjeta } from "../modules/tarjetaTrabajo";
 import PuntoEnCola from "./PuntoEnCola";
 import SeguimientoAsistenciaCard from "./SeguimientoAsistenciaCard";
 import SeguimientoOtfCard from "./SeguimientoOtfCard";
+import AvisosTrabajoChips from "./AvisosTrabajoChips";
 import { tieneSeguimiento } from "../modules/seguimientoEnTarjeta";
 import { matriculaDeFurgoneta, type FurgonetaConocida } from "../modules/furgonetaDelTrabajo";
 import { nombreConPapel, papelDelOperario } from "../modules/papelDelOperario";
@@ -1511,6 +1512,10 @@ export default function OperariosTVView({
                         </div>
                       )}
                       <ChipFurgoneta matricula={matriculaDeFurgoneta(job, vehicles)} />
+                    </div>
+                    {/* Si cada técnico ha visto el aviso en la app. En la tele, sin botón. */}
+                    <div className="-mt-1 mb-3">
+                      <AvisosTrabajoChips jobId={job.id} nombres={assignedNames} grande conBoton={false} />
                     </div>
 
                     <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">

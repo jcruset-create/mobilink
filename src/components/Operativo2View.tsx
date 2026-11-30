@@ -5,6 +5,7 @@ import PuntoEnCola from "./PuntoEnCola";
 import ParteDeTrabajoModal from "./ParteDeTrabajoModal";
 import { esTecnicoDePrueba } from "../modules/tecnicosDePrueba";
 import { AREA_META } from "../modules/workshopConstants";
+import AvisosTrabajoChips from "./AvisosTrabajoChips";
 import { useAjustesWorkplanner } from "../modules/ajustesWorkplannerApi";
 import { areasEnUso } from "../modules/ajustesWorkplanner";
 import { API_BASE, deleteScheduledJobFromBackend, fetchWithTimeout } from "../modules/workshopApi";
@@ -680,6 +681,8 @@ export default function Operativo2View({
                       </span>
                       <span className="text-[10px] text-slate-600 dark:text-slate-400">⏱ {formatMinutes(getWorkedMinutes(job))}</span>
                     </div>
+                    {/* Si cada técnico ha visto el aviso en la app */}
+                    <AvisosTrabajoChips jobId={job.id} nombres={assignedNames} />
                     <div className="mt-1 flex flex-wrap items-center gap-1">
                       <select
                         defaultValue=""

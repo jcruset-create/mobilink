@@ -1584,6 +1584,18 @@ export async function initDb() {
     CREATE INDEX IF NOT EXISTS mensajes_operario_destino_tech_idx
       ON mensajes_operario_destino ("techName");
 
+    -- «Trabajo nuevo» con alarma: a quién se avisó, cuándo lo vio en la app
+    -- (pulsó «Ver la tarea») y cuántas veces se le ha repetido el aviso.
+    CREATE TABLE IF NOT EXISTS avisos_trabajo (
+      "jobId" INTEGER NOT NULL,
+      "techName" TEXT NOT NULL,
+      "avisadoAtMs" BIGINT NOT NULL,
+      "vistoAtMs" BIGINT,
+      reenvios INTEGER NOT NULL DEFAULT 0,
+      "ultimoAvisoAtMs" BIGINT NOT NULL,
+      PRIMARY KEY ("jobId", "techName")
+    );
+
     -- Token de avisos push de la app del TALLER, aparte del de Assist
     -- ("fcmToken"): el mismo técnico puede llevar las dos apps y cada aviso
     -- tiene que llegar a la suya.

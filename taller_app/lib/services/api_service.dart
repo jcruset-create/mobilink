@@ -678,6 +678,19 @@ class ApiService {
     }
   }
 
+  /// El técnico ha pulsado «Ver la tarea»: la oficina lo ve en Operativo 2 y
+  /// deja de repetirse el aviso.
+  Future<bool> marcarTrabajoVisto(int jobId) async {
+    try {
+      final res = await http
+          .post(Uri.parse('$kBackendUrl/api/taller-operator/jobs/$jobId/visto'), headers: await _authHeaders())
+          .timeout(const Duration(seconds: 15));
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// «Leído» (o «Recibido» en un urgente).
   Future<bool> marcarMensajeLeido(int id) async {
     try {
