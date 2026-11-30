@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
+import { telefonoDeLasNotas,
   filasConContinuaciones,
   formatoDelAlbaran,
   limpiarObservacion,
@@ -295,5 +295,22 @@ describe("partirObservacion", () => {
     expect(partirObservacion("PEDIDO 6104730771")).toEqual({ texto: "PEDIDO 6104730771", telefono: null });
     expect(partirObservacion("TALLER")).toEqual({ texto: "TALLER", telefono: null });
     expect(partirObservacion("JORGE PLANA")).toEqual({ texto: "JORGE PLANA", telefono: null });
+  });
+});
+
+describe("telefonoDeLasNotas: el móvil escrito en la celda del correo", () => {
+  it("lo encuentra dentro de la descripción, con o sin prefijo y separadores", () => {
+    expect(telefonoDeLasNotas(["245/35X20 PIREL.PZ4 95Y+KS s-i PEDRO 610473077"])).toBe("610473077");
+    expect(telefonoDeLasNotas(["CUBIERTA ped. Juan +34 603 47 28 09"])).toBe("603472809");
+  });
+
+  it("las medidas y los códigos del artículo no son un teléfono", () => {
+    expect(telefonoDeLasNotas(["315/80X22.5 SAILUN DELIV.D156L", "195/75X16 NEXEN RO.CT8 110T108", "EAN 8412345678901"])).toBeNull();
+    expect(telefonoDeLasNotas(["pedido custodia"])).toBeNull();
+  });
+
+  it("el mismo móvil en varias notas vale; dos distintos no se eligen", () => {
+    expect(telefonoDeLasNotas(["A PEDRO 610473077", "B PEDRO 610 473 077", null])).toBe("610473077");
+    expect(telefonoDeLasNotas(["A PEDRO 610473077", "B JUAN 603472809"])).toBeNull();
   });
 });

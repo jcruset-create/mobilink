@@ -567,6 +567,15 @@ describe.skipIf(!RUN)("Recepciones · correos de Soledad contra PostgreSQL", () 
     });
   });
 
+  it("sin PDF, el móvil del aviso se saca de la nota que el proveedor escribió en el correo", async () => {
+    const texto = ALBARAN_REAL.replace("2.00 245/70X17.5 HANKOOK AH35 136M 248.45", "2.00 245/70X17.5 HANKOOK AH35 136M 248.45 PEDRO 610473077");
+    const r = await importarEml((await mensaje({ asunto: ASUNTO_REAL, texto })).source);
+    expect(r.body.resultado, JSON.stringify(r.body)).toBe("procesado");
+    const pedido = (await api("/pedidos?q=5687439")).body.pedidos[0];
+    const ficha = (await api(`/pedidos/${pedido.id}`)).body;
+    expect(ficha.albaranes[0].telefonoContacto).toBe("610473077");
+  });
+
   describe("el albarán entra aunque su pedido no exista", () => {
     it("deduce el pedido del propio albarán, lo marca como deducido y lo deja recepcionable", async () => {
       const m = await mensaje({ asunto: ASUNTO_REAL, texto: ALBARAN_REAL });
