@@ -7,6 +7,10 @@ import 'package:flutter/foundation.dart';
 /// Avisos push (Firebase Cloud Messaging) para que el aviso llegue también
 /// con la app cerrada o el móvil bloqueado.
 ///
+/// Android: la CI escribe google-services.json desde el secret
+/// TALLER_GOOGLE_SERVICES_BASE64 (app com.mobilink.taller del proyecto
+/// sea-tarragona), dado de alta el 30/11/2026.
+///
 /// Si Firebase no está configurado (falta google-services.json en Android o
 /// GoogleService-Info.plist en iOS), la app sigue funcionando y avisa igual
 /// mientras está abierta: la pantalla consulta al servidor cada 15 segundos.
