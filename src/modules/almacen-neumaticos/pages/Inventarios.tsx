@@ -68,7 +68,16 @@ type Inventario = {
   contado_por: string | null;
   revisado_por: string | null;
   observaciones: string | null;
+  cliente_id: string | null;
   empresas:
+    | {
+        nombre: string;
+      }
+    | {
+        nombre: string;
+      }[]
+    | null;
+  clientes:
     | {
         nombre: string;
       }
@@ -199,8 +208,14 @@ export default function Inventarios() {
 
   const [empresaId, setEmpresaId] = useState("");
   const [ubicacion, setUbicacion] = useState("");
+  const [clienteId, setClienteId] = useState("");
   const [creadoPor, setCreadoPor] = useState("");
   const [observaciones, setObservaciones] = useState("");
+
+  // Stock de la ubicación elegida en "Crear inventario": de aquí salen los
+  // clientes que se pueden elegir y el resumen de lo que se va a inventariar.
+  const [stockUbicacion, setStockUbicacion] = useState<LineaStock[]>([]);
+  const [cargandoStockUbicacion, setCargandoStockUbicacion] = useState(false);
 
   const [inventarioSeleccionadoId, setInventarioSeleccionadoId] = useState("");
   const [contadoPor, setContadoPor] = useState("");
@@ -227,6 +242,42 @@ export default function Inventarios() {
       setLineas([]);
     }
   }, [inventarioSeleccionadoId]);
+
+  // El cliente depende del stock que haya en esa empresa y ubicación, así que
+  // la lista se recarga cada vez que cambia una de las dos.
+  useEffect(() => {
+    let cancelado = false;
+
+    async function cargarStockUbicacion() {
+      if (!empresaId || !ubicacion) {
+        setStockUbicacion([]);
+        setClienteId("");
+        return;
+      }
+
+      setCargandoStockUbicacion(true);
+
+      const stock = await obtenerStockActualPorUbicacion(empresaId, ubicacion);
+
+      if (cancelado) return;
+
+      setStockUbicacion(stock);
+      setCargandoStockUbicacion(false);
+
+      // Si el cliente elegido ya no tiene stock aquí, se vuelve a "todos".
+      setClienteId((actual) =>
+        actual && !stock.some((linea) => linea.clienteId === actual)
+          ? ""
+          : actual
+      );
+    }
+
+    cargarStockUbicacion();
+
+    return () => {
+      cancelado = true;
+    };
+  }, [empresaId, ubicacion]);
 
   useEffect(() => {
     const codigo = codigoPerfil();
@@ -334,7 +385,11 @@ export default function Inventarios() {
         contado_por,
         revisado_por,
         observaciones,
+        cliente_id,
         empresas (
+          nombre
+        ),
+        clientes (
           nombre
         )
       `)
@@ -343,7 +398,7 @@ export default function Inventarios() {
 
     if (inventariosError) {
       setMensaje(`Error inventarios: ${inventariosError.message}`);
-      return;
+      return false;
     }
 
     setEmpresas((empresasData || []) as Empresa[]);
@@ -352,6 +407,8 @@ export default function Inventarios() {
     if (!empresaId && empresasData && empresasData.length > 0) {
       setEmpresaId(empresasData[0].id);
     }
+
+    return true;
   }
 
   async function obtenerStockActualPorUbicacion(
@@ -464,13 +521,27 @@ export default function Inventarios() {
       return;
     }
 
-    const stockActual = await obtenerStockActualPorUbicacion(
+    if (clienteId && !usuarioPuedeUsarCliente(clienteId)) {
+      setMensaje("No tienes permiso para inventariar este cliente.");
+      return;
+    }
+
+    const stockUbicacionActual = await obtenerStockActualPorUbicacion(
       empresaId,
       ubicacion
     );
 
+    // Sin cliente elegido se inventaría la ubicación entera, como siempre.
+    const stockActual = clienteId
+      ? stockUbicacionActual.filter((linea) => linea.clienteId === clienteId)
+      : stockUbicacionActual;
+
     if (stockActual.length === 0) {
-      setMensaje("No hay stock sistema visible en esta ubicación.");
+      setMensaje(
+        clienteId
+          ? "Ese cliente no tiene stock sistema visible en esta ubicación."
+          : "No hay stock sistema visible en esta ubicación."
+      );
       return;
     }
 
@@ -481,6 +552,7 @@ export default function Inventarios() {
       .insert({
         empresa_id: empresaId,
         ubicacion,
+        cliente_id: clienteId || null,
         estado: "pendiente_conteo",
         creado_por: codigo,
         observaciones: observaciones.trim() || null,
@@ -516,26 +588,49 @@ export default function Inventarios() {
       return;
     }
 
+    // Del stock recién leído, no del estado, por si se crea antes de que la
+    // lista de clientes de pantalla haya terminado de cargarse.
+    const nombreClienteElegido = clienteId
+      ? stockActual[0]?.cliente || "-"
+      : "";
+
+    // Muchas razones sociales ya acaban en punto ("Empresa Plana S.L.").
+    const finFrase = nombreClienteElegido.endsWith(".") ? "" : ".";
+
     await registrarAuditoria({
       modulo: "inventarios",
       accion: "crear_inventario",
       tabla_afectada: "inventarios",
       registro_id: inventarioId,
-      descripcion: `Inventario creado en ${ubicacion}.`,
+      descripcion: clienteId
+        ? `Inventario creado en ${ubicacion} para ${nombreClienteElegido}${finFrase}`
+        : `Inventario creado en ${ubicacion}.`,
       datos: {
         inventario_id: inventarioId,
         empresa_id: empresaId,
         ubicacion,
+        cliente_id: clienteId || null,
         creado_por: codigo,
         lineas_creadas: lineasInsert.length,
       },
     });
 
-    setMensaje("Inventario creado correctamente.");
     setUbicacion(permisos.esAdmin ? "" : permisos.ubicacion || "");
+    setClienteId("");
     setObservaciones("");
     setInventarioSeleccionadoId(inventarioId);
-    cargarDatos();
+
+    // El aviso va después de recargar: cargarDatos() empieza limpiando el
+    // mensaje, así que ponerlo antes lo dejaba invisible.
+    const recargaOk = await cargarDatos();
+
+    if (recargaOk) {
+      setMensaje(
+        clienteId
+          ? `Inventario creado correctamente para ${nombreClienteElegido}${finFrase}`
+          : "Inventario creado correctamente."
+      );
+    }
   }
 
   async function cargarLineasInventario(inventarioId: string) {
@@ -1187,6 +1282,38 @@ export default function Inventarios() {
     ? [permisos.ubicacion]
     : [];
 
+  // Clientes que de verdad tienen stock en la ubicación elegida: si no sale
+  // aquí, no hay nada que contarle en ese almacén.
+  const clientesConStock = Array.from(
+    stockUbicacion
+      .reduce((mapa, linea) => {
+        if (!mapa.has(linea.clienteId)) {
+          mapa.set(linea.clienteId, linea.cliente);
+        }
+        return mapa;
+      }, new Map<string, string>())
+      .entries()
+  )
+    .map(([id, nombre]) => ({ id, nombre }))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre));
+
+  const stockDelAlcance = clienteId
+    ? stockUbicacion.filter((linea) => linea.clienteId === clienteId)
+    : stockUbicacion;
+
+  const alcanceLineas = stockDelAlcance.length;
+  const alcanceUnidades = stockDelAlcance.reduce(
+    (total, linea) => total + linea.cantidad,
+    0
+  );
+  const nombreClienteAlcance =
+    clientesConStock.find((cliente) => cliente.id === clienteId)?.nombre || "";
+
+  function textoClienteInventario(inventario: Inventario) {
+    if (!inventario.cliente_id) return "Todos los clientes";
+    return obtenerPrimero(inventario.clientes)?.nombre || "-";
+  }
+
   function filasExportacionInventario(): FilaExportacion[] {
     return lineasVisibles.map((linea) => {
       const cliente = obtenerPrimero(linea.clientes);
@@ -1324,6 +1451,56 @@ export default function Inventarios() {
               </option>
             ))}
           </select>
+
+          <div className="space-y-1">
+            <select
+              value={clienteId}
+              onChange={(e) => setClienteId(e.target.value)}
+              className="w-full rounded-lg border border-slate-600 px-3 py-2 text-sm bg-slate-900 text-slate-100 disabled:opacity-50"
+              disabled={!usuarioPuedeCrearInventario() || !ubicacion}
+            >
+              <option value="">Todos los clientes</option>
+              {clientesConStock.map((cliente) => (
+                <option key={cliente.id} value={cliente.id}>
+                  {cliente.nombre}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-slate-400">
+              {!ubicacion
+                ? "Elige antes la ubicación: los clientes salen del stock que haya en ese almacén."
+                : "Déjalo en «Todos los clientes» para contar la ubicación entera."}
+            </p>
+          </div>
+
+          {ubicacion && (
+            <div className="rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm">
+              {cargandoStockUbicacion ? (
+                <span className="text-slate-400">Calculando stock...</span>
+              ) : alcanceLineas === 0 ? (
+                <span className="text-amber-300">
+                  {clienteId
+                    ? "Ese cliente no tiene stock aquí; no se crearán líneas."
+                    : "No hay stock visible en esta ubicación."}
+                </span>
+              ) : (
+                <>
+                  <strong className="text-slate-100">
+                    Se inventariarán {alcanceLineas}{" "}
+                    {alcanceLineas === 1 ? "línea" : "líneas"} ·{" "}
+                    {alcanceUnidades}{" "}
+                    {alcanceUnidades === 1 ? "unidad" : "unidades"}
+                  </strong>
+                  <br />
+                  <span className="text-slate-400">
+                    {clienteId
+                      ? `Solo el stock de ${nombreClienteAlcance} en ${ubicacion}.`
+                      : `Todo el stock de ${ubicacion}, de todos los clientes.`}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
 
           <input
             value={creadoPor}
@@ -1472,6 +1649,7 @@ export default function Inventarios() {
                 <option key={inventario.id} value={inventario.id}>
                   {formatearFecha(inventario.fecha_creacion)} |{" "}
                   {empresa?.nombre || "-"} | {inventario.ubicacion || "-"} |{" "}
+                  {textoClienteInventario(inventario)} |{" "}
                   {inventario.estado || "-"}
                 </option>
               );
@@ -1486,6 +1664,9 @@ export default function Inventarios() {
           {inventarioSeleccionado && (
             <div className="rounded-lg bg-slate-900 p-3 text-sm text-slate-300">
               Ubicación: <strong>{inventarioSeleccionado.ubicacion}</strong>
+              <br />
+              Cliente:{" "}
+              <strong>{textoClienteInventario(inventarioSeleccionado)}</strong>
               <br />
               Estado: <strong>{inventarioSeleccionado.estado}</strong>
               <br />
