@@ -71,7 +71,7 @@ async function bajarImagen(url: string | null | undefined): Promise<Uint8Array |
   }
 }
 
-async function planoDelVehiculo(veh: any): Promise<Uint8Array | null> {
+export async function planoDelVehiculo(veh: any): Promise<Uint8Array | null> {
   if (!veh) return null;
   try {
     const candidatos: (string | null | undefined)[] = [];
