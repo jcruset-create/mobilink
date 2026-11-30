@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LARGO_MATERIAL, aQuienSeAvisa, cuerpoPlantilla, cuerpoPlantillaFaltaAlbaran, motivoParaNoAvisarFalta, textoFaltaAlbaran, variablesFaltaAlbaran, motivoParaNoAvisar, saludo, textoAviso, textoMaterial, variablesPlantilla, type Ajustes, type DatosAviso } from "./aviso.ts";
+import { telefonoManual } from "./aviso.ts";
 
 const datos = (extra: Partial<DatosAviso> = {}): DatosAviso => ({
   destinatario: "JORGE PLANA",
@@ -232,5 +233,29 @@ describe("el aviso a recepción cuando falta el PDF del albarán", () => {
       .replace("{{1}}", variablesFaltaAlbaran(datos)["1"])
       .replace("{{2}}", variablesFaltaAlbaran(datos)["2"]);
     expect(puesto).toBe(textoFaltaAlbaran(datos));
+  });
+});
+
+describe("telefonoManual: el móvil que se escribe a mano", () => {
+  it("acepta un móvil español, con o sin prefijo, y lo deja en nueve cifras", () => {
+    expect(telefonoManual("603 47 28 09")).toBe("603472809");
+    expect(telefonoManual("+34 603472809")).toBe("603472809");
+    expect(telefonoManual("0034603472809".replace(/^00/, "+"))).toBe("603472809");
+    expect(telefonoManual("712345678")).toBe("712345678");
+  });
+
+  it("un número de fuera, con su «+», se respeta", () => {
+    expect(telefonoManual("+351 912 345 678")).toBe("+351912345678");
+  });
+
+  it("vacío es quitarlo", () => {
+    expect(telefonoManual("")).toBeNull();
+    expect(telefonoManual("   ")).toBeNull();
+    expect(telefonoManual(null)).toBeNull();
+  });
+
+  it("un fijo o un número cortado se rechaza en el momento, no al fallar el envío", () => {
+    expect(() => telefonoManual("977 123 456")).toThrow(/móvil/);
+    expect(() => telefonoManual("60347")).toThrow(/móvil/);
   });
 });

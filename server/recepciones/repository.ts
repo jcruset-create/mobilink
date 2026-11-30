@@ -1601,6 +1601,27 @@ export async function anotarObservacionesAlbaran(
 }
 
 /**
+ * Pone A MANO el contacto del albarán: quién espera la mercancía y su móvil.
+ * A diferencia de `anotarObservacionesAlbaran`, aquí sí se pisa lo que hubiera:
+ * es una persona corrigiendo lo que el papel decía mal o no decía.
+ */
+export async function fijarContactoAlbaran(
+  empresaId: string,
+  albaranId: string,
+  datos: { telefono: string | null; destinatario?: string | null },
+  ejecutor?: Ejecutor
+): Promise<void> {
+  await db(ejecutor).query(
+    `UPDATE rcp_albaranes SET
+       telefono_contacto = $3,
+       observaciones = CASE WHEN $5::boolean THEN $4 ELSE observaciones END,
+       updated_at = now()
+      WHERE empresa_id = $1 AND id = $2`,
+    [empresaId, albaranId, datos.telefono, datos.destinatario ?? null, datos.destinatario !== undefined]
+  );
+}
+
+/**
  * Los albaranes que tienen su PDF original guardado pero les falta la
  * observación o el teléfono. Es a lo que le hace falta una relectura: los que
  * entraron antes de que el módulo supiera leer esa parte del papel.

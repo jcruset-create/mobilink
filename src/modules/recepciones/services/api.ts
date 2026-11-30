@@ -228,6 +228,14 @@ export const reprocesarPendientes = () =>
 export const descargarOriginal = (albaranId: string, enlace?: string) =>
   pedir<{ documento: FichaAlbaran["documentos"][number] }>(`/albaranes/${albaranId}/original/descargar`, json({ enlace }));
 
+/** Corrige a mano a quién se avisa de un albarán. Teléfono vacío = quitarlo. */
+export const cambiarContactoAlbaran = (albaranId: string, datos: { telefono: string; destinatario: string }) =>
+  pedir<{ albaran: FichaAlbaran["albaran"] }>(`/albaranes/${albaranId}/contacto`, json(datos, "PUT"));
+
+/** Vuelve a mandar el aviso de WhatsApp de una recepción. */
+export const reenviarAviso = (recepcionId: string) =>
+  pedir<{ estado: "ENVIADO" | "OMITIDO" | "ERROR"; motivo: string | null; referencia: string | null }>(`/recepciones/${recepcionId}/aviso`, json({}));
+
 /** Reescribe las líneas del albarán con las que dice su PDF. */
 export const releerLineasDelOriginal = (albaranId: string) =>
   pedir<{ albaranId: string; numeroProveedor: string; lineasAntes: number; lineasAhora: number; sinPedido: number; avisos: string[] }>(
