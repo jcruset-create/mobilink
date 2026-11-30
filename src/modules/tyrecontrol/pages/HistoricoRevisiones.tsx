@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
 import { CabeceraOrden } from "../components/OrdenColumnas";
 import { useNavigate } from "react-router-dom";
-import { listarRevisionesHistorico, listarEmpresas, listarUsuarios, listarDetalleRevision, listarIncidenciasDeRevision, listarTiposIncidencia, listarMotivosPendiente, abrirInformeRevisionesPdf, umbralDesgasteIrregular } from "../services/data";
+import { listarRevisionesHistorico, listarEmpresas, listarUsuarios, listarDetalleRevision, listarIncidenciasDeRevision, listarTiposIncidencia, listarMotivosPendiente, abrirInformeRevisionesPdf, abrirInformeRevisionPdf, abrirInformesDelDiaPdf, umbralDesgasteIrregular } from "../services/data";
 import CeldaProfundidad from "../components/CeldaProfundidad";
 import type { Empresa, Perfil, RevisionDetalle } from "../types";
 import type { MontajeSnapshot } from "../services/data";
@@ -157,6 +157,33 @@ export default function HistoricoRevisiones() {
   // Por defecto NO se filtra: dejar de imprimir revisiones que existen es
   // decisión de quien pide el informe, y se avisa en el propio PDF.
   const [soloConDatos, setSoloConDatos] = useState(false);
+  // Informes de un operario en un día: los completos, uno por revisión.
+  const [diaInformes, setDiaInformes] = useState(hoyISO());
+  const [generandoDia, setGenerandoDia] = useState(false);
+  const [generandoUno, setGenerandoUno] = useState(false);
+
+  async function informesDelDia() {
+    if (!fTecnico || generandoDia) return;
+    setGenerandoDia(true); setError("");
+    try {
+      await abrirInformesDelDiaPdf({
+        tecnicoId: fTecnico, fecha: diaInformes, empresaId: fEmpresa || null,
+        nombre: usuarios.find((u) => u.id === fTecnico)?.nombre ?? undefined,
+      });
+    } catch (e: unknown) {
+      setError(e instanceof Error && e.message ? e.message : "No se han podido generar los informes");
+    } finally {
+      setGenerandoDia(false);
+    }
+  }
+
+  async function informeDeUna(id: string) {
+    if (generandoUno) return;
+    setGenerandoUno(true);
+    try { await abrirInformeRevisionPdf(id); }
+    catch (e: unknown) { setError(e instanceof Error && e.message ? e.message : "No se ha podido generar el informe"); }
+    finally { setGenerandoUno(false); }
+  }
 
   /*
    * Abre el PDF en otra pestaña.
@@ -373,6 +400,27 @@ export default function HistoricoRevisiones() {
         )}
       </div>
 
+      {/* Los informes completos (uno por revisión) de un operario en un día. */}
+      <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/60 p-2">
+        <span className="text-[11px] font-bold uppercase text-slate-400">Informes del día</span>
+        {!fTecnico ? (
+          <span className="text-[12px] text-amber-300">Elige un operario arriba.</span>
+        ) : (
+          <>
+            <input type="date" id="dia-informes" className={`${inputCls} w-auto`} value={diaInformes}
+              onChange={(e) => setDiaInformes(e.target.value)} />
+            <button onClick={() => void informesDelDia()} disabled={generandoDia || !diaInformes}
+              className="rounded-lg bg-sky-600 px-3 py-1.5 text-[12px] font-bold text-white hover:bg-sky-500 disabled:opacity-50">
+              {generandoDia ? "Generando…" : "🖨 Informes del día"}
+            </button>
+            <span className="text-[11px] text-slate-500">
+              El informe completo de cada revisión de {usuarios.find((u) => u.id === fTecnico)?.nombre ?? "ese operario"} ese día
+              {fEmpresa ? ", solo de este cliente" : ""}, uno detrás de otro, para imprimirlos de una vez.
+            </span>
+          </>
+        )}
+      </div>
+
       {porQuien.length > 0 && (
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-bold uppercase text-slate-500">Quién las ha hecho</span>
@@ -538,6 +586,10 @@ export default function HistoricoRevisiones() {
                 Ver ficha del vehículo →
               </button>
             )}
+            <button onClick={() => void informeDeUna(ficha.id)} disabled={generandoUno}
+              className="ml-2 rounded-lg border border-sky-600 px-2 py-0.5 text-[12px] font-bold text-sky-300 hover:bg-sky-500/10 disabled:opacity-50">
+              {generandoUno ? "Generando…" : "🖨 Informe PDF"}
+            </button>
           </div>
 
           {/* Plano visual del vehículo con las mediciones de esta revisión */}
