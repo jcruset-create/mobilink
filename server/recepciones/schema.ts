@@ -649,6 +649,32 @@ export async function initRecepciones(): Promise<void> {
   await pool.query(`ALTER TABLE rcp_avisos ADD COLUMN IF NOT EXISTS tipo TEXT NOT NULL DEFAULT 'MATERIAL_RECIBIDO';`);
   await pool.query(`ALTER TABLE rcp_avisos ALTER COLUMN recepcion_id DROP NOT NULL;`);
 
+  // Lo que Twilio cuenta DESPUÉS de aceptar el mensaje: si llegó al móvil, si
+  // se leyó o por qué no llegó. «ENVIADO» sólo es que Twilio lo aceptó.
+  await pool.query(`
+    ALTER TABLE rcp_avisos ADD COLUMN IF NOT EXISTS estado_entrega TEXT;
+    ALTER TABLE rcp_avisos ADD COLUMN IF NOT EXISTS error_entrega TEXT;
+    ALTER TABLE rcp_avisos ADD COLUMN IF NOT EXISTS entrega_at TIMESTAMPTZ;
+    CREATE INDEX IF NOT EXISTS rcp_avisos_ref_idx ON rcp_avisos(referencia_externa) WHERE referencia_externa IS NOT NULL;
+  `);
+
+  // El respaldo por SMS cuando el WhatsApp no llega: el canal deja de ser
+  // sólo WhatsApp. Se rehace la restricción con su nombre de siempre.
+  // Sólo si todavía no admite SMS: rehacerla en cada arranque bloquearía la
+  // tabla para nada.
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conname = 'rcp_avisos_canal_check' AND pg_get_constraintdef(oid) LIKE '%SMS%'
+      ) THEN
+        ALTER TABLE rcp_avisos DROP CONSTRAINT IF EXISTS rcp_avisos_canal_check;
+        ALTER TABLE rcp_avisos ADD CONSTRAINT rcp_avisos_canal_check CHECK (canal IN ('WHATSAPP','SMS'));
+      END IF;
+    END $$;
+  `);
+
   await registrarModuloRecepciones();
 }
 

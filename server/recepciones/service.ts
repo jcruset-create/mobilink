@@ -44,8 +44,8 @@ import { generarDocumentoRecepcion, limpio } from "./documentos/generar.ts";
 import { observacionesDelPdf } from "./documentos/observaciones.ts";
 import { lineasDelPdf } from "./documentos/lineas.ts";
 import { esAmasijo } from "./domain/lineasAlbaran.ts";
-import { telefonoManual } from "./domain/aviso.ts";
-import { avisarFaltaAlbaran, avisarRecepcion, type ResultadoAviso } from "./avisos.ts";
+import { telefonoManual, type DatosAviso } from "./domain/aviso.ts";
+import { avisarFaltaAlbaran, avisarPorSms, avisarRecepcion, type ResultadoAviso } from "./avisos.ts";
 import { avisoWhatsAppActivado, telefonoRecepcion } from "./config.ts";
 import { partirObservacion } from "./domain/observaciones.ts";
 import { guardarDocumento, hashDeFichero, leerDocumento as leerDelAlmacen, rutaDocumento } from "./storage.ts";
@@ -1115,36 +1115,57 @@ export async function cerrarRecepcion(ctx: Contexto, albaranId: string, datos: C
  */
 async function avisarDeLaRecepcion(ctx: Contexto, resultado: ResultadoCierre): Promise<ResultadoAviso | null> {
   try {
-    const albaran = resultado.albaran;
-    // Firma NUESTRA empresa, la que recibe: el mensaje lo manda quien ha
-    // descargado el palé, no el proveedor que lo trajo.
-    const [activado, empresaNombre] = await Promise.all([
-      avisoWhatsAppActivado(ctx.empresaId),
-      repo.nombreEmpresa(ctx.empresaId),
-    ]);
-    return await avisarRecepcion(
-      { empresaId: ctx.empresaId, userId: ctx.userId, userNombre: ctx.userNombre },
-      { recepcionId: resultado.recepcion.id, albaranId: albaran.id },
-      {
-        destinatario: albaran.observaciones,
-        telefono: albaran.telefonoContacto,
-        centroNombre: resultado.recepcion.centroNombre || albaran.centroNombre,
-        resultado: resultado.recepcion.resultado,
-        empresaNombre: empresaNombre ?? "Recepciones",
-        // Qué ha llegado, con la misma descripción que sale en el papel: la
-        // del artículo mapeado si lo hay, y si no la del proveedor leída.
-        lineas: resultado.lineas.map((l) => ({
-          descripcion: l.productoTexto ?? leerDescripcion(l.descripcionProveedor).bonito,
-          cantidad: l.cantidadRecibida,
-        })),
-        albaranNumero: albaran.numeroProveedor,
-      },
-      activado
-    );
+    const activado = await avisoWhatsAppActivado(ctx.empresaId);
+    const datos = await datosDelAviso(ctx.empresaId, resultado);
+    const destino = { recepcionId: resultado.recepcion.id, albaranId: resultado.albaran.id };
+    const quien = { empresaId: ctx.empresaId, userId: ctx.userId, userNombre: ctx.userNombre };
+    const r = await avisarRecepcion(quien, destino, datos, activado);
+    // Si WhatsApp lo rechaza en el acto, el SMS de respaldo sale ya. Si lo
+    // acepta y luego no llega, lo manda el callback de estado.
+    if (r.estado === "ERROR") await avisarPorSms(quien, destino, datos);
+    return r;
   } catch (e) {
     console.error("[Recepciones] el aviso de la recepción ha fallado:", e);
     return null;
   }
+}
+
+/** Lo que dice el aviso de una recepción: a quién, dónde y qué ha llegado. */
+async function datosDelAviso(empresaId: string, resultado: Pick<ResultadoCierre, "recepcion" | "albaran" | "lineas">): Promise<DatosAviso> {
+  const albaran = resultado.albaran;
+  // Firma NUESTRA empresa, la que recibe: el mensaje lo manda quien ha
+  // descargado el palé, no el proveedor que lo trajo.
+  const empresaNombre = await repo.nombreEmpresa(empresaId);
+  return {
+    destinatario: albaran.observaciones,
+    telefono: albaran.telefonoContacto,
+    centroNombre: resultado.recepcion.centroNombre || albaran.centroNombre,
+    resultado: resultado.recepcion.resultado,
+    empresaNombre: empresaNombre ?? "Recepciones",
+    // Qué ha llegado, con la misma descripción que sale en el papel: la
+    // del artículo mapeado si lo hay, y si no la del proveedor leída.
+    lineas: resultado.lineas.map((l) => ({
+      descripcion: l.productoTexto ?? leerDescripcion(l.descripcionProveedor).bonito,
+      cantidad: l.cantidadRecibida,
+    })),
+    albaranNumero: albaran.numeroProveedor,
+  };
+}
+
+/**
+ * El WhatsApp de una recepción no ha llegado (lo cuenta Twilio después): se
+ * manda el SMS de respaldo, una vez por recepción. Sólo el aviso al cliente;
+ * el de «falta el PDF» es interno y no se repite por SMS.
+ */
+export async function respaldoPorSms(aviso: repo.Aviso & { empresaId: string }, _error: string | null): Promise<void> {
+  if (aviso.canal !== "WHATSAPP" || aviso.tipo !== "MATERIAL_RECIBIDO" || !aviso.recepcionId) return;
+  if (await repo.haySmsDeRecepcion(aviso.empresaId, aviso.recepcionId)) return;
+  const recepcion = await repo.recepcionPorId(aviso.empresaId, aviso.recepcionId);
+  const albaran = recepcion ? await repo.albaranPorId(aviso.empresaId, recepcion.albaranId) : null;
+  if (!recepcion || !albaran) return;
+  const lineas = await repo.lineasDeRecepcion(aviso.empresaId, recepcion.id);
+  const datos = await datosDelAviso(aviso.empresaId, { recepcion, albaran, lineas });
+  await avisarPorSms({ empresaId: aviso.empresaId, userId: null, userNombre: "Respaldo SMS" }, { recepcionId: recepcion.id, albaranId: albaran.id }, datos);
 }
 
 /**

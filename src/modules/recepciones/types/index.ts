@@ -473,6 +473,12 @@ export type AvisoWhatsApp = {
   estado: "ENVIADO" | "OMITIDO" | "ERROR";
   motivo: string | null;
   referenciaExterna: string | null;
+  /** Lo que Twilio contó después de aceptarlo: delivered, read, failed… */
+  estadoEntrega: string | null;
+  errorEntrega: string | null;
+  /** El error de entrega dicho en cristiano. */
+  errorEntregaTexto: string | null;
+  entregaAt: string | null;
   creadoNombre: string | null;
   createdAt: string;
 };
@@ -481,6 +487,8 @@ export type EstadoAvisos = {
   activado: boolean;
   /** Hay credenciales de Twilio en el servidor. */
   credenciales: boolean;
+  /** Hay remitente de SMS: con él, si el WhatsApp no llega, sale un SMS. */
+  sms: boolean;
   /** Hay plantilla aprobada (Content SID). Sin ella sólo sale texto plano. */
   plantilla: boolean;
   /** El cuerpo exacto que hay que dar de alta en Twilio, para copiarlo. */
@@ -501,6 +509,19 @@ export const COLOR_ESTADO_AVISO: Record<string, string> = {
 export const ETIQUETA_TIPO_AVISO: Record<string, string> = {
   MATERIAL_RECIBIDO: "Ha llegado tu material",
   FALTA_ALBARAN: "Falta el PDF del albarán",
+};
+
+/** Lo que pasó con un aviso enviado, según Twilio. */
+export const ETIQUETA_ENTREGA_AVISO: Record<string, string> = {
+  accepted: "En cola",
+  queued: "En cola",
+  sending: "Saliendo",
+  sent: "Sale hacia el móvil",
+  delivered: "Le ha llegado",
+  read: "Lo ha leído",
+  failed: "No le ha llegado",
+  undelivered: "No le ha llegado",
+  canceled: "Cancelado",
 };
 
 export const ETIQUETA_ESTADO_AVISO: Record<string, string> = {

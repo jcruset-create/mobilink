@@ -34,8 +34,8 @@ import * as servicio from "./service.ts";
 import * as buzon from "./buzon.ts";
 import * as ingesta from "./ingesta.ts";
 import { CLAVES, asumirExpedicionCompleta, avisoWhatsAppActivado, guardarTextoConfig, leerTextoConfig, telefonoRecepcion } from "./config.ts";
-import { contentSidAviso, contentSidFaltaAlbaran } from "./avisos.ts";
-import { cuerpoPlantilla, cuerpoPlantillaFaltaAlbaran } from "./domain/aviso.ts";
+import { contentSidAviso, contentSidFaltaAlbaran, remitenteSms } from "./avisos.ts";
+import { explicarErrorTwilio, cuerpoPlantilla, cuerpoPlantillaFaltaAlbaran } from "./domain/aviso.ts";
 import { hayCredencialesTwilio } from "../core/twilio.ts";
 import { hashDeFichero, leerDocumento } from "./storage.ts";
 import { leerDescripcion } from "./domain/articulos.ts";
@@ -868,11 +868,13 @@ export function createRecepcionesRouter(): Router {
         cuerpoPlantillaFaltaAlbaran: cuerpoPlantillaFaltaAlbaran(empresaNombre ?? "Recepciones"),
         // Ni el SID ni las credenciales salen de aquí: sólo si están puestos.
         credenciales: hayCredencialesTwilio(),
+        // El respaldo por SMS cuando el WhatsApp no llega: sólo si hay remitente.
+        sms: remitenteSms() !== "",
         plantilla: contentSidAviso() !== "",
         // El cuerpo que hay que dar de alta en Twilio, para copiarlo de aquí:
         // transcribirlo a mano es la forma de que el mensaje real diga otra cosa.
         cuerpoPlantilla: cuerpoPlantilla(empresaNombre ?? "Recepciones"),
-        avisos,
+        avisos: avisos.map((a) => ({ ...a, errorEntregaTexto: explicarErrorTwilio(a.errorEntrega) })),
       });
     })
   );

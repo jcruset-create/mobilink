@@ -262,3 +262,74 @@ export function telefonoManual(v: unknown): string | null {
   if (crudo.startsWith("+") && digitos.length >= 10 && digitos.length <= 15 && !digitos.startsWith("34")) return `+${digitos}`;
   throw new ErrorRecepciones("TELEFONO_INVALIDO", "El teléfono tiene que ser un móvil: nueve cifras empezando por 6 o 7, o un número internacional con «+».");
 }
+
+/* ── Lo que pasó después de mandarlo ─────────────────────────────────────── */
+
+/**
+ * Los estados que Twilio cuenta de un mensaje, en el orden en que avanzan.
+ * «Enviado» en nuestro registro sólo quiere decir que Twilio lo aceptó; esto
+ * es si le llegó al móvil y si lo leyó.
+ */
+export const ORDEN_ENTREGA = ["accepted", "queued", "sending", "sent", "delivered", "read"] as const;
+export const ENTREGA_FALLIDA = ["failed", "undelivered", "canceled"] as const;
+
+/**
+ * ¿Se apunta este estado encima del que hay? Los callbacks de Twilio pueden
+ * llegar desordenados: un «sent» tardío no puede tapar un «delivered». Un
+ * fallo es final y se apunta siempre; después de un fallo, nada lo mueve.
+ */
+export function debeAplicarseEstado(actual: string | null, nuevo: string): boolean {
+  const n = nuevo.toLowerCase();
+  const esFallo = (ENTREGA_FALLIDA as readonly string[]).includes(n);
+  const rangoNuevo = (ORDEN_ENTREGA as readonly string[]).indexOf(n);
+  if (!esFallo && rangoNuevo < 0) return false;
+  if (!actual) return true;
+  const a = actual.toLowerCase();
+  if ((ENTREGA_FALLIDA as readonly string[]).includes(a)) return false;
+  if (esFallo) return true;
+  return rangoNuevo > (ORDEN_ENTREGA as readonly string[]).indexOf(a);
+}
+
+/** ¿Este estado es que el mensaje no llegó? */
+export function esEntregaFallida(estado: string | null | undefined): boolean {
+  return Boolean(estado) && (ENTREGA_FALLIDA as readonly string[]).includes(String(estado).toLowerCase());
+}
+
+/**
+ * Los errores de Twilio que se ven de verdad con WhatsApp, dichos para quien
+ * mira la pantalla y no para quien lee la documentación de Twilio.
+ */
+const ERRORES_TWILIO: Record<string, string> = {
+  "63016": "Fuera de las 24 horas de WhatsApp: hace falta la plantilla aprobada.",
+  "63003": "Ese número no tiene WhatsApp.",
+  "63024": "Ese número no tiene WhatsApp o no es válido.",
+  "63032": "El destinatario no acepta mensajes de este tipo.",
+  "63049": "WhatsApp no lo ha entregado (límite de mensajes de empresa a ese número).",
+  "30003": "El móvil está apagado o fuera de cobertura.",
+  "30005": "El número no existe.",
+  "30006": "Es un fijo o no admite mensajes.",
+  "30008": "No se ha podido entregar (error desconocido del operador).",
+  "21211": "El número no es válido.",
+};
+
+export function explicarErrorTwilio(codigo: string | null | undefined): string | null {
+  if (!codigo) return null;
+  return ERRORES_TWILIO[String(codigo)] ?? `Error ${codigo} de Twilio.`;
+}
+
+/* ── El SMS de respaldo ──────────────────────────────────────────────────── */
+
+/**
+ * Lo más largo que se manda por SMS. Cada SMS con tildes son 70 caracteres y
+ * se paga por trozo: el respaldo dice lo esencial —que ha llegado, dónde y qué
+ * albarán— y el detalle del material se queda para WhatsApp.
+ */
+export const LARGO_SMS = 160;
+
+/** El SMS de respaldo cuando el WhatsApp no llega. */
+export function textoSms(datos: DatosAviso): string {
+  const centro = limpiarParaPlantilla(datos.centroNombre) || "el centro";
+  const albaran = limpiarParaPlantilla(datos.albaranNumero);
+  const texto = `${saludo(datos.destinatario)}: ha llegado tu material a ${centro}${albaran ? ` (albarán ${albaran})` : ""}. ${datos.empresaNombre}`;
+  return texto.length <= LARGO_SMS ? texto : `${texto.slice(0, LARGO_SMS - 1).trimEnd()}…`;
+}

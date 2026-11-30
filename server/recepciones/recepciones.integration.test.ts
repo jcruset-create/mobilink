@@ -252,7 +252,10 @@ describe.skipIf(!RUN)("Recepciones · circuito manual contra PostgreSQL", () => 
     }
 
     const { createRecepcionesRouter } = await import("./router.ts");
+    const { RUTA_ESTADO_AVISO, createEstadoAvisoRouter } = await import("./routerEstadoAviso.ts");
     const app = express();
+    const { respaldoPorSms } = await import("./service.ts");
+    app.use(RUTA_ESTADO_AVISO, createEstadoAvisoRouter(respaldoPorSms));
     app.use(express.json());
     app.use("/api/recepciones", createRecepcionesRouter());
     await new Promise<void>((listo) => {
@@ -1353,6 +1356,55 @@ describe.skipIf(!RUN)("Recepciones · circuito manual contra PostgreSQL", () => 
       expect(avisos).toHaveLength(2);
       expect(avisos[0].telefono).toBe("610473077");
       expect(avisos[0].destinatario).toBe("JUAN");
+    });
+
+    it("Twilio cuenta después si llegó: con firma se apunta, sin firma no", async () => {
+      const twilio = (await import("twilio")).default;
+      const { RUTA_ESTADO_AVISO } = await import("./routerEstadoAviso.ts");
+      await recepcionarCon("PEDRO+610473077");
+      // Como si hubiera salido: con su SID de Twilio.
+      await db.query(`UPDATE rcp_avisos SET estado = 'ENVIADO', referencia_externa = 'SMprueba1' WHERE empresa_id = $1`, [EMPRESA_A]);
+
+      const token = "token-de-prueba";
+      const antes = process.env.TWILIO_AUTH_TOKEN;
+      process.env.TWILIO_AUTH_TOKEN = token;
+      try {
+        const url = `https://${new URL(base).host}${RUTA_ESTADO_AVISO}`;
+        const enviar = async (params: Record<string, string>, firma: string) =>
+          fetch(`${base}${RUTA_ESTADO_AVISO}`, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": firma },
+            body: new URLSearchParams(params).toString(),
+          });
+
+        const falso = await enviar({ MessageSid: "SMprueba1", MessageStatus: "delivered" }, "firma-falsa");
+        expect(falso.status).toBe(403);
+
+        const fallo = { MessageSid: "SMprueba1", MessageStatus: "undelivered", ErrorCode: "63003" };
+        const ok = await enviar(fallo, twilio.getExpectedTwilioSignature(token, url, fallo));
+        expect(ok.status).toBe(200);
+
+        // Un «sent» que llega tarde no tapa el fallo.
+        const tarde = { MessageSid: "SMprueba1", MessageStatus: "sent" };
+        await enviar(tarde, twilio.getExpectedTwilioSignature(token, url, tarde));
+      } finally {
+        if (antes === undefined) delete process.env.TWILIO_AUTH_TOKEN;
+        else process.env.TWILIO_AUTH_TOKEN = antes;
+      }
+
+      const avisos = (await api("/avisos", gestorA)).body.avisos;
+      const whatsapp = avisos.find((a: { canal: string }) => a.canal === "WHATSAPP");
+      expect(whatsapp.estadoEntrega).toBe("undelivered");
+      expect(whatsapp.errorEntrega).toBe("63003");
+      expect(whatsapp.errorEntregaTexto).toMatch(/no tiene WhatsApp/);
+
+      // Y el WhatsApp que no llegó dispara el SMS de respaldo, UNA vez (el
+      // «sent» tardío no lo repite). Aquí sin remitente: consta por qué no salió.
+      const sms = avisos.filter((a: { canal: string }) => a.canal === "SMS");
+      expect(sms).toHaveLength(1);
+      expect(sms[0].estado).toBe("OMITIDO");
+      expect(sms[0].motivo).toMatch(/RECEPCIONES_SMS_FROM/);
+      expect(sms[0].telefono).toBe("610473077");
     });
 
     it("el operario del muelle no cambia el contacto ni reenvía avisos", async () => {
