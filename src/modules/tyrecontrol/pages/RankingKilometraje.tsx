@@ -6,13 +6,12 @@ import {
   type Ranking, type VehiculoDelRanking,
 } from "../services/kilometrajeMensual";
 import { detalleDeMeses, listaDeMeses } from "../services/mesesEtiqueta";
-import { listarEmpresas } from "../services/data";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import { rutaConFiltros } from "../services/navegacionVolver";
 import ProbarMovertis from "../components/ProbarMovertis";
 import ProbarRecorrido from "../components/ProbarRecorrido";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
 import { CabeceraOrden } from "../components/OrdenColumnas";
-import type { Empresa } from "../types";
 
 /**
  * Qué autobuses ruedan más, de más a menos.
@@ -32,24 +31,28 @@ import type { Empresa } from "../types";
  * con un 0 escondería trabajo de conciliación pendiente, así que va abajo y
  * con su nombre.
  *
- * ── El selector de empresa no es un adorno ─────────────────────────────────
+ * ── La empresa es la ACTIVA de la sesión ───────────────────────────────────
  *
- * Sin él, la pantalla se quedaba clavada en la empresa DEL PERFIL. Un
- * super-admin que gestiona varios clientes la abría, veía los dieciséis
- * vehículos de prueba de su propia empresa y concluía que no había datos.
- * Pasó en la primera prueba, y es el peor tipo de fallo: la pantalla no da
- * ningún error, simplemente contesta a otra pregunta.
+ * Esta pantalla tuvo su propio desplegable de empresa, y antes de eso se
+ * quedaba clavada en la empresa DEL PERFIL: un super-admin la abría, veía los
+ * dieciséis vehículos de prueba de su propia empresa y concluía que no había
+ * datos. El desplegable arregló eso y trajo otro fallo del mismo tipo —el
+ * peor: la pantalla no da error, contesta a otra pregunta—: sin nada en la
+ * URL arrancaba en la PRIMERA empresa de la lista, fuera la que fuera.
  *
- * Un administrador normal solo verá la suya —`listarEmpresas` ya aplica ese
- * criterio— y para él el selector es una etiqueta con un solo valor.
+ * Ahora la empresa se elige una vez, al entrar en TyreControl, y se cambia en
+ * la cabecera (`useEmpresaActiva`). Aquí no hay desplegable ni lista de
+ * empresas: una pantalla que la resuelva por su cuenta vuelve a ser otra
+ * elección que se puede quedar atrás.
  *
- * ── La empresa y la búsqueda viven en la URL ────────────────────────────────
+ * ── La búsqueda vive en la URL ──────────────────────────────────────────────
  *
  * Porque desde aquí se entra a la ficha de un vehículo, y de la ficha se
- * vuelve. Si los filtros vivieran solo en memoria, «volver» traería la lista
- * en blanco: otra empresa y sin la búsqueda, o sea otra lista. Con ellos en la
- * URL, el botón de volver devuelve exactamente lo que había, y de paso la
- * dirección se puede guardar o mandar por correo.
+ * vuelve. Si viviera solo en memoria, «volver» traería la lista sin la
+ * búsqueda, o sea otra lista. Con ella en la URL, el botón de volver devuelve
+ * exactamente lo que había. La empresa ya no hace falta que viaje: la lleva
+ * la sesión, y un `?empresa=` de otra en un enlace pregunta antes de cambiar
+ * (`ConEmpresaActiva`).
  *
  * Se escriben con `replace`, no con `push`: si cada letra tecleada en el
  * buscador dejara una entrada en el historial, volver atrás una vez desde la
@@ -68,7 +71,7 @@ export default function RankingKilometraje() {
      y el puesto de los demás. */
   const [recarga, setRecarga] = useState(0);
   const [params, setParams] = useSearchParams();
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
+  const { empresaId, empresa } = useEmpresaActiva();
 
   /**
    * Cambia un filtro de la URL dejando los demás como están.
@@ -85,20 +88,8 @@ export default function RankingKilometraje() {
     }, { replace: true });
 
   const busqueda = params.get("q") ?? "";
-  // Mientras la URL no diga otra cosa, la primera empresa: es lo que hacía
-  // esta pantalla antes de que los filtros subieran a la dirección.
-  const empresaId = params.get("empresa") || empresas[0]?.id || "";
   const [revisando, setRevisando] = useState(false);
   const [avisoRevision, setAvisoRevision] = useState("");
-
-  useEffect(() => {
-    listarEmpresas()
-      .then((e) => {
-        setEmpresas(e);
-        if (!e.length) setCargando(false);
-      })
-      .catch((e) => { setError(e.message); setCargando(false); });
-  }, []);
 
   // Se incrementa cuando una fila rehace sus meses: el ranking se vuelve a
   // pedir entero porque la media de la flota también se mueve.
@@ -133,16 +124,17 @@ export default function RankingKilometraje() {
   // Tocar «Matrícula» o «Unidad» reordena lo que se ve; el puesto no cambia.
   const orden = useOrdenColumnas(filtrados, { matricula: (v) => v.matricula, unidad: (v) => v.numeroUnidad });
 
-  const nombreEmpresa = empresas.find((e) => e.id === empresaId)?.nombre ?? "";
+  const nombreEmpresa = empresa?.nombre ?? "";
 
   /*
    * La dirección EXACTA de esta lista, tal y como está ahora mismo. Viaja con
    * el enlace de cada matrícula para que el botón «volver» de la ficha traiga
-   * de vuelta lo que se dejó —misma empresa, misma búsqueda— y no una lista
-   * parecida.
+   * de vuelta lo que se dejó —la misma búsqueda— y no una lista parecida. La
+   * empresa NO va: si se cambia en la cabecera estando en la ficha, «volver»
+   * con la antigua en la dirección saltaría con el aviso de «este enlace es
+   * de otra empresa» por un enlace que hemos fabricado nosotros.
    */
-  const volverAqui = rutaConFiltros("/tyrecontrol/ranking-kilometraje",
-    { empresa: empresaId, q: busqueda });
+  const volverAqui = rutaConFiltros("/tyrecontrol/ranking-kilometraje", { q: busqueda });
 
   /**
    * Revisar coherencia: primero se cuenta, se enseña el número y solo entonces
@@ -217,17 +209,6 @@ export default function RankingKilometraje() {
         <h1 className="flex items-center gap-2 text-lg font-bold">
           <Gauge className="h-5 w-5" /> Kilómetros por vehículo
         </h1>
-        <select
-          className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
-          value={empresaId}
-          onChange={(e) => ponerFiltro("empresa", e.target.value)}
-          aria-label="Empresa"
-        >
-          {empresas.length === 0 && <option value="">Cargando empresas…</option>}
-          {empresas.map((e) => (
-            <option key={e.id} value={e.id}>{e.nombre}</option>
-          ))}
-        </select>
         {datos && !cargando && (
           <span className="text-xs text-slate-400">
             {datos.totales.vehiculosConDato} vehículos con dato

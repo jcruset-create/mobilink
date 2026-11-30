@@ -1,5 +1,7 @@
 import { Routes, Route, Navigate } from "react-router-dom";
 import { TyreAuthProvider } from "./contexts/TyreAuthContext";
+import { EmpresaActivaProvider } from "./contexts/EmpresaActivaContext";
+import ConEmpresaActiva from "./components/ConEmpresaActiva";
 import { ProtectedRoute, RoleRoute, InicioSegunRol } from "./components/Guards";
 import TyreLayout from "./layouts/TyreLayout";
 import Login from "./pages/Login";
@@ -78,7 +80,10 @@ export default function TyreControlApp() {
       <Routes>
         <Route path="login" element={<Login />} />
         <Route element={<ProtectedRoute />}>
-          <Route element={<TyreLayout />}>
+          {/* La empresa activa envuelve al layout entero: se elige una vez al
+              entrar y vale para todas las pantallas. Dentro de ProtectedRoute,
+              porque depende de quién ha entrado. */}
+          <Route element={<EmpresaActivaProvider><TyreLayout /></EmpresaActivaProvider>}>
             <Route index element={<InicioSegunRol />} />
             <Route path="dashboard" element={<Dashboard />} />
             <Route path="perfil" element={<Perfil />} />
@@ -144,7 +149,8 @@ export default function TyreControlApp() {
                 diario. Lo que escribe cada una lo sigue decidiendo la base
                 (RLS y funciones), no este menú. */}
             <Route element={<RoleRoute roles={["administrador", "operador"]} />}>
-              <Route path="vehiculos-en-bases" element={<VehiculosEnBases />} />
+              {/* Convertida a la empresa activa: sin desplegable propio. */}
+              <Route path="vehiculos-en-bases" element={<ConEmpresaActiva><VehiculosEnBases /></ConEmpresaActiva>} />
               <Route path="disponibles-revisar" element={<DisponiblesRevisar />} />
               <Route path="planificacion" element={<PlanificacionRevisiones />} />
               <Route path="incidencias" element={<Incidencias />} />
@@ -168,7 +174,8 @@ export default function TyreControlApp() {
               <Route path="usuarios" element={<Usuarios />} />
               <Route path="vehiculos" element={<Vehiculos />} />
               <Route path="conciliacion-telematica" element={<ConciliacionTelematica />} />
-              <Route path="ranking-kilometraje" element={<RankingKilometraje />} />
+              {/* Convertida a la empresa activa: sin desplegable propio. */}
+              <Route path="ranking-kilometraje" element={<ConEmpresaActiva><RankingKilometraje /></ConEmpresaActiva>} />
               <Route path="km-flota" element={<KmFlota />} />
               <Route path="por-donde-ruedan" element={<PorDondeRuedan />} />
               <Route path="control-tacografos" element={<ControlTacografos />} />
