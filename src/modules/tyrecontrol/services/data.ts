@@ -2092,6 +2092,38 @@ export async function abrirPendientesEnBasePdf(p: {
   }
 }
 
+/**
+ * Abre en otra pestaña un PDF del servidor (con la sesión). La pestaña se
+ * abre ANTES del fetch para que el navegador no la bloquee como emergente.
+ */
+async function abrirPdfDelServidor(ruta: string, nombre: string): Promise<void> {
+  const pestana = window.open("", "_blank");
+  try {
+    const r = await fetch(`${WF_API_BASE}${ruta}`, { headers: { Authorization: `Bearer ${await tokenSesion()}` } });
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({}));
+      throw new Error((j as { error?: string })?.error || `No se ha podido generar el informe (${r.status})`);
+    }
+    const url = URL.createObjectURL(await r.blob());
+    if (pestana) pestana.location.href = url;
+    else { const a = document.createElement("a"); a.href = url; a.download = nombre; a.click(); }
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (e) {
+    pestana?.close();
+    throw e;
+  }
+}
+
+/** El informe de UNA revisión: imagen del vehículo, ruedas, incidencias y firmas. */
+export const abrirInformeRevisionPdf = (revisionId: string) =>
+  abrirPdfDelServidor(`/api/tyrecontrol/informes/revision/${encodeURIComponent(revisionId)}/pdf`, "revision.pdf");
+
+/** Los informes completos de todas las revisiones de un operario en un día. */
+export const abrirInformesDelDiaPdf = (p: { tecnicoId: string; fecha: string; empresaId?: string | null; nombre?: string }) =>
+  abrirPdfDelServidor(`/api/tyrecontrol/informes/revisiones-dia/pdf?${new URLSearchParams({
+    tecnico: p.tecnicoId, fecha: p.fecha, ...(p.empresaId ? { empresa: p.empresaId } : {}), ...(p.nombre ? { nombre: p.nombre } : {}),
+  })}`, `informes-${p.fecha}.pdf`);
+
 export async function abrirInformeRevisionesPdf(p: {
   empresaId: string; desde?: string | null; hasta?: string | null;
   formato: "resumen" | "detalle" | "vehiculo"; ambito: "cliente" | "interno";
