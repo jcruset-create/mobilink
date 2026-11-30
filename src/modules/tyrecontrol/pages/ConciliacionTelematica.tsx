@@ -6,10 +6,11 @@ import {
   type ResultadoLoteExternos,
   type Conciliacion, type CuentaTelematica, type VehiculoInterno,
 } from "../services/conciliacion";
-import { listarEmpresas, listarTiposVehiculo, listarConfigEjes, listarMedidas } from "../services/data";
+import { listarTiposVehiculo, listarConfigEjes, listarMedidas } from "../services/data";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import NumerosDeFlota from "../components/NumerosDeFlota";
 import SincronizacionKilometraje from "../components/SincronizacionKilometraje";
-import type { Empresa, TipoVehiculo, ConfigEjes, MedidaNeumatico } from "../types";
+import type { TipoVehiculo, ConfigEjes, MedidaNeumatico } from "../types";
 import { Modal } from "../components/ui";
 import { avisoDeConfig, configDelTipo } from "../services/altaLoteConfig";
 
@@ -81,8 +82,9 @@ function Externo({ v }: { v: { providerVehicleId: string; plate?: string; name?:
 }
 
 export default function ConciliacionTelematica() {
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
-  const [empresaId, setEmpresaId] = useState("");
+  // La empresa es la activa de la sesión: se elige al entrar en TyreControl y
+  // se cambia en la cabecera. Ver contexts/EmpresaActivaContext.tsx.
+  const { empresaId, empresa } = useEmpresaActiva();
   const [cuentas, setCuentas] = useState<CuentaTelematica[]>([]);
   const [cuenta, setCuenta] = useState<CuentaTelematica | null>(null);
   const [datos, setDatos] = useState<Conciliacion | null>(null);
@@ -130,19 +132,6 @@ export default function ConciliacionTelematica() {
       setCatalogos({ tipos: [], configs: [], medidas: [] });
     }
   }
-
-  // Las empresas que la sesión puede ver: un administrador solo la suya, un
-  // super-admin todas. Sin este selector la pantalla se quedaba clavada en la
-  // empresa del perfil, y un super-admin no podía llegar a la de su cliente.
-  useEffect(() => {
-    listarEmpresas()
-      .then((e) => {
-        setEmpresas(e);
-        if (e.length && !empresaId) setEmpresaId(e[0].id);
-      })
-      .catch((e) => setError(e.message));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   useEffect(() => {
     if (!empresaId) return;
@@ -311,17 +300,6 @@ export default function ConciliacionTelematica() {
         <div className="flex flex-wrap items-center gap-2">
           <select
             className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm"
-            value={empresaId}
-            onChange={(e) => setEmpresaId(e.target.value)}
-            aria-label="Empresa"
-          >
-            {empresas.length === 0 && <option value="">Cargando empresas…</option>}
-            {empresas.map((e) => (
-              <option key={e.id} value={e.id}>{e.nombre}</option>
-            ))}
-          </select>
-          <select
-            className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm"
             value={cuenta ? `${cuenta.connectorKey}|${cuenta.accountKey}` : ""}
             aria-label="Cuenta telemática"
             onChange={(e) => {
@@ -356,7 +334,7 @@ export default function ConciliacionTelematica() {
 
       {empresaId && cuentas.length === 0 && !error && (
         <div className={`${CAJA} p-8 text-center text-slate-400`}>
-          <b>{empresas.find((e) => e.id === empresaId)?.nombre ?? "Esta empresa"}</b> no tiene
+          <b>{empresa?.nombre ?? "Esta empresa"}</b> no tiene
           ninguna cuenta de telemática configurada.
         </div>
       )}

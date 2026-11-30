@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Route as IconoRuta } from "lucide-react";
-import { listarEmpresas } from "../services/data";
-import type { Empresa } from "../types";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import {
   cargarMapaRegion, COLOR_TIPO, estadoMapaRegion, NOMBRE_TIPO, porDondeRuedanFlota, TIPOS_VIA,
   type EstadoCargaMapa, type PorTipo, type TrabajoVias, type VehiculoFlotaVias,
@@ -44,14 +43,15 @@ const pctDe = (p: PorTipo | null, tipos: readonly string[]) => {
 
 export default function PorDondeRuedan() {
   const [params, setParams] = useSearchParams();
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
+  // La empresa es la activa de la sesión: se elige al entrar y se cambia en la
+  // cabecera. Antes, sin nada en la URL, esta pantalla cogía la primera de la
+  // lista. El periodo sí sigue en la URL.
+  const { empresaId } = useEmpresaActiva();
   const [datos, setDatos] = useState<{ empresaId: string; clave: string; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias } | null>(null);
   const [error, setError] = useState("");
-  const empresaId = params.get("empresa") || empresas[0]?.id || "";
   const clave = params.get("periodo") || "30";
   const poner = (k: string, v: string) => setParams((p) => { const n = new URLSearchParams(p); n.set(k, v); return n; }, { replace: true });
 
-  useEffect(() => { listarEmpresas().then(setEmpresas).catch((e) => setError(e.message)); }, []);
   useEffect(() => {
     if (!empresaId) return;
     let vivo = true;
@@ -80,11 +80,6 @@ export default function PorDondeRuedan() {
     <div className="p-4 text-slate-200">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <h1 className="flex items-center gap-2 text-lg font-bold"><IconoRuta className="h-5 w-5" /> Por dónde ruedan</h1>
-        <select className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
-          value={empresaId} onChange={(e) => poner("empresa", e.target.value)} aria-label="Empresa">
-          {empresas.length === 0 && <option value="">Cargando empresas…</option>}
-          {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-        </select>
         <div className="flex flex-wrap gap-1.5">
           {PERIODOS.map(([k, t]) => (
             <button key={k} onClick={() => poner("periodo", k)}

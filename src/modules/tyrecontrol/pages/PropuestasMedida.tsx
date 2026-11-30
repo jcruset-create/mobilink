@@ -3,11 +3,11 @@ import { useNavigate } from "react-router-dom";
 import { Check, Ruler, X } from "lucide-react";
 
 import {
-  propuestasTacografo, resolverPropuestaTacografo, aceptarBloqueTacografo, listarEmpresas,
+  propuestasTacografo, resolverPropuestaTacografo, aceptarBloqueTacografo,
   type CasoMedidaTacografo, type PropuestaTacografo, type PropuestasTacografo,
   type ResultadoBloqueTacografo,
 } from "../services/data";
-import type { Empresa } from "../types";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import { TableWrap, tdCls, thCls } from "../components/ui";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
 import { CabeceraOrden } from "../components/OrdenColumnas";
@@ -71,8 +71,9 @@ const fecha = (iso?: string | null) => {
 
 export default function PropuestasMedida() {
   const navigate = useNavigate();
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
-  const [empresaId, setEmpresaId] = useState("");
+  // La empresa es la activa de la sesión (se elige al entrar, se cambia en la
+  // cabecera). Ver contexts/EmpresaActivaContext.tsx.
+  const { empresaId } = useEmpresaActiva();
   const [casos, setCasos] = useState<CasoMedidaTacografo[]>([]);
   const [d, setD] = useState<PropuestasTacografo | null>(null);
   const [cargando, setCargando] = useState(false);
@@ -81,11 +82,16 @@ export default function PropuestasMedida() {
   const [aviso, setAviso] = useState("");
   const [bloque, setBloque] = useState<ResultadoBloqueTacografo | null>(null);
 
-  useEffect(() => {
-    listarEmpresas()
-      .then((e) => { setEmpresas(e); if (e.length) setEmpresaId((a) => a || e[0].id); })
-      .catch((e) => setError(e.message));
-  }, []);
+  // Al cambiar de empresa en la cabecera, el resultado del último bloque y su
+  // aviso eran de la anterior: se sueltan. Lo hacía el `onChange` del
+  // desplegable; se ajusta durante el render, no en un efecto.
+  const [empresaVista, setEmpresaVista] = useState(empresaId);
+  if (empresaVista !== empresaId) {
+    setEmpresaVista(empresaId);
+    setBloque(null);
+    setAviso("");
+    setD(null);
+  }
 
   const cargar = useCallback(async () => {
     if (!empresaId) return;
@@ -140,16 +146,6 @@ export default function PropuestasMedida() {
         <h1 className="flex items-center gap-2 text-lg font-bold">
           <Ruler className="h-5 w-5" /> Propuestas de medida del tacógrafo
         </h1>
-        {empresas.length > 1 && (
-          <select
-            value={empresaId}
-            onChange={(e) => { setEmpresaId(e.target.value); setBloque(null); setAviso(""); }}
-            className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
-            aria-label="Empresa"
-          >
-            {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-          </select>
-        )}
         {d && d.aceptablesEnBloque > 0 && (
           <button
             onClick={aceptarTodo}

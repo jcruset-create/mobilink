@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  listarEmpresas, listarUsadosAlmacen, resumenUsadosAlmacen, reesculturarEnAlmacen,
+  listarUsadosAlmacen, resumenUsadosAlmacen, reesculturarEnAlmacen,
   obtenerUmbralesEmpresa, migrarUsadosAFichas,
 } from "../services/data";
-import type { Empresa, UsadoEnAlmacen, ResumenAlmacenUsados } from "../types";
+import type { UsadoEnAlmacen, ResumenAlmacenUsados } from "../types";
 import { TableWrap, tdCls, thCls, inputCls, Modal } from "../components/ui";
 import { useTyreAuth } from "../contexts/TyreAuthContext";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import PendientesClasificar from "../components/PendientesClasificar";
 import { listarPendientesClasificar, type PendienteClasificar } from "../services/clasificarUsados";
 
@@ -31,8 +32,9 @@ export default function AlmacenUsados() {
   const { perfil } = useTyreAuth();
   const puedeEditar = !!(perfil?.es_superadmin || perfil?.rol === "administrador");
 
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
-  const [empresaId, setEmpresaId] = useState("");
+  // La empresa es la activa de la sesión (se elige al entrar, se cambia en la
+  // cabecera). Ver contexts/EmpresaActivaContext.tsx.
+  const { empresaId } = useEmpresaActiva();
   const [items, setItems] = useState<UsadoEnAlmacen[]>([]);
   const [resumen, setResumen] = useState<ResumenAlmacenUsados | null>(null);
   // Si el resumen falla, se DICE. Escondido tras un catch vacío, un fallo de
@@ -55,12 +57,18 @@ export default function AlmacenUsados() {
   const [obs, setObs] = useState("");
   const [guardando, setGuardando] = useState(false);
 
-  useEffect(() => {
-    listarEmpresas()
-      .then((e) => { setEmpresas(e); if (e.length && !empresaId) setEmpresaId(e[0].id); })
-      .catch((er: any) => setMsg(er?.message || "Error cargando empresas"));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // Al cambiar de empresa en la cabecera, lo que hay en pantalla —la lista, el
+  // resumen, la goma abierta para reesculturar— era de la anterior: se suelta
+  // antes de cargar la nueva, para no reesculturar una goma de otra empresa.
+  const [empresaVista, setEmpresaVista] = useState(empresaId);
+  if (empresaVista !== empresaId) {
+    setEmpresaVista(empresaId);
+    setModal(null);
+    setItems([]);
+    setResumen(null);
+    setPendientes([]);
+    setMsg("");
+  }
 
   async function cargar() {
     if (!empresaId) return;
@@ -231,11 +239,6 @@ export default function AlmacenUsados() {
       ) : (<>
       {/* Filtros */}
       <div className="mb-3 flex flex-wrap items-end gap-2">
-        <label className="flex flex-col text-[10px] text-slate-500">Empresa
-          <select className={`${inputCls} max-w-[220px]`} value={empresaId} onChange={(e) => setEmpresaId(e.target.value)}>
-            {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-          </select>
-        </label>
         <label className="flex flex-col text-[10px] text-slate-500">Buscar
           <input className={`${inputCls} max-w-[220px]`} placeholder="serie, RFID, DOT, matrícula…"
             value={q} onChange={(e) => setQ(e.target.value)} />

@@ -2,8 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Download, Gauge, RefreshCw, TriangleAlert } from "lucide-react";
 import { kmDeFlota, rellenarKilometraje, type KmDeFlota, type MesDeFlota } from "../services/kilometrajeMensual";
-import { listarEmpresas } from "../services/data";
-import type { Empresa } from "../types";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import KmActualFlota from "../components/KmActualFlota";
 
 /**
@@ -15,7 +14,10 @@ import KmActualFlota from "../components/KmActualFlota";
  * los números salen del backend (`server/tyrecontrol/kilometrajeMensual/flota.ts`);
  * aquí no se suma nada que no venga ya separado.
  *
- * La empresa y el año viven en la URL, como en «Kilómetros por vehículo».
+ * La empresa es la ACTIVA de la sesión (`useEmpresaActiva`): se elige al entrar
+ * en TyreControl y se cambia en la cabecera. Esta pantalla tuvo su propio
+ * desplegable y, sin nada en la URL, arrancaba en la primera empresa de la
+ * lista. El año sí sigue viviendo en la URL.
  */
 
 const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
@@ -31,14 +33,12 @@ const ESTADO: Record<MesDeFlota["estado"], { texto: string; clase: string }> = {
 
 export default function KmFlota() {
   const [params, setParams] = useSearchParams();
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
+  const { empresaId, empresa } = useEmpresaActiva();
   const [datos, setDatos] = useState<KmDeFlota | null>(null);
-  const [sinEmpresas, setSinEmpresas] = useState(false);
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
   const [pidiendo, setPidiendo] = useState<string | null>(null);
 
-  const empresaId = params.get("empresa") || empresas[0]?.id || "";
   const anoUrl = params.get("ano");
   const ponerFiltro = (clave: string, valor: string) =>
     setParams((p) => {
@@ -46,12 +46,6 @@ export default function KmFlota() {
       if (valor) n.set(clave, valor); else n.delete(clave);
       return n;
     }, { replace: true });
-
-  useEffect(() => {
-    listarEmpresas()
-      .then((e) => { setEmpresas(e); if (!e.length) setSinEmpresas(true); })
-      .catch((e) => { setError(e.message); setSinEmpresas(true); });
-  }, []);
 
   useEffect(() => {
     if (!empresaId) return;
@@ -62,7 +56,7 @@ export default function KmFlota() {
     return () => { vivo = false; };
   }, [empresaId]);
   // Cargando mientras lo que hay en pantalla no es de la empresa elegida.
-  const cargando = !sinEmpresas && !error && datos?.empresaId !== empresaId;
+  const cargando = !error && datos?.empresaId !== empresaId;
 
   const anos = datos?.anos ?? [];
   // «todos» = todos los años; sin nada en la URL, el último con datos.
@@ -77,7 +71,7 @@ export default function KmFlota() {
   const media = cerrados.length ? cerrados.reduce((a, m) => a + m.kmAutenticos, 0) / cerrados.length : null;
   const mejor = cerrados.reduce<MesDeFlota | null>((a, m) => (!a || m.kmAutenticos > a.kmAutenticos ? m : a), null);
   const incompletos = meses.filter((m) => m.estado === "incompleto");
-  const nombreEmpresa = empresas.find((e) => e.id === empresaId)?.nombre ?? "";
+  const nombreEmpresa = empresa?.nombre ?? "";
 
   async function volverAPedir(m: MesDeFlota) {
     const clave = `${m.year}-${m.month}`;
@@ -119,11 +113,6 @@ export default function KmFlota() {
     <div className="p-4 text-slate-200">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <h1 className="flex items-center gap-2 text-lg font-bold"><Gauge className="h-5 w-5" /> Km de la flota</h1>
-        <select className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
-          value={empresaId} onChange={(e) => ponerFiltro("empresa", e.target.value)} aria-label="Empresa">
-          {empresas.length === 0 && <option value="">Cargando empresas…</option>}
-          {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-        </select>
         <div className="flex flex-wrap gap-1.5">
           {anos.map((a) => (
             <button key={a.year} onClick={() => ponerFiltro("ano", String(a.year))}
@@ -227,7 +216,7 @@ export default function KmFlota() {
             <div className="mt-1 text-[11px] text-slate-500">
               Auténtico: km de la telemática de meses cerrados y coherentes con el odómetro. Descartados: distancia de más del doble
               de lo que avanzó el odómetro. Sin dato: el proveedor dio error o no contestó. El detalle por vehículo está en{" "}
-              <Link to={`/tyrecontrol/ranking-kilometraje?empresa=${empresaId}`} className="text-sky-300 hover:underline">Kilómetros por vehículo</Link>.
+              <Link to="/tyrecontrol/ranking-kilometraje" className="text-sky-300 hover:underline">Kilómetros por vehículo</Link>.
             </div>
           </div>
 

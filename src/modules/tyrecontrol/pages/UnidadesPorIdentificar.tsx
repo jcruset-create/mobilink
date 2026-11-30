@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { listarUnidadesPorIdentificar, listarCandidatasFicha, identificarUnidad, listarEmpresas } from "../services/data";
+import { listarUnidadesPorIdentificar, listarCandidatasFicha, identificarUnidad } from "../services/data";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import type { UnidadPorIdentificar } from "../services/data";
-import type { Neumatico, Empresa } from "../types";
+import type { Neumatico } from "../types";
 import { Modal, TableWrap, tdCls, thCls } from "../components/ui";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
 import { CabeceraOrden } from "../components/OrdenColumnas";
@@ -16,8 +17,9 @@ import { CabeceraOrden } from "../components/OrdenColumnas";
  * fecha no demuestra que sea la misma goma.
  */
 export default function UnidadesPorIdentificar() {
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
-  const [empresaId, setEmpresaId] = useState("");
+  // La empresa es la activa de la sesión (se elige al entrar, se cambia en la
+  // cabecera). Ver contexts/EmpresaActivaContext.tsx.
+  const { empresaId } = useEmpresaActiva();
   const [unidades, setUnidades] = useState<UnidadPorIdentificar[]>([]);
   const [cargando, setCargando] = useState(true);
   const [msg, setMsg] = useState("");
@@ -34,11 +36,16 @@ export default function UnidadesPorIdentificar() {
     catch (e: any) { setMsg(e?.message || "Error al cargar la bandeja"); }
     finally { setCargando(false); }
   }
-  useEffect(() => {
-    listarEmpresas().then((es) => { setEmpresas(es); if (!empresaId && es[0]) setEmpresaId(es[0].id); })
-      .catch(() => setEmpresas([]));
-    /* eslint-disable-next-line react-hooks/exhaustive-deps */
-  }, []);
+  // Al cambiar de empresa en la cabecera, la unidad abierta y sus candidatas
+  // eran de la anterior: se cierran, para no confirmar sobre otra empresa.
+  const [empresaVista, setEmpresaVista] = useState(empresaId);
+  if (empresaVista !== empresaId) {
+    setEmpresaVista(empresaId);
+    setSel(null);
+    setCandidatas([]);
+    setUnidades([]);
+    setMsg("");
+  }
   useEffect(() => { cargar(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [empresaId]);
 
   async function abrir(u: UnidadPorIdentificar) {
@@ -72,10 +79,6 @@ export default function UnidadesPorIdentificar() {
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <h1 className="text-lg font-semibold text-slate-100">Unidades por identificar</h1>
         <Link to="/tyrecontrol/importar" className="text-xs text-sky-300 hover:underline">← Importar</Link>
-        <select value={empresaId} onChange={(e) => setEmpresaId(e.target.value)}
-          className="rounded-lg border border-slate-600 bg-slate-900 px-2 py-1 text-xs text-slate-200">
-          {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-        </select>
         <span className="ml-auto text-xs text-slate-400">
           {unidades.length} sin ficha {porCondicion.length > 0 && <>· {porCondicion.map(([c, n]) => `${n} ${c}`).join(" · ")}</>}
         </span>

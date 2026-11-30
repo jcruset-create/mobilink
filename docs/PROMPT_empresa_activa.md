@@ -208,8 +208,60 @@ el resto después. Un PR que toca 26 pantallas de golpe no se puede revisar.
 
 | Entrega | Qué | Estado |
 |---|---|---|
-| 1 | Contexto, diálogo de entrada, chip de cabecera, aviso de enlace ajeno. Convertidas: **Vehículos en bases** y **Kilómetros por vehículo** | hecha |
-| 2 | Las otras ~24 pantallas, una a una | pendiente |
+| 1 | Contexto, diálogo de entrada, chip de cabecera, aviso de enlace ajeno. Convertidas: **Vehículos en bases** y **Kilómetros por vehículo** | hecha (#821) |
+| 2a | Las de **alcance**: la empresa decide qué se carga y no hay más | hecha |
+| 2b | Las de **filtro y formulario**: listas con «Todas las empresas» y altas con su propio desplegable | pendiente |
+| 2c | Las que **escriben** (revisión, montajes) y las que **mezclan todas** sin filtro (inicio, informes) | pendiente |
+
+### El inventario, pantalla a pantalla
+
+Hecho leyendo cada una, no por nombre. Tres clases, y a cada clase se le hace
+una cosa distinta:
+
+- **Alcance** — la empresa decide qué se carga. Se quita el desplegable y se
+  usa la activa. Lo único que hay que conservar es lo que hacía el `onChange`
+  al cambiar de empresa (soltar la base elegida, cerrar lo abierto).
+- **Filtro** — la lista es de varias empresas y la empresa es un filtro más,
+  con «Todas». Se fija a la activa y «Todas» desaparece. Si además hay un
+  formulario de alta con su propio desplegable, ese también se fija.
+- **Exenta** — trata de las empresas en sí, o de algo común a todas.
+
+| Pantalla | Clase | Estado | Nota |
+|---|---|---|---|
+| Vehículos en bases | alcance | ✅ 1 | soltaba la base elegida |
+| Kilómetros por vehículo | alcance | ✅ 1 | leía `?empresa=` |
+| Km de la flota | alcance | ✅ 2a | leía `?empresa=` |
+| Por dónde ruedan | alcance | ✅ 2a | leía `?empresa=` |
+| Conciliación telemática | alcance | ✅ 2a | |
+| Propuestas de medida | alcance | ✅ 2a | soltaba el resultado del bloque |
+| Unidades por identificar | alcance | ✅ 2a | ahora cierra la unidad abierta |
+| Almacén de usados | alcance | ✅ 2a | ahora cierra la goma abierta |
+| Control de tacógrafos | alcance | ✅ 2a | soltaba la base elegida |
+| Vehículos | filtro | ⏳ 2b | el filtro se «fija» en `localStorage`, empresa incluida |
+| Neumáticos | filtro + alta | ⏳ 2b | el alta tiene su desplegable |
+| Operaciones | filtro + alta | ⏳ 2b | planificar tiene su desplegable |
+| Intervenciones | filtro + alta | ⏳ 2b | planificar tiene su desplegable |
+| Histórico de revisiones | filtro | ⏳ 2b | el PDF ya exigía empresa |
+| Planificación de revisiones | filtro | ⏳ 2b | tiene un resumen **por empresa** que deja de tener sentido |
+| Lotes de revisión | alta | ⏳ 2b | la lista es de todas; el alta elige empresa |
+| Revisión de vehículo | alcance, **escribe** | ⏳ 2c | busca vehículos de todas y cambia de empresa al elegir uno |
+| Montajes actuales | alcance, **escribe** | ⏳ 2c | |
+| Inicio (dashboard) | mezcla todas | ⏳ 2c | sin filtro de empresa hoy |
+| Disponibles para revisar | mezcla todas | ⏳ 2c | sin filtro de empresa hoy |
+| Incidencias | mezcla todas | ⏳ 2c | sin filtro de empresa hoy |
+| Informes (todos) | filtro propio | ⏳ 2c | `useFiltrosInformes` |
+| Empresas, ficha de empresa | exenta | — | son su tema |
+| Delegaciones | exenta | — | se gestionan por empresa |
+| Usuarios | exenta | — | la empresa es un campo del usuario |
+| Enlace con almacén | exenta | — | casa empresas con clientes del almacén |
+| Catálogo, medidas, precios | exenta | — | común a todas |
+| Configuración, tipos de incidencia, plantillas | exenta | — | de plataforma |
+
+**Lo que no cubre la prueba de navegador.** Comprueba qué empresa PIDE cada
+pantalla y que no le queda desplegable; el backend simulado contesta error,
+así que no se ve la pantalla pintando datos. Las conversiones no tocan cómo
+se pinta —solo de dónde sale la empresa—, pero es un límite y hay que
+decirlo.
 
 **Mientras dure la entrega 2**, las pantallas sin convertir conservan su
 desplegable y su comportamiento de siempre: arrancan en la primera de la
