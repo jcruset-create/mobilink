@@ -1,0 +1,193 @@
+# Prompt — Una empresa activa para toda la sesión de TyreControl
+
+Visual de referencia: tres pantallas (el diálogo de entrada, la cabecera con
+la empresa fija, y el aviso al abrir un enlace de otra empresa).
+
+---
+
+## 0. Qué pasa hoy
+
+Cada pantalla resuelve la empresa **por su cuenta**, y de tres maneras
+distintas:
+
+| Cómo | Pantallas | Qué hace si nadie elige |
+|---|---|---|
+| Lee `?empresa=` de la URL | `KmFlota`, `PorDondeRuedan`, `RankingKilometraje`, `RevisionVehiculo` | `empresas[0]` — **la primera de la lista** |
+| Estado local con su `<select>` | la mayoría (~20) | `empresas[0]`, o «Todas las empresas» |
+| Es su tema (gestión de empresas) | `Empresas`, `EmpresaDetalle`, `Delegaciones` | — |
+
+El resultado, medido: trabajando en *Mobilink Tarragona*, al abrir «Vehículos
+en bases» aparece **ABRIL LOGISTIC S.L.** No es que se pierda la elección: es
+que **nunca hubo una sola elección que perder**. Hay 26 elecciones
+independientes y cada pantalla empieza de cero.
+
+En el servidor el criterio ya es correcto y **no hay que tocarlo**:
+
+```ts
+// server/tyrecontrol/conciliacion/router.ts
+export function empresaDe(solicitante, pedida) {
+  if (!solicitante.esSuperadmin) return solicitante.empresaPropia || null;
+  return String(pedida ?? "").trim() || solicitante.empresaPropia || null;
+}
+```
+
+Un usuario que no es super-admin **no puede** pedir otra empresa aunque la
+mande: se le da la suya. Y `puedeVerEmpresa()` (`server/tyrecontrol/empresaAcceso.ts`)
+comprueba el acceso en cada endpoint que recibe una empresa. Esto es un
+problema de **interfaz**, no de permisos.
+
+---
+
+## 1. Lo que se quiere
+
+Una **empresa activa**, una sola, para toda la sesión:
+
+1. Al entrar en TyreControl se pregunta cuál. No se puede seguir sin elegir.
+2. Todas las pantallas enseñan esa empresa. Ninguna vuelve a preguntar.
+3. Solo se cambia desde **la cabecera**, y el cambio vale para todo.
+
+### Quién ve el diálogo
+
+| Quién | Qué pasa |
+|---|---|
+| Super-admin | Ve todas las empresas. **Elige al entrar.** |
+| Operador (técnico) | Ve las de `tc_operador_empresas` — por defecto, todas. **Elige al entrar.** |
+| Cliente (rol `cliente`) | Tiene una sola. **No ve el diálogo**: entra directo y la cabecera la enseña sin «Cambiar». |
+
+Con una sola empresa no se pregunta nunca. Preguntar algo que solo tiene una
+respuesta es hacer perder un clic a todo el mundo todos los días.
+
+---
+
+## 2. Decisiones
+
+### 2.1 Pregunta en cada entrada, con la última preseleccionada
+
+Al abrir TyreControl (sesión nueva del navegador) se pregunta, **con la última
+empresa usada marcada y a un clic**. No se entra en silencio con la de ayer:
+quien trabaja con ocho clientes necesita ver en qué empresa está antes de
+tocar nada, y el diálogo es ese recordatorio.
+
+Dentro de la misma sesión, navegar entre menús **no vuelve a preguntar**.
+
+*Alternativa descartada:* recordar y no preguntar. Se descarta porque el día
+que alguien se deja la sesión abierta de ayer, escribe sobre la empresa
+equivocada y no hay forma de saber que lo hizo.
+
+### 2.2 El cambio es global e inmediato
+
+Cambiar desde la cabecera recarga la pantalla en la que estés con la empresa
+nueva. Si la pantalla era el detalle de algo que pertenece a la empresa
+anterior (una ficha de vehículo, una revisión), se vuelve al listado de esa
+pantalla, no se deja una ficha ajena abierta.
+
+### 2.3 Un enlace de otra empresa PREGUNTA, no obedece
+
+`…/vehiculos/<id>?empresa=X` con `X` ≠ la activa: no se cambia solo. Se enseña
+un aviso con dos botones: «Cambiar a X y abrirlo» o «Quedarme donde estoy».
+
+Un enlace pegado en un correo no sabe en qué estabas tú. Si cambiara la
+empresa sin avisar, acabarías mirando —o tocando— los neumáticos de otro
+cliente creyendo que son los del que tenías abierto.
+
+### 2.4 Qué pantallas quedan FUERA del bloqueo
+
+Las que tratan de las empresas en sí, o del catálogo común:
+
+- `Empresas`, `EmpresaDetalle` — la lista de empresas es su tema.
+- `Delegaciones` — se gestionan por empresa, pero desde la ficha de empresa.
+- `CatalogoNeumaticos`, `Medidas`, `PreciosMedida` — el catálogo es común.
+- `Configuracion` — ajustes de plataforma.
+
+**Esta lista hay que confirmarla pantalla a pantalla antes de programar.** No
+se marca ninguna más como exenta sin decirlo.
+
+### 2.5 «Todas las empresas» desaparece
+
+En las pantallas que hoy ofrecen «Todas las empresas» como filtro
+(`Neumaticos`, `AlmacenUsados`, `MontajesActuales`…), esa opción se va: con
+una empresa activa, un listado de todas contradice el bloqueo. Quien necesite
+ver varias, cambia de empresa.
+
+En los formularios de alta, la empresa es la activa y **no se puede elegir
+otra**: es la mitad de los neumáticos creados en la empresa equivocada.
+
+### 2.6 La APK no se toca
+
+Esto es solo el panel web. La APK tiene su propio flujo y su propio perfil.
+
+---
+
+## 3. Cómo se implementa
+
+### 3.1 Un contexto, no 26 estados
+
+Un `EmpresaActivaContext` junto a `TyreAuthContext`
+(`src/modules/tyrecontrol/contexts/`), que expone:
+
+```ts
+{
+  empresaId: string;          // nunca vacío una vez dentro
+  empresa: Empresa;           // nombre, para la cabecera
+  empresas: Empresa[];        // las que este usuario puede ver
+  puedeCambiar: boolean;      // false si solo tiene una
+  cambiar(id: string): void;  // la cambia para todo
+}
+```
+
+Y un hook `useEmpresaActiva()`. **Una pantalla no vuelve a cargar la lista de
+empresas ni a tener su propio `empresaId`**: lo pide al contexto.
+
+### 3.2 Dónde se guarda
+
+`sessionStorage` por usuario (`tc:empresa-activa:<userId>`) para la sesión en
+curso, y `localStorage` para recordar la última y preseleccionarla. Por
+usuario: dos personas en el mismo navegador no se heredan la empresa.
+
+### 3.3 El guardia
+
+El layout de TyreControl (`layouts/TyreLayout.tsx`) no renderiza el contenido
+hasta que hay empresa activa. Mientras no la haya, el diálogo. Sin cerrar
+posible salvo «Salir».
+
+### 3.4 La URL
+
+Se mantiene `?empresa=` **solo como entrada**: al llegar con una distinta,
+2.3. Las pantallas dejan de escribirla al cambiar de filtro, porque ya no hay
+selector que cambiar.
+
+---
+
+## 4. Trabajo, pantalla a pantalla
+
+No vale un «buscar y reemplazar». Cada una de las ~26 pantallas hay que
+mirarla y decidir si su empresa es **alcance** (la quita y usa la activa),
+**filtro entre varias** (2.5) o **exenta** (2.4). Son cambios pequeños pero
+uno por uno.
+
+Orden sugerido: primero el contexto y el diálogo con dos pantallas
+convertidas (`Vehículos en bases` y `Kilómetros por vehículo`), se prueba, y
+el resto después. Un PR que toca 26 pantallas de golpe no se puede revisar.
+
+---
+
+## 5. Criterios de aceptación
+
+1. Entrar en TyreControl como super-admin pide empresa y no deja pasar sin ella.
+2. Elegida *Mobilink Tarragona*, las 26 pantallas enseñan Mobilink Tarragona.
+   **Ninguna** enseña otra, y ninguna tiene desplegable de empresa propio.
+3. Cambiar en la cabecera cambia todas las pantallas.
+4. Un usuario de rol `cliente` no ve el diálogo y entra directo a la suya.
+5. Abrir un enlace con `?empresa=` de otra empresa pregunta, no cambia solo.
+6. Un alta de neumático se crea en la empresa activa y no ofrece otra.
+7. Recargar la página (F5) no vuelve a preguntar: la sesión sigue.
+8. Cerrar el navegador y volver: pregunta, con la última marcada.
+
+## 6. Ficheros de partida
+
+- `src/modules/tyrecontrol/contexts/TyreAuthContext.tsx` — el perfil y `empresa_id`.
+- `src/modules/tyrecontrol/layouts/TyreLayout.tsx` — cabecera y guardia.
+- `src/modules/tyrecontrol/pages/*.tsx` — las 26.
+- `server/tyrecontrol/conciliacion/router.ts` (`empresaDe`) y
+  `server/tyrecontrol/empresaAcceso.ts` — **no se tocan**: el servidor ya
+  decide bien quién ve qué.
