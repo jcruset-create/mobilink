@@ -253,8 +253,33 @@ jobs:
 
             EN_PUNTA=$(grep '^version:' pubspec.yaml | awk '{print $2}')
             BUILD_PUNTA=${EN_PUNTA#*+}
-            if [ "${BUILD_PUNTA:-0}" -ge "$BUILD" ] 2>/dev/null; then
-              echo "La punta de $RAMA ya lleva $EN_PUNTA (build $BUILD_PUNTA ≥ $BUILD): nada que guardar."
+            # Nada que guardar solo si la punta lleva EXACTAMENTE nuestra
+            # versión, o un build MÁS NUEVO (otra compilación ganó la carrera).
+            #
+            # Con el mismo build pero otro nombre SÍ hay que guardar. Comparar
+            # solo el build daba por guardado lo que no lo estaba: como main se
+            # queda siempre con el número de la última ejecución, una versión
+            # escrita a mano de uno en uno cae justo en el run_number de la
+            # siguiente. Pasó en Taller el 27/11/2026 (#807) y en Assist Lite el
+            # 16/11/2026: main se quedó en 1.0.4+174, la release publicada era
+            # la 1.0.5+174, el centro de descargas mandaba a un 404 de GitHub y
+            # el iOS de abajo no se etiquetó.
+            if [ "$EN_PUNTA" = "$NOMBRE+$BUILD" ]; then
+              echo "La punta de $RAMA ya lleva $EN_PUNTA: nada que guardar."
+              {
+                echo "ios_sha=$(git rev-parse HEAD)"
+                echo "ios_nombre=${EN_PUNTA%%+*}"
+                echo "ios_build=${EN_PUNTA#*+}"
+              } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "${BUILD_PUNTA:-0}" -gt "$BUILD" ] 2>/dev/null; then
+              echo "La punta de $RAMA ya lleva $EN_PUNTA (build $BUILD_PUNTA > $BUILD): nada que guardar."
+              {
+                echo "ios_sha=$(git rev-parse HEAD)"
+                echo "ios_nombre=${EN_PUNTA%%+*}"
+                echo "ios_build=${EN_PUNTA#*+}"
+              } >> "$GITHUB_OUTPUT"
               exit 0
             fi
 
@@ -264,7 +289,12 @@ jobs:
             git commit -q -m "chore(lite): version $NOMBRE+$BUILD [skip actions]"
             if git push -q origin "HEAD:$RAMA"; then
               echo "Guardada la versión $NOMBRE+$BUILD en $RAMA (intento $INTENTO)."
-              echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+              {
+                echo "sha=$(git rev-parse HEAD)"
+                echo "ios_sha=$(git rev-parse HEAD)"
+                echo "ios_nombre=$NOMBRE"
+                echo "ios_build=$BUILD"
+              } >> "$GITHUB_OUTPUT"
               exit 0
             fi
             # O alguien ha empujado, o la rama se ha borrado justo ahora. Lo
@@ -293,10 +323,36 @@ jobs:
       #
       # Solo en main y solo si la versión se ha guardado: si otra compilación
       # ha guardado una más nueva entre medias, la etiqueta la pone ella.
+      # Se etiqueta lo que haya quedado en la punta de main, que es lo que
+      # Codemagic va a compilar: si la versión se ha guardado, el commit nuevo;
+      # si no se ha guardado porque la punta ya la llevaba, esa misma punta.
+      # Antes esto pedía `guardar.outputs.sha`, que solo existe cuando se
+      # guarda, así que «nada que guardar» dejaba el iOS SIN compilar con el
+      # job en verde. Pasó con Assist Lite 1.0.4+174 el 16/11/2026.
       - name: Lanzar la compilación de iOS
-        if: ${{ env.KS_B64 != '' && github.ref_name == 'main' && steps.guardar.outputs.sha != '' }}
+        if: ${{ env.KS_B64 != '' && github.ref_name == 'main' && steps.guardar.outputs.ios_sha != '' }}
         run: |
-          ETIQUETA="lite-ios-${{ steps.ver.outputs.nombre }}-${{ steps.ver.outputs.build }}"
-          git tag "$ETIQUETA" "${{ steps.guardar.outputs.sha }}"
+          VERSION="${{ steps.guardar.outputs.ios_nombre }}+${{ steps.guardar.outputs.ios_build }}"
+          ETIQUETA="lite-ios-${{ steps.guardar.outputs.ios_nombre }}-${{ steps.guardar.outputs.ios_build }}"
+          # Esa etiqueta puede existir ya si la punta no se movió. Se le añade
+          # la ejecución para que el código de ESTE merge llegue igualmente a
+          # TestFlight: el patrón de Codemagic es «lite-ios-*», así que dispara
+          # lo mismo, y el número de build de iOS lo decide Codemagic
+          # (el mayor entre el del pubspec y el siguiente al de TestFlight),
+          # así que no se pisa ninguna subida anterior.
+          if git ls-remote --exit-code --tags origin "$ETIQUETA" >/dev/null 2>&1; then
+            ETIQUETA="$ETIQUETA-r${{ github.run_number }}"
+          fi
+          git tag "$ETIQUETA" "${{ steps.guardar.outputs.ios_sha }}"
           git push -q origin "$ETIQUETA"
-          echo "Etiqueta $ETIQUETA empujada: Codemagic compila el iOS de ${{ steps.ver.outputs.nombre }}+${{ steps.ver.outputs.build }}."
+          echo "Etiqueta $ETIQUETA empujada: Codemagic compila el iOS de $VERSION."
+
+      # Quedarse sin iOS es un fallo de entrega, y hasta ahora no se veía en
+      # ningún sitio: el paso salía «skipped» y el job, verde.
+      - name: Avisar si el iOS se ha quedado sin lanzar
+        if: ${{ env.KS_B64 != '' && github.ref_name == 'main' && steps.guardar.outputs.ios_sha == '' }}
+        run: |
+          echo "::warning::El iOS de Assist Lite NO se ha lanzado: no se ha podido" \
+               "dejar la versión en main (mira el paso anterior). La APK está publicada." \
+               "Para subirlo, etiqueta el commit de main a mano:" \
+               "git tag lite-ios-<versión>-<build> <commit> && git push origin lite-ios-<versión>-<build>"
