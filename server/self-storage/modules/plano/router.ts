@@ -17,5 +17,9 @@ export function routerPlano(): Router {
     res.status(201).json(await servicio.subirPlano(actorDe(req), idDe(req, "id", "El centro"), validar(planoSubida, req.body)));
   }));
 
+  r.post("/centers/:id/floor-plan/auto-link", exigirPermiso("ss.floorplan.manage"), ruta(async (req, res) => {
+    res.json(await servicio.autoVincular(actorDe(req), idDe(req, "id", "El centro")));
+  }));
+
   return r;
 }

@@ -22,6 +22,7 @@ import express, { type Express } from "express";
 import { initSelfStorage } from "./schema.ts";
 import { createSelfStorageAdminRouter } from "./router.ts";
 import { createPortalRouter } from "./modules/portal/router.ts";
+import { createPublicRouter } from "./modules/plano/publico.ts";
 import { procesarWebhook } from "./integrations/stripe/webhook.ts";
 import { ErrorSelfStorage } from "./errors.ts";
 import { startSelfStorageJobs, stopSelfStorageJobs } from "./jobs/scheduler.ts";
@@ -48,5 +49,6 @@ export function mountSelfStorageWebhooks(app: Express): void {
 export function mountSelfStorage(app: Express): void {
   app.use("/api/self-storage/admin", createSelfStorageAdminRouter());
   app.use("/api/self-storage/portal", createPortalRouter());
-  console.log("Módulo Self Storage: API montada en /api/self-storage/{admin,portal,webhooks}");
+  app.use("/api/self-storage/public", createPublicRouter());
+  console.log("Módulo Self Storage: API montada en /api/self-storage/{admin,portal,public,webhooks}");
 }
