@@ -978,6 +978,21 @@ class TyreControlApi {
     return (cuerpo as Map)['url'] as String;
   }
 
+  /// Enlace al INFORME COMPLETO de la intervención (planos antes/después,
+  /// operaciones, servicios, mediciones y firmas). Firmado y de una hora,
+  /// por lo mismo que el del parte.
+  static Future<String> enlaceInformeIntervencion(String intervencionId) async {
+    final r = await http.post(
+      Uri.parse('$kBackendUrl/api/tyrecontrol/informes/intervencion/$intervencionId/pdf/enlace'),
+      headers: {if (currentSessionToken != null) 'Authorization': 'Bearer $currentSessionToken'},
+    ).timeout(const Duration(seconds: 60));
+    final cuerpo = jsonDecode(r.body);
+    if (r.statusCode != 200) {
+      throw Exception((cuerpo is Map ? cuerpo['error'] : null) ?? 'No se ha podido generar el informe');
+    }
+    return (cuerpo as Map)['url'] as String;
+  }
+
   // ── Parte guiado (Realizar operación) ────────────────────────
   //
   // El operario recorre el parte paso a paso desde la tablet. Lo que aquí se

@@ -110,9 +110,11 @@ class _HistorialOperacionesScreenState extends State<HistorialOperacionesScreen>
   /// directamente devolvería un 401.
   /// El aviso de "generando" lo lleva quien llama (la hoja de detalle tiene su
   /// propio redibujado); aquí solo se abre.
-  Future<void> _abrirPdf(String intervencionId) async {
+  Future<void> _abrirPdf(String intervencionId, {bool informe = false}) async {
     try {
-      final u = Uri.parse(await TyreControlApi.enlacePdfParte(intervencionId));
+      final u = Uri.parse(await (informe
+          ? TyreControlApi.enlaceInformeIntervencion(intervencionId)
+          : TyreControlApi.enlacePdfParte(intervencionId)));
       if (!await launchUrl(u, mode: LaunchMode.externalApplication)) {
         throw Exception('No se ha podido abrir el PDF');
       }
@@ -154,19 +156,41 @@ class _HistorialOperacionesScreenState extends State<HistorialOperacionesScreen>
             // El papel que se le dio al cliente. Se puede volver a sacar en
             // cualquier momento: el PDF se regenera de los datos, no se
             // guarda una copia que se quede vieja.
+            // Y el informe completo: avería, planos antes/después,
+            // operaciones, servicios, mediciones y firmas.
             StatefulBuilder(
-              builder: (_, redibuja) => OutlinedButton.icon(
-                onPressed: _pdf
-                    ? null
-                    : () async {
-                        redibuja(() => _pdf = true);
-                        await _abrirPdf(iv['id'] as String);
-                        redibuja(() => _pdf = false);
-                      },
-                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                icon: const Icon(Icons.picture_as_pdf_outlined),
-                label: Text(_pdf ? 'Generando…' : 'Ver el PDF del parte'),
-              ),
+              builder: (_, redibuja) => Row(children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _pdf
+                        ? null
+                        : () async {
+                            redibuja(() => _pdf = true);
+                            await _abrirPdf(iv['id'] as String);
+                            redibuja(() => _pdf = false);
+                          },
+                    style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                    icon: const Icon(Icons.picture_as_pdf_outlined),
+                    label: Text(_pdf ? 'Generando…' : 'PDF del parte'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    key: const Key('informe-completo'),
+                    onPressed: _pdf
+                        ? null
+                        : () async {
+                            redibuja(() => _pdf = true);
+                            await _abrirPdf(iv['id'] as String, informe: true);
+                            redibuja(() => _pdf = false);
+                          },
+                    style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                    icon: const Icon(Icons.description_outlined),
+                    label: const Text('Informe completo'),
+                  ),
+                ),
+              ]),
             ),
             const SizedBox(height: 10),
             Container(
