@@ -256,6 +256,12 @@ export default function VehicleLayoutImage({
   const [ordenSust, setOrdenSust] = useState<string[]>([]); // en el orden en que se tocaron
   // Plan ya aplicado: ¿revisar ahora las ruedas que no se han tocado?
   const [preguntaRevision, setPreguntaRevision] = useState<{ actuadas: string[]; resumen: string } | null>(null);
+  // Tras aplicar un plan se pregunta si se quiere hacer OTRA operación antes de
+  // la revisión: después de permutar ejes, las ruedas están en su sitio nuevo
+  // y es ahí donde se sustituye o se repara. Las posiciones tocadas se suman
+  // entre vueltas para que la revisión final solo pida medir las demás.
+  const [preguntaOtra, setPreguntaOtra] = useState<{ actuadas: string[]; resumen: string } | null>(null);
+  const [actuadasSesion, setActuadasSesion] = useState<string[]>([]);
 
   // Marcas de recauchutado (INSA…): distintivo RECAUCH. heredado de la marca.
   const [marcasRecau, setMarcasRecau] = useState<Set<string>>(new Set());
@@ -458,12 +464,32 @@ export default function VehicleLayoutImage({
       setPlanSust({}); setOrdenSust([]); setPlanMov({}); setMarcasPlan({}); setMmRees({});
       setMsg(`${acciones.length ? "Plan aplicado. " : ""}Sustituidas ${hechas} de ${ruedasSust.length}. No se pudo: ${fallos.join(" · ")}`);
       onChanged?.();
-      preguntarRevision(actuadas, `Plan aplicado con fallos: ${fallos.length} sustitución(es) sin hacer.`);
+      preguntarOtraOperacion(actuadas, `Plan aplicado con fallos: ${fallos.length} sustitución(es) sin hacer.`);
       return;
     }
     cerrarPlan();
     onChanged?.();
-    preguntarRevision(actuadas, "Plan aplicado.");
+    preguntarOtraOperacion(actuadas, "Plan aplicado.");
+  }
+
+  /** Suma lo tocado en esta vuelta a lo de las anteriores y pregunta si hay más trabajo. */
+  function preguntarOtraOperacion(actuadas: Set<string>, resumen: string) {
+    const todas = [...new Set([...actuadasSesion, ...actuadas])];
+    setActuadasSesion(todas);
+    setPreguntaOtra({ actuadas: todas, resumen });
+  }
+
+  /** No hay más trabajo: ahora sí, la revisión de las ruedas no tocadas en ninguna vuelta. */
+  function terminarTrabajo(actuadas: string[], resumen: string) {
+    setPreguntaOtra(null);
+    setActuadasSesion([]);
+    preguntarRevision(new Set(actuadas), resumen);
+  }
+
+  /** «Salir» del plan: si en vueltas anteriores ya se hizo algo, se cierra el trabajo con su revisión. */
+  function salirDelPlan() {
+    cerrarPlan();
+    if (actuadasSesion.length) terminarTrabajo(actuadasSesion, "Trabajo terminado.");
   }
 
   function preguntarRevision(actuadas: Set<string>, resumen: string) {
@@ -691,7 +717,7 @@ export default function VehicleLayoutImage({
                       ? "PERMUTAR / MOVER · Toca la rueda que quieres mover."
                       : "PERMUTAR / MOVER · Ahora toca el sitio de destino. (Vuelve a tocar la marcada para soltarla.)"}
               </span>
-              <button onClick={cerrarPlan} className="rounded border border-slate-600 px-2 py-1 text-[11px] text-slate-300">Salir</button>
+              <button onClick={salirDelPlan} className="rounded border border-slate-600 px-2 py-1 text-[11px] text-slate-300">Salir</button>
             </div>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {Object.entries(ACCIONES_PLAN).map(([tipo, a]) => {
@@ -1244,6 +1270,27 @@ export default function VehicleLayoutImage({
           onClose={() => setCorreccion(null)}
           onCorregido={() => { setCorreccion(null); setSeleccion(null); onChanged?.(); }}
         />
+      )}
+
+      {preguntaOtra && (
+        <Modal title="¿Otra operación en este vehículo?" onClose={() => terminarTrabajo(preguntaOtra.actuadas, preguntaOtra.resumen)}
+          footer={
+            <>
+              <button onClick={() => terminarTrabajo(preguntaOtra.actuadas, preguntaOtra.resumen)}
+                className="rounded border border-slate-600 px-4 py-2 text-sm text-slate-200">No, he terminado</button>
+              <button onClick={() => { setPreguntaOtra(null); setPlanAbierto(true); setAccionActiva(null); setSeleccion(null); setMsg(""); }}
+                className="rounded-lg bg-sky-600 px-4 py-2 text-sm font-bold text-white">Sí, otra operación</button>
+            </>
+          }>
+          <div className="space-y-2 text-[13px] text-slate-200">
+            <div className="font-semibold text-emerald-300">✔ {preguntaOtra.resumen}</div>
+            <div>¿Quieres hacer otra operación ahora? Por ejemplo, después de permutar ejes, sustituir o reparar las ruedas <b>en su nueva posición</b>.</div>
+            <div className="text-[12px] text-slate-400">
+              Al terminar se te preguntará por la revisión de las ruedas en las que no se ha actuado
+              ({preguntaOtra.actuadas.length} tocada{preguntaOtra.actuadas.length === 1 ? "" : "s"} hasta ahora).
+            </div>
+          </div>
+        </Modal>
       )}
 
       {preguntaRevision && onRevisarResto && (() => {
