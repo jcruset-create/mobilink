@@ -3,7 +3,7 @@ import { useParams, Link } from "react-router-dom";
 import {
   obtenerIntervencion, listarOperaciones, listarCatOperaciones, estadoIntervencion,
   listarMovimientosOperacion, listarHistorialEstados, listarAuditoriaOperacion, listarAdjuntosOperacion,
-  enlaceParteInterventionPdf,
+  enlaceParteInterventionPdf, abrirInformeIntervencionPdf,
 } from "../services/data";
 import type { Intervencion, EstadoHistorialEntry, AuditoriaEntry } from "../services/data";
 import { esHistoricoAlbaran, etiquetaHistorico, textoNeumaticoHistorico, textoPosicionHistorica } from "../../../../shared/historicoAlbaran";
@@ -59,6 +59,7 @@ export default function InformeIntervencion() {
   const [msg, setMsg] = useState("");
   const [loading, setLoading] = useState(true);
   const [pdf, setPdf] = useState(false);
+  const [informePdf, setInformePdf] = useState(false);
 
   // Cargas perezosas por nivel (mismos datos, más profundidad).
   const [adjuntos, setAdjuntos] = useState<Map<string, OperacionAdjunto[]> | null>(null);
@@ -218,6 +219,19 @@ export default function InformeIntervencion() {
             disabled={pdf}
             className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50">
             {pdf ? "Generando…" : "Parte en PDF"}
+          </button>
+          {/* El informe completo para entregar: avería, planos antes/después,
+              operaciones, servicios, mediciones y firmas. */}
+          <button
+            onClick={async () => {
+              setInformePdf(true); setMsg("");
+              try { await abrirInformeIntervencionPdf(id!); }
+              catch (e) { setMsg(e instanceof Error ? e.message : "No se ha podido generar el informe"); }
+              finally { setInformePdf(false); }
+            }}
+            disabled={informePdf}
+            className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50">
+            {informePdf ? "Generando…" : "Informe completo PDF"}
           </button>
         </div>
       </div>

@@ -214,6 +214,7 @@ import { mountInformeFlota } from "./tyrecontrol/informeFlota/index.ts";
 import { mountInformeRevisiones } from "./tyrecontrol/informeRevisiones/index.ts";
 import { mountInformeRevision } from "./tyrecontrol/informeRevision/index.ts";
 import { mountImpresion } from "./tyrecontrol/impresion/index.ts";
+import { mountInformeIntervencion } from "./tyrecontrol/informeIntervencion/index.ts";
 import { mountInformePendientes } from "./tyrecontrol/informePendientes/index.ts";
 import { mountInformeMensual } from "./tyrecontrol/informeMensual/index.ts";
 import { mountTcTacografo } from "./tyrecontrol/tacografo/index.ts";
@@ -24518,6 +24519,7 @@ mountInformeFlota(app, authenticate, requireModule("tyrecontrol"));
 mountInformeRevisiones(app, authenticate, requireModule("tyrecontrol"));
 mountInformeRevision(app, authenticate, requireModule("tyrecontrol"));
 mountImpresion(app, authenticate, requireModule("tyrecontrol"));
+mountInformeIntervencion(app, authenticate, requireModule("tyrecontrol"));
 
 // La hoja del patio: quién está dentro de una base ahora y le toca revisión.
 // Ver server/tyrecontrol/informePendientes/.
