@@ -35,6 +35,8 @@
  * acaba en «y N más», que es información, no un texto truncado a medias.
  */
 
+import { ErrorRecepciones } from "../errors.ts";
+
 /** Una línea de lo que ha llegado: qué y cuántas. */
 export type LineaAviso = { descripcion: string; cantidad: number };
 
@@ -243,4 +245,20 @@ export function variablesFaltaAlbaran(datos: DatosFaltaAlbaran): Record<string, 
 /** El cuerpo EXACTO que hay que dar de alta en Twilio para este aviso. */
 export function cuerpoPlantillaFaltaAlbaran(empresaNombre: string): string {
   return `Albarán {{1}} de {{2}}: ha entrado SIN el PDF. Súbelo a mano en Mobilink para poder recepcionarlo. — ${empresaNombre}`;
+}
+
+/**
+ * Normaliza el móvil que alguien escribe a mano. Vacío = quitarlo. Se admite
+ * un móvil español de nueve cifras (con o sin 34 / +34 delante) o un número
+ * internacional con «+»: es a quien se escribe por WhatsApp, así que un fijo
+ * o un número cortado no sirve y se dice en el momento, no al fallar el envío.
+ */
+export function telefonoManual(v: unknown): string | null {
+  const crudo = typeof v === "string" ? v.trim() : v == null ? "" : String(v);
+  if (!crudo) return null;
+  const digitos = crudo.replace(/\D/g, "");
+  const nacional = digitos.length === 11 && digitos.startsWith("34") ? digitos.slice(2) : digitos;
+  if (/^[67]\d{8}$/.test(nacional)) return nacional;
+  if (crudo.startsWith("+") && digitos.length >= 10 && digitos.length <= 15 && !digitos.startsWith("34")) return `+${digitos}`;
+  throw new ErrorRecepciones("TELEFONO_INVALIDO", "El teléfono tiene que ser un móvil: nueve cifras empezando por 6 o 7, o un número internacional con «+».");
 }

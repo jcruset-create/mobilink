@@ -1327,6 +1327,40 @@ describe.skipIf(!RUN)("Recepciones · circuito manual contra PostgreSQL", () => 
       expect(r.body.avisos[0].estado).toBe("OMITIDO");
     });
 
+    it("sin móvil, se pone a mano en el albarán y se reenvía el aviso de la recepción", async () => {
+      await api("/avisos/config", gestorA, { method: "PUT", body: { activado: true } });
+      const recepcion = await recepcionarCon("TALLER");
+      const albaranId = recepcion.albaranId;
+
+      // Un fijo no vale: se dice en el momento.
+      const fijo = await api(`/albaranes/${albaranId}/contacto`, gestorA, { method: "PUT", body: { telefono: "977123456" } });
+      expect(fijo.status).toBe(400);
+      expect(fijo.body.code).toBe("TELEFONO_INVALIDO");
+
+      const puesto = await api(`/albaranes/${albaranId}/contacto`, gestorA, { method: "PUT", body: { telefono: "+34 610 47 30 77", destinatario: "JUAN" } });
+      expect(puesto.status, JSON.stringify(puesto.body)).toBe(200);
+      expect(puesto.body.albaran.telefonoContacto).toBe("610473077");
+      expect(puesto.body.albaran.observaciones).toBe("JUAN");
+
+      // Reenviar pasa por las mismas reglas: aquí, sin credenciales de Twilio.
+      const r = await api(`/recepciones/${recepcion.id}/aviso`, gestorA, { method: "POST", body: {} });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(r.body.estado).toBe("OMITIDO");
+      expect(r.body.motivo).toMatch(/credenciales/i);
+
+      // Y deja su propia fila, ya con el móvil puesto a mano.
+      const avisos = (await api("/avisos", gestorA)).body.avisos;
+      expect(avisos).toHaveLength(2);
+      expect(avisos[0].telefono).toBe("610473077");
+      expect(avisos[0].destinatario).toBe("JUAN");
+    });
+
+    it("el operario del muelle no cambia el contacto ni reenvía avisos", async () => {
+      const recepcion = await recepcionarCon("TALLER");
+      expect((await api(`/albaranes/${recepcion.albaranId}/contacto`, operarioA, { method: "PUT", body: { telefono: "610473077" } })).status).toBe(403);
+      expect((await api(`/recepciones/${recepcion.id}/aviso`, operarioA, { method: "POST", body: {} })).status).toBe(403);
+    });
+
     it("una recepción con incidencia no se avisa: eso se cuenta a mano", async () => {
       await api("/avisos/config", gestorA, { method: "PUT", body: { activado: true } });
       const pedido = await crearPedido(2);
