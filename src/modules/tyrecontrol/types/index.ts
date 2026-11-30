@@ -726,7 +726,7 @@ export interface Neumatico {
   created_at?: string;
   updated_at?: string;
   empresa?: Empresa | null;
-  producto_almacen?: { referencia?: { presion_maxima_bar?: number | null } | null } | null;
+  producto_almacen?: { referencia?: { presion_maxima_bar?: number | null; profundidad_dibujo_mm?: number | null } | null } | null;
 }
 
 export type NeumaticoInput = Omit<Neumatico, "id" | "created_at" | "updated_at" | "empresa" | "sincronizado_almacen"
