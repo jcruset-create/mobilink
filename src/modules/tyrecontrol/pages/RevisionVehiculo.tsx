@@ -135,30 +135,39 @@ export default function RevisionVehiculo() {
    *
    * Al cambiar de empresa en la cabecera se vuelve a cargar la lista y se
    * suelta la revisión que hubiera abierta, que era de la empresa anterior.
-   * El enlace ya no se vuelve a aplicar: era para la empresa con la que se
-   * entró.
+   * Un enlace ya abierto no se vuelve a aplicar: era para la empresa con la
+   * que se entró.
    *
    * Un `?vehiculo=` de OTRA empresa no se abre. El `?empresa=` del enlace ya
    * lo ha resuelto `ConEmpresaActiva` preguntando; si aun así el vehículo no
    * es de la activa, es que se eligió «quedarme», y abrirlo sería revisar un
-   * autobús de un cliente con la cabecera diciendo que se está en otro.
+   * autobús de un cliente con la cabecera diciendo que se está en otro. Se
+   * avisa, y el enlace queda PENDIENTE: si después se cambia a su empresa en
+   * la cabecera —que es lo que pide el aviso— se abre entonces.
    */
   const enlaceUsado = useRef(false);
   useEffect(() => {
     let vivo = true;
+    // Lo que dijera el aviso era de la empresa anterior.
+    setMsg("");
     (async () => {
-      await cargarVehiculos(empresaId);
-      if (!vivo || enlaceUsado.current) return;
-      enlaceUsado.current = true;
-      const vid = searchParams.get("vehiculo");
-      if (!vid) return;
-      const veh = await obtenerVehiculo(vid);
-      if (!vivo || !veh) return;
-      if (veh.empresa_id !== empresaId) {
-        setMsg(`El vehículo ${veh.matricula} es de otra empresa${veh.empresa?.nombre ? ` (${veh.empresa.nombre})` : ""}. Para revisarlo, cambia de empresa en la cabecera.`);
-        return;
+      try {
+        await cargarVehiculos(empresaId);
+        if (!vivo || enlaceUsado.current) return;
+        const vid = searchParams.get("vehiculo");
+        if (!vid) { enlaceUsado.current = true; return; }
+        const veh = await obtenerVehiculo(vid);
+        if (!vivo) return;
+        if (!veh) { enlaceUsado.current = true; return; }
+        if (veh.empresa_id !== empresaId) {
+          setMsg(`El vehículo ${veh.matricula} es de otra empresa${veh.empresa?.nombre ? ` (${veh.empresa.nombre})` : ""}. Para revisarlo, cambia de empresa en la cabecera.`);
+          return;
+        }
+        enlaceUsado.current = true;
+        await cargarVehiculo(vid, veh);
+      } catch (e: any) {
+        if (vivo) setMsg(e?.message || "No se han podido cargar los vehículos");
       }
-      await cargarVehiculo(vid, veh);
     })();
     return () => { vivo = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps

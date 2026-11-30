@@ -290,8 +290,9 @@ una cosa distinta:
   la matrícula no está, lo dice y recuerda que se cambia en la cabecera.
 - **Un enlace a la revisión de un vehículo de otra empresa** (`?vehiculo=`
   sin `?empresa=`) ya no arrastra la empresa: avisa de quién es el vehículo y
-  no carga nada. Con `?empresa=`, pregunta como en el resto y, al aceptar,
-  abre el vehículo.
+  no carga nada. El enlace queda pendiente: si se cambia a esa empresa en la
+  cabecera —lo que pide el aviso—, el vehículo se abre entonces. Con
+  `?empresa=`, pregunta como en el resto y, al aceptar, abre el vehículo.
 - **Inicio e informes no se envuelven en el guardia.** El Inicio es la
   pantalla de aterrizaje y tiene que pintar aunque la lista de empresas no
   cargue. La empresa les llega por `useFiltrosInformes`; si no hay activa,
