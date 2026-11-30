@@ -28,6 +28,22 @@ export default function Avisos() {
   const [copiado, setCopiado] = useState<string | null>(null);
   const [telefono, setTelefono] = useState("");
   const puedeGestionar = puede("recepciones.avisos.manage");
+  const [reenviando, setReenviando] = useState<string | null>(null);
+  const [nota, setNota] = useState<string | null>(null);
+
+  async function reenviar(avisoId: string, recepcionId: string) {
+    setReenviando(avisoId);
+    setNota(null);
+    try {
+      const r = await api.reenviarAviso(recepcionId);
+      setNota(r.estado === "ENVIADO" ? "Aviso enviado." : `No se ha mandado: ${r.motivo ?? r.estado}`);
+      await cargar();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se ha podido reenviar el aviso");
+    } finally {
+      setReenviando(null);
+    }
+  }
 
   const cargar = useCallback(async () => {
     try {
@@ -203,6 +219,11 @@ export default function Avisos() {
         </div>
       )}
 
+      {nota && (
+        <div className="mb-2">
+          <Aviso tono="info">{nota}</Aviso>
+        </div>
+      )}
       <TableWrap>
         <thead>
           <tr>
@@ -213,10 +234,11 @@ export default function Avisos() {
             <th className={thCls}>Para</th>
             <th className={thCls}>Móvil</th>
             <th className={thCls}>Resultado</th>
+            <th className={thCls}></th>
           </tr>
         </thead>
         <tbody>
-          {(estado?.avisos.length ?? 0) === 0 && <EmptyRow cols={7} text="Todavía no se ha intentado ningún aviso." />}
+          {(estado?.avisos.length ?? 0) === 0 && <EmptyRow cols={8} text="Todavía no se ha intentado ningún aviso." />}
           {estado?.avisos.map((a) => (
             <tr key={a.id} className="border-t border-slate-700/60">
               <td className={`${tdCls} whitespace-nowrap text-[12px] text-slate-400`}>{fmtFechaHora(a.createdAt)}</td>
@@ -230,7 +252,11 @@ export default function Avisos() {
                   <span className="text-slate-500">—</span>
                 )}
               </td>
-              <td className={`${tdCls} text-[12px]`}>{a.albaranNumero || "—"}</td>
+              <td className={`${tdCls} text-[12px]`}>
+                <Link className="text-sky-300 hover:underline" to={`/recepciones/albaranes/${a.albaranId}`}>
+                  {a.albaranNumero || "—"}
+                </Link>
+              </td>
               <td className={tdCls}>
                 <span className="flex items-center gap-2">
                   <MessageCircle className="h-4 w-4 text-slate-500" /> {a.destinatario || <span className="text-slate-500">sin nombre</span>}
@@ -240,6 +266,15 @@ export default function Avisos() {
               <td className={tdCls}>
                 <Pill className={COLOR_ESTADO_AVISO[a.estado] ?? "bg-slate-700 text-slate-400"}>{ETIQUETA_ESTADO_AVISO[a.estado] ?? a.estado}</Pill>
                 {a.motivo && <div className="mt-1 text-[11px] text-slate-400">{a.motivo}</div>}
+              </td>
+              <td className={`${tdCls} whitespace-nowrap`}>
+                {/* Sin móvil, se pone en la ficha del albarán; con él, se vuelve
+                    a mandar lo que se omitió o falló. */}
+                {a.tipo === "MATERIAL_RECIBIDO" && a.recepcionId && a.estado !== "ENVIADO" && puedeGestionar && (
+                  <button className={btnMini} disabled={reenviando === a.id} onClick={() => void reenviar(a.id, a.recepcionId!)}>
+                    Reenviar
+                  </button>
+                )}
               </td>
             </tr>
           ))}

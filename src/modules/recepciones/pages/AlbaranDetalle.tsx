@@ -10,6 +10,7 @@ import { ArrowLeft, Download, FileText, PackageCheck, Upload } from "lucide-reac
 import * as api from "../services/api";
 import { useRecepciones } from "../contexts/RecepcionesContext";
 import { Aviso, ChipEstadoAlbaran, ChipEstadoIncidencia, ChipResultado, Dato, ErrorBox, Modal, SinMapear, TextField, btnPrimary, btnSecondary } from "../components/ui";
+import ContactoAviso from "../components/ContactoAviso";
 import Timeline from "../components/Timeline";
 import VisorDocumento from "../components/VisorDocumento";
 import { fmtCantidad, type FichaAlbaran } from "../types";
@@ -137,23 +138,14 @@ export default function AlbaranDetalle() {
           {/* Sólo si se sabe: un pedido deducido de su albarán no tiene fecha. */}
           {albaran.pedidoFecha && <Dato rotulo="Fecha del pedido" valor={fmtFecha(albaran.pedidoFecha)} />}
           <Dato rotulo="Expedición" valor={fmtFecha(albaran.fechaExpedicion)} />
-          {/* Lo que el proveedor anotó al pie de su tabla: para quién viene. */}
-          {albaran.observaciones && <Dato rotulo="Para" valor={<b className="text-sky-200">{albaran.observaciones}</b>} />}
-          {albaran.telefonoContacto && (
-            <Dato
-              rotulo="Teléfono"
-              valor={
-                <a href={`tel:${albaran.telefonoContacto}`} className="font-bold tabular-nums text-sky-200 underline">
-                  {albaran.telefonoContacto}
-                </a>
-              }
-            />
-          )}
           <Dato rotulo="Transportista" valor={albaran.transportista} />
           <Dato rotulo="Centro destino" valor={albaran.centroNombre} />
           <Dato rotulo="Origen del dato" valor={albaran.origen === "CORREO" ? "Correo del proveedor" : "Manual"} />
           {albaran.cerradoMotivo && <Dato rotulo="Cerrado con diferencia" valor={albaran.cerradoMotivo} />}
         </div>
+        {/* Para quién viene y su móvil: lo que el proveedor anotó al pie de su
+            tabla, y aquí se corrige a mano cuando no lo anotó. */}
+        <ContactoAviso ficha={ficha} alCambiar={cargar} />
       </div>
 
       <h2 className="mb-2 mt-5 text-sm font-bold uppercase tracking-wide text-slate-400">Líneas</h2>

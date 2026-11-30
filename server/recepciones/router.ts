@@ -499,6 +499,19 @@ export function createRecepcionesRouter(): Router {
    * Vuelve a escribir las líneas del albarán con las que dice su PDF. Es lo
    * que arregla un albarán que entró por un correo con la tabla aplanada.
    */
+  /** Corregir a mano a quién se avisa: el móvil y quién espera la mercancía. */
+  r.put(
+    "/albaranes/:id/contacto",
+    exigirPermiso("recepciones.albaran.create"),
+    ruta(async (req, res) => {
+      const ctx = contextoDe(req);
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const albaran = await servicio.cambiarContactoAlbaran(ctx, String(req.params.id), { telefono: b.telefono, destinatario: b.destinatario });
+      void registrarAuditoria({ empresaId: ctx.empresaId, userId: ctx.userId, accion: "recepciones.albaran.contacto", entidad: "rcp_albaranes", entidadId: albaran.id, detalle: { telefono: albaran.telefonoContacto }, ip: req.ip });
+      res.json({ albaran });
+    })
+  );
+
   r.post(
     "/albaranes/:id/lineas/releer",
     exigirPermiso("recepciones.albaran.create"),
@@ -861,6 +874,18 @@ export function createRecepcionesRouter(): Router {
         cuerpoPlantilla: cuerpoPlantilla(empresaNombre ?? "Recepciones"),
         avisos,
       });
+    })
+  );
+
+  /** Volver a mandar el aviso de una recepción: tras poner el móvil, o tras un fallo. */
+  r.post(
+    "/recepciones/:id/aviso",
+    exigirPermiso("recepciones.avisos.manage"),
+    ruta(async (req, res) => {
+      const ctx = contextoDe(req);
+      const r = await servicio.reenviarAvisoRecepcion(ctx, String(req.params.id));
+      void registrarAuditoria({ empresaId: ctx.empresaId, userId: ctx.userId, accion: "recepciones.avisos.reenviar", entidad: "rcp_recepciones", entidadId: String(req.params.id), detalle: r, ip: req.ip });
+      res.json(r);
     })
   );
 

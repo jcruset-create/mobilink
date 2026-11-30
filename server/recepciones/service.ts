@@ -44,7 +44,8 @@ import { generarDocumentoRecepcion, limpio } from "./documentos/generar.ts";
 import { observacionesDelPdf } from "./documentos/observaciones.ts";
 import { lineasDelPdf } from "./documentos/lineas.ts";
 import { esAmasijo } from "./domain/lineasAlbaran.ts";
-import { avisarFaltaAlbaran, avisarRecepcion } from "./avisos.ts";
+import { telefonoManual } from "./domain/aviso.ts";
+import { avisarFaltaAlbaran, avisarRecepcion, type ResultadoAviso } from "./avisos.ts";
 import { avisoWhatsAppActivado, telefonoRecepcion } from "./config.ts";
 import { partirObservacion } from "./domain/observaciones.ts";
 import { guardarDocumento, hashDeFichero, leerDocumento as leerDelAlmacen, rutaDocumento } from "./storage.ts";
@@ -1112,7 +1113,7 @@ export async function cerrarRecepcion(ctx: Contexto, albaranId: string, datos: C
  * lanza: el resultado —mandado, omitido o fallido, y por qué— queda en
  * `rcp_avisos`, que es lo que se mira cuando alguien dice «a mí no me llegó».
  */
-async function avisarDeLaRecepcion(ctx: Contexto, resultado: ResultadoCierre): Promise<void> {
+async function avisarDeLaRecepcion(ctx: Contexto, resultado: ResultadoCierre): Promise<ResultadoAviso | null> {
   try {
     const albaran = resultado.albaran;
     // Firma NUESTRA empresa, la que recibe: el mensaje lo manda quien ha
@@ -1121,7 +1122,7 @@ async function avisarDeLaRecepcion(ctx: Contexto, resultado: ResultadoCierre): P
       avisoWhatsAppActivado(ctx.empresaId),
       repo.nombreEmpresa(ctx.empresaId),
     ]);
-    await avisarRecepcion(
+    return await avisarRecepcion(
       { empresaId: ctx.empresaId, userId: ctx.userId, userNombre: ctx.userNombre },
       { recepcionId: resultado.recepcion.id, albaranId: albaran.id },
       {
@@ -1142,7 +1143,58 @@ async function avisarDeLaRecepcion(ctx: Contexto, resultado: ResultadoCierre): P
     );
   } catch (e) {
     console.error("[Recepciones] el aviso de la recepción ha fallado:", e);
+    return null;
   }
+}
+
+/**
+ * Corrige a mano a quién se avisa de un albarán. Es la salida cuando el papel
+ * no traía el móvil —o el PDF no llegó— y el aviso se quedó en «omitido».
+ */
+export async function cambiarContactoAlbaran(
+  ctx: Contexto,
+  albaranId: string,
+  datos: { telefono?: unknown; destinatario?: unknown }
+): Promise<repo.Albaran> {
+  const albaran = await repo.albaranPorId(ctx.empresaId, albaranId);
+  if (!albaran) throw new ErrorRecepciones("ALBARAN_NO_ENCONTRADO", "Albarán no encontrado.", 404);
+  const telefono = telefonoManual(datos.telefono);
+  const destinatario =
+    datos.destinatario === undefined ? undefined : typeof datos.destinatario === "string" && datos.destinatario.trim() ? datos.destinatario.trim().slice(0, 200) : null;
+  await repo.enTransaccion(async (c) => {
+    await repo.fijarContactoAlbaran(ctx.empresaId, albaranId, { telefono, destinatario }, c);
+    await repo.anotarEvento(
+      ctx.empresaId,
+      {
+        pedidoId: albaran.pedidoId,
+        albaranId,
+        tipo: "CONTACTO_CAMBIADO",
+        usuarioId: ctx.userId,
+        usuarioNombre: ctx.userNombre,
+        datos: { antes: albaran.telefonoContacto, ahora: telefono },
+        descripcion: telefono ? `Contacto del albarán cambiado a mano: ${telefono}.` : "Contacto del albarán quitado a mano.",
+      },
+      c
+    );
+  });
+  return (await repo.albaranPorId(ctx.empresaId, albaranId))!;
+}
+
+/**
+ * Vuelve a mandar el aviso de una recepción ya cerrada: tras poner a mano el
+ * móvil que faltaba, o tras un fallo de envío. Pasa por las MISMAS reglas que
+ * el aviso automático (interruptor, sólo recepciones OK, credenciales) y deja
+ * su propia fila en el registro.
+ */
+export async function reenviarAvisoRecepcion(ctx: Contexto, recepcionId: string): Promise<ResultadoAviso> {
+  const recepcion = await repo.recepcionPorId(ctx.empresaId, recepcionId);
+  if (!recepcion) throw new ErrorRecepciones("RECEPCION_NO_ENCONTRADA", "Recepción no encontrada.", 404);
+  const albaran = await repo.albaranPorId(ctx.empresaId, recepcion.albaranId);
+  if (!albaran) throw new ErrorRecepciones("ALBARAN_NO_ENCONTRADO", "Albarán no encontrado.", 404);
+  const lineas = await repo.lineasDeRecepcion(ctx.empresaId, recepcionId);
+  const r = await avisarDeLaRecepcion(ctx, { recepcion, lineas, incidencias: [], albaran, repetida: false });
+  if (!r) throw new ErrorRecepciones("AVISO_FALLIDO", "No se ha podido preparar el aviso.", 500);
+  return r;
 }
 
 async function generarDocumentoSinLanzar(ctx: Contexto, recepcionId: string): Promise<void> {
