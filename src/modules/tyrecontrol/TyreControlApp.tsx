@@ -23,6 +23,7 @@ import PropuestasMedida from "./pages/PropuestasMedida";
 import PlanificacionRevisiones from "./pages/PlanificacionRevisiones";
 import Incidencias from "./pages/Incidencias";
 import HistoricoRevisiones from "./pages/HistoricoRevisiones";
+import PuestoImpresion from "./pages/PuestoImpresion";
 import PlantillasMantenimiento from "./pages/PlantillasMantenimiento";
 import LotesRevision from "./pages/LotesRevision";
 import Etiquetas from "./pages/Etiquetas";
@@ -155,6 +156,7 @@ export default function TyreControlApp() {
               <Route path="planificacion" element={<PlanificacionRevisiones />} />
               <Route path="incidencias" element={<Incidencias />} />
               <Route path="historico-revisiones" element={<HistoricoRevisiones />} />
+              <Route path="puesto-impresion" element={<PuestoImpresion />} />
               {/* Etiquetado de números de serie. Las tres pantallas cuelgan de
                   la misma raíz para que «← Etiquetas» y el `imprimir` relativo
                   funcionen sin repetir la ruta en cada enlace. */}

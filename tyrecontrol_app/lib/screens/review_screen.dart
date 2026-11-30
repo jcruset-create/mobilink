@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import '../models/models.dart';
 import '../models/umbrales.dart';
+import '../services/impresion_service.dart';
+import '../widgets/imprimir_en_base.dart';
 import '../services/lectura_km.dart';
 import '../services/offline_store.dart';
 import '../services/pausa_controller.dart';
@@ -858,10 +860,36 @@ class _ReviewScreenState extends State<ReviewScreen> {
           ? 'Revisión finalizada y sincronizada'
           : 'Revisión guardada; se enviará al recuperar la conexión';
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      // Ya en el servidor: se puede pedir el informe impreso en la base.
+      if (pendientesTrasSync == 0) await _ofrecerImprimir();
+      if (!mounted) return;
       Navigator.of(context).popUntil((r) => r.isFirst);
     } finally {
       if (mounted) setState(() => _finalizando = false);
     }
+  }
+
+  /// «Revisión guardada»: imprimir el informe en el PC de la base o seguir.
+  Future<void> _ofrecerImprimir() async {
+    final rev = _revision;
+    if (rev == null) return;
+    final imprimir = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Revisión guardada'),
+        content: const Text('¿Quieres el informe de esta revisión en papel?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Siguiente vehículo')),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.print),
+            label: const Text('Imprimir en la base'),
+          ),
+        ],
+      ),
+    );
+    if (imprimir != true || !mounted) return;
+    await imprimirEnLaBase(context, (id) => ImpresionService.imprimirRevision(id, rev.id));
   }
 
   /// Informa o corrige los km de esta revisión. Se guardan en la revisión y en

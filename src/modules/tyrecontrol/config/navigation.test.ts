@@ -32,7 +32,7 @@ describe("menú agrupado del panel", () => {
     const claves = grupos.flatMap((g) => g.items.map((i) => i.key)).sort();
     expect(claves).toEqual([
       "dashboard", "disponibles-revisar", "etiquetas", "historico-revisiones", "incidencias",
-      "partes-papel", "planificacion", "revision-vehiculo", "sonda", "vehiculos-en-bases",
+      "partes-papel", "planificacion", "puesto-impresion", "revision-vehiculo", "sonda", "vehiculos-en-bases",
     ].sort());
   });
 
