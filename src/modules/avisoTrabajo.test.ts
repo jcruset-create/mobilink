@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { avisosDelTrabajo, debeReavisar, estadoDeAviso, type AvisoTrabajo } from "./avisoTrabajo";
+import { avisosDelTrabajo, debeReavisar, estadoDeAviso, tieneAppTaller, type AvisoTrabajo } from "./avisoTrabajo";
 
 const M = 60_000;
 const aviso = (extra: Partial<AvisoTrabajo> = {}): AvisoTrabajo => ({
@@ -32,4 +32,18 @@ describe("debeReavisar", () => {
 it("avisosDelTrabajo: en el orden de los técnicos", () => {
   const l = [aviso({ techName: "Iván" }), aviso({ techName: "José" }), aviso({ jobId: 2, techName: "José" })];
   expect(avisosDelTrabajo(l, 1, ["José", "Iván", "David"]).map((a) => a.techName)).toEqual(["José", "Iván"]);
+});
+
+describe("sin app", () => {
+  it("quién tiene la app: token o abierta en 30 días", () => {
+    const hoy = 100 * 24 * 60 * M;
+    expect(tieneAppTaller("abc", null, hoy)).toBe(true);
+    expect(tieneAppTaller(null, hoy - 5 * 24 * 60 * M, hoy)).toBe(true);
+    expect(tieneAppTaller("", hoy - 40 * 24 * 60 * M, hoy)).toBe(false);
+    expect(tieneAppTaller(null, null, hoy)).toBe(false);
+  });
+  it("sin app: gris, nunca rojo, y no se le repite el aviso", () => {
+    expect(estadoDeAviso(aviso({ tieneApp: false }), 30 * M, h)).toEqual({ texto: "📵 José sin app", tono: "sinapp" });
+    expect(debeReavisar(aviso({ tieneApp: false }), 20 * M, { status: "activo", assignedNames: ["José"] })).toBe(false);
+  });
 });

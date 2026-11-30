@@ -34,3 +34,15 @@ export async function enviarMensajeOperario(cuerpo: {
   if (!res.ok) throw new Error(body?.error || "No se pudo enviar el mensaje.");
   return body;
 }
+
+/** Quién tiene la app del taller. Sin respuesta: null (no se avisa de nada). */
+export async function cargarConApp(): Promise<string[] | null> {
+  try {
+    const res = await fetch(`${API_BASE}/api/mensajes-operario/con-app`, { headers: cabeceras() });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return Array.isArray(body) ? body.map(String) : null;
+  } catch {
+    return null;
+  }
+}
