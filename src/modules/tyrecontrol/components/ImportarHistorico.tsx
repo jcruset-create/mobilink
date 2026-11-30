@@ -13,6 +13,7 @@ import {
 } from "../services/lotesMensuales";
 import type { Empresa } from "../types";
 import { TableWrap, tdCls, thCls, inputCls } from "./ui";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 
 /**
  * Importar el histórico de albaranes del taller (Hoja1 + Hoja2 del Excel de
@@ -35,8 +36,17 @@ export default function ImportarHistorico({ h1, h2, nombreArchivo, bytes }: {
   // ver las cargas anteriores, ampliarlas al alcance actual y deshacerlas.
   h1: Record<string, unknown>[]; h2: Record<string, unknown>[]; nombreArchivo: string; bytes: ArrayBuffer | null;
 }) {
+  // La empresa en la que se importa es la ACTIVA de la sesión (se elige al
+  // entrar, se cambia en la cabecera): aquí se enseña, no se elige. Importar
+  // un histórico en la empresa equivocada es de lo más caro de deshacer que
+  // tiene el programa, y este desplegable era otro sitio donde equivocarse.
+  //
+  // Sin empresa activa —la lista no cargó y el guardia falló abierto— queda
+  // el desplegable de siempre, para no dejar la importación sin salida.
+  const activa = useEmpresaActiva();
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
-  const [empresaId, setEmpresaId] = useState("");
+  const [elegida, setElegida] = useState("");
+  const empresaId = activa.empresaId || elegida;
   const [origen, setOrigen] = useState(ORIGEN_POR_DEFECTO);
   const [conciliados, setConciliados] = useState<AlbaranConciliado[] | null>(null);
   const [resumen, setResumen] = useState<ResumenConciliacion | null>(null);
@@ -62,7 +72,27 @@ export default function ImportarHistorico({ h1, h2, nombreArchivo, bytes }: {
    */
   const [meses, setMeses] = useState<Set<string> | null>(null);
 
-  useEffect(() => { listarEmpresas().then(setEmpresas).catch(() => setEmpresas([])); }, []);
+  useEffect(() => {
+    if (!activa.empresaId) listarEmpresas().then(setEmpresas).catch(() => setEmpresas([]));
+  }, [activa.empresaId]);
+
+  // Al cambiar de empresa, todo lo que se había mirado era de la anterior: la
+  // simulación, las cargas listadas (con su botón de deshacer), el lote a
+  // medio deshacer y la carga a la que se iban sumando los meses. Se suelta
+  // en el mismo render, antes de pintar, para que no quede ni un instante un
+  // «Deshacer» de la empresa anterior bajo el nombre de la nueva.
+  const [empresaVista, setEmpresaVista] = useState(empresaId);
+  if (empresaVista !== empresaId) {
+    setEmpresaVista(empresaId);
+    setSimulacion(null);
+    setProgreso([]);
+    setCargaId(null);
+    setCargas([]);
+    setDeshacer(null);
+    setAmpliacion(null);
+    setForzar(new Set());
+    setError("");
+  }
   useEffect(() => { if (empresaId) listarCargasImportacion(empresaId).then(setCargas).catch(() => setCargas([])); }, [empresaId]);
 
   // 1. Conciliar en el navegador (sin base de datos). Sin fichero no hay nada
@@ -213,10 +243,17 @@ export default function ImportarHistorico({ h1, h2, nombreArchivo, bytes }: {
       <div className="rounded-lg bg-slate-800 p-3 text-[12px] text-slate-300">
         <div className="mb-2 font-bold text-slate-100">Histórico de albaranes · {nombreArchivo}</div>
         <div className="flex flex-wrap items-center gap-2">
-          <select className={`${inputCls} max-w-[260px]`} value={empresaId} onChange={(e) => { setEmpresaId(e.target.value); setSimulacion(null); }}>
-            <option value="">Empresa…</option>
-            {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-          </select>
+          {activa.empresaId ? (
+            <span className={`${inputCls} flex max-w-[260px] items-center text-slate-300`}
+              title="Se importa en la empresa activa. Se cambia en la cabecera.">
+              <span className="truncate">{activa.empresa?.nombre ?? "—"}</span>
+            </span>
+          ) : (
+            <select className={`${inputCls} max-w-[260px]`} value={elegida} onChange={(e) => setElegida(e.target.value)}>
+              <option value="">Empresa…</option>
+              {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
+            </select>
+          )}
           <label className="flex items-center gap-1" title="Nombre del sistema del que salen los albaranes. Forma parte de la referencia de origen de cada registro.">
             Sistema de origen
             <input className={`${inputCls} w-28`} value={origen} onChange={(e) => { setOrigen(e.target.value); setSimulacion(null); }} />

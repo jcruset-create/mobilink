@@ -8,7 +8,7 @@ import { DashboardEjecutivo } from "../components/informes/DashboardEjecutivo";
 // y filtros que la sección Informes). El detalle por informe vive en /informes.
 export default function Dashboard() {
   const { perfil, pantallas } = useTyreAuth();
-  const { filtros, setFiltros, esCliente, empresas } = useFiltrosInformes();
+  const { filtros, setFiltros, esCliente, empresas, empresaFija } = useFiltrosInformes();
 
   // Este dashboard está pensado para el taller (operaciones, técnicos, stock).
   // Un cliente entra a ver su flota, así que va directo a su informe
@@ -27,7 +27,7 @@ export default function Dashboard() {
           <h1 className="text-lg font-black">Dashboard</h1>
           <p className="text-sm text-slate-400">Bienvenido{perfil?.nombre ? `, ${perfil.nombre}` : ""}. Panel de Mobilink TyreControl.</p>
         </div>
-        <FiltroBarInformes filtros={filtros} setFiltros={setFiltros} esCliente={esCliente} empresas={empresas} />
+        <FiltroBarInformes filtros={filtros} setFiltros={setFiltros} esCliente={esCliente} empresas={empresas} empresaFija={empresaFija} />
       </div>
       <DashboardEjecutivo filtros={filtros} />
     </div>

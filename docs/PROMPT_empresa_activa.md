@@ -209,9 +209,9 @@ el resto después. Un PR que toca 26 pantallas de golpe no se puede revisar.
 | Entrega | Qué | Estado |
 |---|---|---|
 | 1 | Contexto, diálogo de entrada, chip de cabecera, aviso de enlace ajeno. Convertidas: **Vehículos en bases** y **Kilómetros por vehículo** | hecha (#821) |
-| 2a | Las de **alcance**: la empresa decide qué se carga y no hay más | hecha |
-| 2b | Las de **filtro y formulario**: listas con «Todas las empresas» y altas con su propio desplegable | pendiente |
-| 2c | Las que **escriben** (revisión, montajes) y las que **mezclan todas** sin filtro (inicio, informes) | pendiente |
+| 2a | Las de **alcance**: la empresa decide qué se carga y no hay más | hecha (#822) |
+| 2b | Las de **filtro y formulario**: listas con «Todas las empresas» y altas con su propio desplegable | hecha (#826) |
+| 2c | Las que **escriben** (revisión, montajes, importadores) y las que **mezclan todas** sin filtro (inicio, informes, incidencias) | hecha |
 
 ### El inventario, pantalla a pantalla
 
@@ -237,19 +237,22 @@ una cosa distinta:
 | Unidades por identificar | alcance | ✅ 2a | ahora cierra la unidad abierta |
 | Almacén de usados | alcance | ✅ 2a | ahora cierra la goma abierta |
 | Control de tacógrafos | alcance | ✅ 2a | soltaba la base elegida |
-| Vehículos | filtro | ⏳ 2b | el filtro se «fija» en `localStorage`, empresa incluida |
-| Neumáticos | filtro + alta | ⏳ 2b | el alta tiene su desplegable |
-| Operaciones | filtro + alta | ⏳ 2b | planificar tiene su desplegable |
-| Intervenciones | filtro + alta | ⏳ 2b | planificar tiene su desplegable |
-| Histórico de revisiones | filtro | ⏳ 2b | el PDF ya exigía empresa |
-| Planificación de revisiones | filtro | ⏳ 2b | tiene un resumen **por empresa** que deja de tener sentido |
-| Lotes de revisión | alta | ⏳ 2b | la lista es de todas; el alta elige empresa |
-| Revisión de vehículo | alcance, **escribe** | ⏳ 2c | busca vehículos de todas y cambia de empresa al elegir uno |
-| Montajes actuales | alcance, **escribe** | ⏳ 2c | |
-| Inicio (dashboard) | mezcla todas | ⏳ 2c | sin filtro de empresa hoy |
-| Disponibles para revisar | mezcla todas | ⏳ 2c | sin filtro de empresa hoy |
-| Incidencias | mezcla todas | ⏳ 2c | sin filtro de empresa hoy |
-| Informes (todos) | filtro propio | ⏳ 2c | `useFiltrosInformes` |
+| Vehículos | filtro + alta | ✅ 2b | el «filtro fijado» conserva delegación, tipo y bajas; la empresa ya no |
+| Neumáticos | filtro + alta | ✅ 2b | carga solo los de la activa |
+| Operaciones | filtro + alta | ✅ 2b | |
+| Intervenciones | filtro + alta | ✅ 2b | |
+| Histórico de revisiones | filtro | ✅ 2b | el PDF ya exigía empresa: ahora siempre la tiene |
+| Planificación de revisiones | filtro | ✅ 2b | se filtra en la raíz; fuera la pestaña «Por cliente» |
+| Lotes de revisión | filtro + alta | ✅ 2b | |
+| Revisión de vehículo | alcance, **escribe** | ✅ 2c | buscaba en todas y cambiaba de empresa al elegir uno; ahora busca en la activa |
+| Montajes actuales | alcance, **escribe** | ✅ 2c | cierra el montar/desmontar abierto al cambiar |
+| Inicio (dashboard) | mezcla todas | ✅ 2c | arrancaba en «Todas las empresas» |
+| Disponibles para revisar | mezcla todas | ✅ 2c | no tenía filtro: salían los de todos los clientes |
+| Incidencias | mezcla todas | ✅ 2c | no tenía filtro; cierra la que se estuviera resolviendo al cambiar |
+| Informes (todos) | filtro propio | ✅ 2c | `useFiltrosInformes`: un solo cambio para Inicio y los informes |
+| Importar: informe de tacógrafo | alcance, **escribe** | ✅ 2c | no estaba en el inventario; arrancaba en la primera de la lista |
+| Importar: histórico de albaranes | alcance, **escribe** | ✅ 2c | no estaba en el inventario |
+| Importar: vehículos, revisiones, CheckPoint, Fleetcheck | exenta | — | la empresa la dice el propio fichero |
 | Empresas, ficha de empresa | exenta | — | son su tema |
 | Delegaciones | exenta | — | se gestionan por empresa |
 | Usuarios | exenta | — | la empresa es un campo del usuario |
@@ -257,16 +260,74 @@ una cosa distinta:
 | Catálogo, medidas, precios | exenta | — | común a todas |
 | Configuración, tipos de incidencia, plantillas | exenta | — | de plataforma |
 
+### Lo que salió al convertir las de filtro (2b)
+
+- **Alta fija, edición libre.** Al DAR DE ALTA un neumático, un vehículo, una
+  operación, una intervención o un lote, la empresa es la activa y no se elige
+  otra. Al EDITAR un neumático o un vehículo que ya existe, el desplegable de
+  empresa **se mantiene**: es la única forma de corregir uno que se creó donde
+  no era, y quitarlo sería perder una capacidad que hoy existe.
+- **«Planificación» tenía el filtro a medias.** «Todos los clientes» solo
+  valía para las listas; el calendario, los indicadores y «por base» se
+  calculaban sobre TODAS las empresas, eligieras la que eligieras. Ahora se
+  filtra en la raíz y todas las pestañas heredan. La pestaña «Por cliente»
+  —una tarjeta por empresa— desaparece: sería siempre una sola.
+- **«Vehículos» ya tenía su propio apaño** para este mismo problema: el
+  «filtro fijado», que guardaba el cliente en el navegador para no perderlo al
+  ir y volver. Se conserva para delegación, tipo y «ver los de baja»; el
+  cliente ya lo lleva la sesión. Una delegación fijada de OTRA empresa no se
+  restaura: dejaría la lista vacía sin que se viera por qué.
+- **Se descarga menos.** Vehículos, Neumáticos, Planificación y Lotes traían
+  los datos de TODAS las empresas y filtraban en el navegador. Ahora piden
+  solo los de la activa.
+
+### Lo que salió al convertir las que escriben y las que mezclan (2c)
+
+- **«Revisión de vehículo» cambiaba de empresa sola.** El buscador de
+  matrículas buscaba en TODAS las empresas y, al elegir un vehículo de otra,
+  cambiaba el desplegable sin decir nada. Es justo lo que esta función quiere
+  evitar, y en la pantalla que más escribe. Ahora busca solo en la activa; si
+  la matrícula no está, lo dice y recuerda que se cambia en la cabecera.
+- **Un enlace a la revisión de un vehículo de otra empresa** (`?vehiculo=`
+  sin `?empresa=`) ya no arrastra la empresa: avisa de quién es el vehículo y
+  no carga nada. El enlace queda pendiente: si se cambia a esa empresa en la
+  cabecera —lo que pide el aviso—, el vehículo se abre entonces. Con
+  `?empresa=`, pregunta como en el resto y, al aceptar, abre el vehículo.
+- **Inicio e informes no se envuelven en el guardia.** El Inicio es la
+  pantalla de aterrizaje y tiene que pintar aunque la lista de empresas no
+  cargue. La empresa les llega por `useFiltrosInformes`; si no hay activa,
+  vuelve el desplegable «Todas las empresas» de siempre. El gancho ya solo
+  guarda las fechas.
+- **Los informes ya no suman todas las flotas.** «Todas las empresas» era el
+  valor por defecto del super-admin: el ejecutivo, el económico y los demás
+  salían agregando todos los clientes. Para ver otro cliente se cambia en la
+  cabecera. Un total de TODOS los clientes ya no se puede sacar desde aquí; si
+  se echa de menos, es una pantalla aparte y explícita, no un valor por
+  defecto.
+- **Dos importadores que no estaban en el inventario.** El del tacógrafo
+  arrancaba en la PRIMERA empresa de la lista sin que nadie la eligiera, y
+  simulaba e importaba ahí. Los dos importan ahora en la activa y la enseñan
+  sin dejar cambiarla. Al cambiar en la cabecera sueltan lo simulado y los
+  lotes listados: un «Deshacer» de la empresa anterior no puede quedar bajo el
+  nombre de la nueva. El resto de «Importar» no cambia: en esos ficheros la
+  empresa viene escrita dentro.
+- **«Incidencias» y «Disponibles para revisar»** piden solo lo de la activa
+  (`listarIncidencias` gana un filtro opcional; quien no lo pasa recibe lo de
+  siempre).
+
+Con esto no queda ninguna pantalla de trabajo con desplegable de empresa
+propio. Los únicos que quedan son los de las exentas y el de EDITAR un
+vehículo o un neumático ya creado.
+
 **Lo que no cubre la prueba de navegador.** Comprueba qué empresa PIDE cada
 pantalla y que no le queda desplegable; el backend simulado contesta error,
 así que no se ve la pantalla pintando datos. Las conversiones no tocan cómo
 se pinta —solo de dónde sale la empresa—, pero es un límite y hay que
 decirlo.
 
-**Mientras dure la entrega 2**, las pantallas sin convertir conservan su
-desplegable y su comportamiento de siempre: arrancan en la primera de la
-lista, no en la activa. La cabecera dice la verdad solo para las convertidas.
-Es el precio de no tocar 26 pantallas de golpe, y hay que saberlo.
+**Una pantalla nueva** tiene que leer la empresa de `useEmpresaActiva()` y
+envolver su ruta en `<ConEmpresaActiva>`. Si lleva su propio desplegable de
+empresas, la cabecera vuelve a mentir en esa pantalla.
 
 ### La cabecera ya iba justa
 

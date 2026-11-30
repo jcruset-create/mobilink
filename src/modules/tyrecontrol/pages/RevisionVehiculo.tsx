@@ -1,16 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { profundidadVigente } from "../utils/profundidad";
+import { profundidadDeNuevo } from "../utils/ruedaNueva";
 import type { Medicion } from "../services/ultimaMedicion";
 import { useSearchParams } from "react-router-dom";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import {
-  listarEmpresas, listarVehiculos, listarPosiciones, listarMontajesVehiculo, obtenerVehiculo,
+  listarVehiculos, listarPosiciones, listarMontajesVehiculo, obtenerVehiculo,
   crearRevision, guardarDetalleRevision, completarRevision, listarRevisiones, listarDetalleRevision,
   cambiarFechaRevision, cambiarKmRevision, kilometrajeActualVehiculo,
-  listarUltimasMedicionesVehiculo, listarPresionesCatalogoPorModelo, eliminarRevision, leerMinimosDeEmpresa,
+  listarUltimasMedicionesVehiculo, listarPresionesCatalogoPorModelo, listarProfundidadesCatalogoPorModelo, eliminarRevision, leerMinimosDeEmpresa,
 } from "../services/data";
 import { minimoDeLaGoma, SIN_MINIMOS, type MinimosDeEmpresa } from "../services/umbralProfundidad";
 import type { LecturaKmActual } from "../services/data";
-import type { Empresa, Vehiculo, PosicionVehiculo, MontajeActual, RevisionVehiculo as RevisionVehiculoT, RevisionDetalle } from "../types";
+import type { Vehiculo, PosicionVehiculo, MontajeActual, RevisionVehiculo as RevisionVehiculoT, RevisionDetalle } from "../types";
 import { presionTxt } from "../types";
 import { inputCls, Field, Modal, TableWrap, tdCls, thCls } from "../components/ui";
 import { useTyreAuth } from "../contexts/TyreAuthContext";
@@ -46,11 +48,25 @@ export default function RevisionVehiculo() {
   const { perfil } = useTyreAuth();
   const esCliente = perfil?.rol === "cliente" && !perfil?.es_superadmin;
 
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
+  /*
+   * La empresa es la ACTIVA de la sesión: se elige al entrar en TyreControl y
+   * se cambia en la cabecera. Para un cliente es la suya, la única que ve.
+   *
+   * Esta pantalla hacía DOS cosas con la empresa que ya no hace:
+   *
+   *  · Tenía su desplegable, vacío al entrar («Selecciona empresa…»).
+   *  · El buscador de matrícula miraba en los vehículos de TODAS las empresas
+   *    y, al elegir uno, cambiaba de empresa por debajo sin decirlo. Cómodo,
+   *    y justo lo contrario de «una empresa para toda la sesión»: se entraba
+   *    en la revisión de un autobús de otro cliente por teclear tres letras.
+   *
+   * Ahora el buscador y el desplegable de vehículos son los de la empresa
+   * activa. Lo que se GUARDA no cambia: la revisión y sus medidas llevan la
+   * empresa del vehículo, que ahora es siempre la activa.
+   */
+  const { empresaId, empresa: empresaActiva } = useEmpresaActiva();
   const [vehiculos, setVehiculos] = useState<Vehiculo[]>([]);
-  const [todosVehiculos, setTodosVehiculos] = useState<Vehiculo[]>([]);
   const [busqueda, setBusqueda] = useState("");
-  const [empresaId, setEmpresaId] = useState(esCliente ? (perfil?.empresa_id ?? "") : "");
   const [vehiculoId, setVehiculoId] = useState("");
   const [posiciones, setPosiciones] = useState<PosicionVehiculo[]>([]);
   const [montajes, setMontajes] = useState<MontajeActual[]>([]);
@@ -87,6 +103,7 @@ export default function RevisionVehiculo() {
   // Los mínimos de la empresa del vehículo: pintan en rojo la goma que ya está por debajo.
   const [minimos, setMinimos] = useState<MinimosDeEmpresa>(SIN_MINIMOS);
   const [presionesCatalogo, setPresionesCatalogo] = useState<Record<string, number>>({});
+  const [profundidadesCatalogo, setProfundidadesCatalogo] = useState<Record<string, number>>({});
 
   const [searchParams] = useSearchParams();
   // Posiciones en las que se acaba de actuar con el plan de trabajo del plano:
@@ -95,23 +112,66 @@ export default function RevisionVehiculo() {
     () => new Set((searchParams.get("actuadas") ?? "").split(",").map((x) => x.trim()).filter(Boolean)),
     [searchParams],
   );
+  // De esas, en las que se ha montado una goma NUEVA: entran con la
+  // profundidad de nuevo del catálogo, no con la de la goma que había.
+  const nuevas = useMemo(
+    () => new Set((searchParams.get("nuevas") ?? "").split(",").map((x) => x.trim()).filter(Boolean)),
+    [searchParams],
+  );
 
   useEffect(() => {
     listarPresionesCatalogoPorModelo().then(setPresionesCatalogo).catch(() => setPresionesCatalogo({}));
+    listarProfundidadesCatalogoPorModelo().then(setProfundidadesCatalogo).catch(() => setProfundidadesCatalogo({}));
   }, []);
 
-  // Deep-link desde "Vehículos disponibles para revisar": ?vehiculo=&empresa=
+  /*
+   * Los vehículos de la empresa activa y, SOLO la primera vez, el del enlace
+   * (`?vehiculo=`, desde «Disponibles para revisar» o «Vehículos en bases»).
+   *
+   * Van en UN efecto y en este orden a propósito. Eran dos —uno cargaba la
+   * lista, otro abría el vehículo del enlace— y cargar la lista SUELTA el
+   * vehículo elegido: con los dos sueltos, según cuál acabara antes, el
+   * enlace abría el vehículo o lo dejaba en blanco.
+   *
+   * Al cambiar de empresa en la cabecera se vuelve a cargar la lista y se
+   * suelta la revisión que hubiera abierta, que era de la empresa anterior.
+   * Un enlace ya abierto no se vuelve a aplicar: era para la empresa con la
+   * que se entró.
+   *
+   * Un `?vehiculo=` de OTRA empresa no se abre. El `?empresa=` del enlace ya
+   * lo ha resuelto `ConEmpresaActiva` preguntando; si aun así el vehículo no
+   * es de la activa, es que se eligió «quedarme», y abrirlo sería revisar un
+   * autobús de un cliente con la cabecera diciendo que se está en otro. Se
+   * avisa, y el enlace queda PENDIENTE: si después se cambia a su empresa en
+   * la cabecera —que es lo que pide el aviso— se abre entonces.
+   */
+  const enlaceUsado = useRef(false);
   useEffect(() => {
-    const vid = searchParams.get("vehiculo");
-    const emp = searchParams.get("empresa");
-    if (!vid) return;
+    let vivo = true;
+    // Lo que dijera el aviso era de la empresa anterior.
+    setMsg("");
     (async () => {
-      if (emp) { setEmpresaId(emp); await cargarVehiculos(emp); }
-      const veh = await obtenerVehiculo(vid);
-      if (veh) await cargarVehiculo(vid, veh);
+      try {
+        await cargarVehiculos(empresaId);
+        if (!vivo || enlaceUsado.current) return;
+        const vid = searchParams.get("vehiculo");
+        if (!vid) { enlaceUsado.current = true; return; }
+        const veh = await obtenerVehiculo(vid);
+        if (!vivo) return;
+        if (!veh) { enlaceUsado.current = true; return; }
+        if (veh.empresa_id !== empresaId) {
+          setMsg(`El vehículo ${veh.matricula} es de otra empresa${veh.empresa?.nombre ? ` (${veh.empresa.nombre})` : ""}. Para revisarlo, cambia de empresa en la cabecera.`);
+          return;
+        }
+        enlaceUsado.current = true;
+        await cargarVehiculo(vid, veh);
+      } catch (e: any) {
+        if (vivo) setMsg(e?.message || "No se han podido cargar los vehículos");
+      }
     })();
+    return () => { vivo = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [empresaId]);
 
   function referenciasDePosicion(posicionId: string) {
     const m = montajePorPosicion.get(posicionId);
@@ -277,23 +337,16 @@ export default function RevisionVehiculo() {
     } catch (e: any) { setMsg(e?.message || "Error al eliminar"); } finally { setSaving(false); }
   }
 
-  useEffect(() => {
-    if (!esCliente) { listarEmpresas().then(setEmpresas); listarVehiculos().then(setTodosVehiculos); }
-    if (esCliente && perfil?.empresa_id) cargarVehiculos(perfil.empresa_id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const coincidencias = useMemo(() => {
     const s = busqueda.trim().toLowerCase();
     if (!s) return [];
-    return todosVehiculos.filter((v) => v.matricula.toLowerCase().includes(s) || (v.numero_unidad ?? "").toLowerCase().includes(s)).slice(0, 8);
-  }, [busqueda, todosVehiculos]);
+    return vehiculos.filter((v) => v.matricula.toLowerCase().includes(s) || (v.numero_unidad ?? "").toLowerCase().includes(s)).slice(0, 8);
+  }, [busqueda, vehiculos]);
 
   async function elegirDesdeBusqueda(v: Vehiculo) {
+    // El vehículo es de la empresa activa —el buscador solo mira en ella—,
+    // así que no hay empresa que cambiar ni lista que recargar.
     setBusqueda("");
-    setEmpresaId(v.empresa_id);
-    setVehiculoId(""); setPosiciones([]); setMontajes([]); setRevision(null); setDetalles({});
-    setVehiculos(await listarVehiculos({ empresaId: v.empresa_id }));
     await cargarVehiculo(v.id, v);
   }
 
@@ -332,8 +385,8 @@ export default function RevisionVehiculo() {
 
   /* El vehículo elegido, para poder avisar de la casilla «KM.» del papel. */
   const vehiculoElegido = useMemo(
-    () => vehiculos.find((v) => v.id === vehiculoId) ?? todosVehiculos.find((v) => v.id === vehiculoId) ?? null,
-    [vehiculos, todosVehiculos, vehiculoId],
+    () => vehiculos.find((v) => v.id === vehiculoId) ?? null,
+    [vehiculos, vehiculoId],
   );
 
   /* El aviso de «esta fecha es de hace mucho», si procede. */
@@ -373,7 +426,12 @@ export default function RevisionVehiculo() {
         inicial[p.id] = { posicion_id: p.id, neumatico_id: m?.neumatico_id ?? null, ...(presion != null ? { presion_bar: presion } : {}) };
         // Rueda del plan de trabajo: ya se ha actuado sobre ella, entra con la
         // profundidad que tiene su ficha (la nueva, la del corte…).
-        if (m && actuadas.has(p.id) && refs?.ultimaProfundidad != null) {
+        // Rueda NUEVA: la profundidad de nuevo del catálogo. Si el catálogo no
+        // la tiene, se queda vacía y se mide como las demás.
+        if (m && nuevas.has(p.id)) {
+          const mm = profundidadDeNuevo(m.neumatico, profundidadesCatalogo);
+          if (mm != null) inicial[p.id] = { ...inicial[p.id], profundidad_mm: mm, observaciones: "Nueva: profundidad de nuevo del catálogo" };
+        } else if (m && actuadas.has(p.id) && refs?.ultimaProfundidad != null) {
           inicial[p.id] = { ...inicial[p.id], profundidad_mm: refs.ultimaProfundidad, observaciones: "Actuada en el plan de trabajo" };
         }
       });
@@ -447,6 +505,15 @@ export default function RevisionVehiculo() {
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
             />
+            {/* Sin esto, teclear la matrícula de un autobús de otra empresa
+                no enseña nada y parece que el buscador no va. Antes sí salía:
+                el buscador miraba en todas. Ahora se dice por qué no sale. */}
+            {busqueda.trim().length >= 3 && coincidencias.length === 0 && (
+              <div className="absolute z-10 mt-1 w-64 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-[12px] text-slate-400 shadow-lg">
+                Ninguna matrícula así en <b className="text-slate-200">{empresaActiva?.nombre ?? "esta empresa"}</b>.
+                Si es de otra empresa, cámbiala en la cabecera.
+              </div>
+            )}
             {coincidencias.length > 0 && (
               <div className="absolute z-10 mt-1 w-64 rounded-lg border border-slate-700 bg-slate-800 shadow-lg">
                 {coincidencias.map((v) => (
@@ -463,11 +530,6 @@ export default function RevisionVehiculo() {
             )}
           </div>
         )}
-        {!esCliente && (
-          <select className={`${inputCls} w-auto`} value={empresaId} onChange={(e) => { setEmpresaId(e.target.value); cargarVehiculos(e.target.value); }}>
-            <option value="">Selecciona empresa…</option>{empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-          </select>
-        )}
         <select className={`${inputCls} w-auto`} value={vehiculoId} onChange={(e) => cargarVehiculo(e.target.value)} disabled={!empresaId}>
           <option value="">Selecciona vehículo…</option>
           {vehiculos.map((v) => <option key={v.id} value={v.id}>{v.matricula}{v.numero_unidad ? ` · ${v.numero_unidad}` : ""}</option>)}
@@ -475,7 +537,7 @@ export default function RevisionVehiculo() {
       </div>
 
       {!vehiculoId ? (
-        <div className="rounded-lg border border-dashed border-slate-700 bg-slate-800 p-10 text-center text-sm text-slate-500">Selecciona empresa y vehículo.</div>
+        <div className="rounded-lg border border-dashed border-slate-700 bg-slate-800 p-10 text-center text-sm text-slate-500">Selecciona un vehículo.</div>
       ) : !revision ? (
         <div className="rounded-lg bg-slate-800 p-4">
           <div className="flex flex-wrap gap-4">
@@ -565,8 +627,9 @@ export default function RevisionVehiculo() {
 
           {actuadas.size > 0 && (
             <div className="mt-2 rounded border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[12px] text-sky-200">
-              Vienes del plan de trabajo: las {actuadas.size} ruedas en las que se ha actuado
-              ({posiciones.filter((p) => actuadas.has(p.id)).map((p) => p.codigo_posicion).join(", ") || "—"}) entran con la profundidad de su ficha.
+              Vienes del plan de trabajo: las {actuadas.size - [...actuadas].filter((x) => nuevas.has(x)).length} ruedas en las que se ha actuado
+              ({posiciones.filter((p) => actuadas.has(p.id) && !nuevas.has(p.id)).map((p) => p.codigo_posicion).join(", ") || "—"}) entran con la profundidad de su ficha
+              {nuevas.size > 0 && <>, y las {nuevas.size} <b>nuevas</b> ({posiciones.filter((p) => nuevas.has(p.id)).map((p) => p.codigo_posicion).join(", ")}) con la profundidad de nuevo del catálogo</>}.
               Solo hay que medir las demás.
             </div>
           )}
@@ -689,7 +752,9 @@ export default function RevisionVehiculo() {
                   <div className="mb-1 flex items-center justify-between">
                     <span className="text-[13px] font-bold text-sky-300">{p.codigo_posicion}</span>
                     <span className="flex items-center gap-1">
-                      {actuadas.has(p.id) && <span className="rounded-full bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-200">Del plan</span>}
+                      {nuevas.has(p.id)
+                        ? <span className="rounded bg-emerald-700 px-2 py-0.5 text-[10px] font-black tracking-wide text-emerald-100">NUEVA</span>
+                        : actuadas.has(p.id) && <span className="rounded-full bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-200">Del plan</span>}
                       {d.alerta_generada && <span className="rounded-full bg-rose-500/30 px-2 py-0.5 text-[10px] font-bold text-rose-200">Alerta</span>}
                     </span>
                   </div>
@@ -769,8 +834,11 @@ export default function RevisionVehiculo() {
 
                   <div className="grid grid-cols-2 gap-2">
                     <Field label="Profundidad (mm)">
-                      <input type="number" step="0.1" className={inputCls} value={d.profundidad_mm ?? ""} disabled={d.no_accesible || d.neumatico_ausente}
+                      <input type="number" step="0.1" className={`${inputCls} ${nuevas.has(p.id) && d.profundidad_mm != null ? "border-emerald-600 text-emerald-200" : ""}`} value={d.profundidad_mm ?? ""} disabled={d.no_accesible || d.neumatico_ausente}
                         onChange={(e) => set(p.id, { profundidad_mm: e.target.value === "" ? null : Number(e.target.value) })} />
+                      {nuevas.has(p.id) && (profundidadDeNuevo(neu, profundidadesCatalogo) != null
+                        ? <div className="mt-0.5 text-[10px] text-emerald-300">Profundidad de nuevo del catálogo: no hace falta medirla</div>
+                        : <div className="mt-0.5 text-[10px] text-amber-300">Nueva, pero su referencia no tiene la profundidad de nuevo en el catálogo: mídela</div>)}
                     </Field>
                     <Field label="Presión (bar)">
                       <input type="number" step="0.1" className={inputCls} value={d.presion_bar ?? ""} disabled={d.no_accesible || d.neumatico_ausente}

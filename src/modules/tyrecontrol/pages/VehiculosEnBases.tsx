@@ -251,8 +251,14 @@ export default function VehiculosEnBases() {
       <div className="flex flex-col rounded-2xl border border-slate-700 bg-slate-800 p-4">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-base font-black text-slate-100">
-              {v.vehiculo?.matricula ?? "—"}
+            {/* El número de unidad, al lado: en la base se busca el bus por él. */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-base font-black text-slate-100">{v.vehiculo?.matricula ?? "—"}</span>
+              {v.vehiculo?.numero_unidad?.trim() && (
+                <span className="rounded-md border border-slate-600 bg-slate-700/60 px-1.5 py-0.5 text-[13px] font-extrabold text-slate-100">
+                  Nº {v.vehiculo.numero_unidad.trim()}
+                </span>
+              )}
             </div>
             <div className="truncate text-[12px] text-slate-400">
               {/*

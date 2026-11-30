@@ -59,6 +59,7 @@ import type {
   Trabajo,
   Importacion,
   Plano,
+  ResultadoAutoVinculo,
   Telefono,
   TipoTrastero,
   Trastero,
@@ -162,6 +163,7 @@ export const vincularForma = (id: string, shapeId: string | null) => pedir<{ id:
 export const plano = (centerId: string) => pedir<Plano>(`/centers/${centerId}/floor-plan`);
 export const subirPlano = (centerId: string, svg: string, name?: string) =>
   pedir<{ version: number; shapeIds: string[]; removed: string[]; warnings: string[] }>(`/centers/${centerId}/floor-plan`, json({ svg, name }, "PUT"));
+export const autoVincularPlano = (centerId: string) => pedir<ResultadoAutoVinculo>(`/centers/${centerId}/floor-plan/auto-link`, json({}));
 
 // Clientes
 export const clientes = (f: { q?: string; status?: string; limit?: number; offset?: number }) =>

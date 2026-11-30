@@ -3,13 +3,14 @@ import { useNavigate } from "react-router-dom";
 import * as XLSX from "xlsx";
 import {
   listarPlanesMantenimiento, listarPlanEstado, listarVehiculos, listarEstadoWebfleet,
-  listarUsuarios, listarEmpresas, listarMantenimientoRealizadas, listarPlantillas,
+  listarUsuarios, listarMantenimientoRealizadas, listarPlantillas,
   aplicarPlantilla, actualizarPlanesMasivo,
 } from "../services/data";
 import type {
-  PlanMantenimiento, PlanEstado, Vehiculo, VehiculoWebfleetEstado, Perfil, Empresa,
+  PlanMantenimiento, PlanEstado, Vehiculo, VehiculoWebfleetEstado, Perfil,
   EstadoPlan, PrioridadPlan, MantenimientoRealizada, PlantillaMantenimiento,
 } from "../types";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import { ESTADO_PLAN_LABELS, PRIORIDAD_PLAN_LABELS, ESTADO_WEBFLEET_LABELS, ESTADO_WEBFLEET_BADGE, ESTADO_WEBFLEET_PUNTO } from "../types";
 import { TableWrap, tdCls, thCls, inputCls } from "../components/ui";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
@@ -17,11 +18,15 @@ import { CabeceraOrden } from "../components/OrdenColumnas";
 import { BadgePlan, ModalRegistrar } from "../components/PlanMantenimiento";
 
 type Fila = { plan: PlanMantenimiento; est: PlanEstado; v: Vehiculo; wf?: VehiculoWebfleetEstado };
-type Tab = "pendientes" | "hoy" | "semana" | "atrasadas" | "realizadas" | "cliente" | "base" | "calendario" | "indicadores";
+type Tab = "pendientes" | "hoy" | "semana" | "atrasadas" | "realizadas" | "base" | "calendario" | "indicadores";
 const TABS: { k: Tab; l: string }[] = [
   { k: "pendientes", l: "Pendientes" }, { k: "hoy", l: "Hoy" }, { k: "semana", l: "Esta semana" },
   { k: "atrasadas", l: "Atrasadas" }, { k: "realizadas", l: "Realizadas" },
-  { k: "cliente", l: "Por cliente" }, { k: "base", l: "Por base" }, { k: "calendario", l: "Calendario" },
+  // Aquí hubo una pestaña «Por cliente», un resumen con una tarjeta por
+  // empresa. Con la empresa activa fijada sería siempre UNA tarjeta, y pulsarla
+  // cambiaba el filtro de empresa, que ya no existe. Para ver otro cliente se
+  // cambia de empresa en la cabecera.
+  { k: "base", l: "Por base" }, { k: "calendario", l: "Calendario" },
   { k: "indicadores", l: "Indicadores" },
 ];
 const esListaTab = (t: Tab) => t === "pendientes" || t === "hoy" || t === "semana" || t === "atrasadas";
@@ -36,12 +41,16 @@ export default function PlanificacionRevisiones() {
   const [vehiculos, setVehiculos] = useState<Map<string, Vehiculo>>(new Map());
   const [wf, setWf] = useState<Map<string, VehiculoWebfleetEstado>>(new Map());
   const [tecnicos, setTecnicos] = useState<Perfil[]>([]);
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [realizadas, setRealizadas] = useState<MantenimientoRealizada[]>([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<Tab>("pendientes");
   const [q, setQ] = useState("");
-  const [fEmpresa, setFEmpresa] = useState("");
+  // La empresa es la ACTIVA de la sesión: se elige al entrar y se cambia en la
+  // cabecera. El filtro «Todos los clientes» que hubo aquí solo valía para las
+  // listas; el calendario, los indicadores y «por base» se calculaban sobre
+  // TODAS las empresas. Ahora se filtra en la raíz —se cargan solo los
+  // vehículos de la activa— y todas las pestañas heredan.
+  const { empresaId: fEmpresa } = useEmpresaActiva();
   const [fEstado, setFEstado] = useState("");
   const [fPrioridad, setFPrioridad] = useState("");
   const [registrar, setRegistrar] = useState<null | PlanMantenimiento>(null);
@@ -54,20 +63,25 @@ export default function PlanificacionRevisiones() {
   async function cargar() {
     setLoading(true);
     try {
-      const [pl, est, vs, w, tec, emp, plt] = await Promise.all([
-        listarPlanesMantenimiento(), listarPlanEstado(), listarVehiculos(), listarEstadoWebfleet(),
-        listarUsuarios(), listarEmpresas(), listarPlantillas(),
+      const [pl, est, vs, w, tec, plt] = await Promise.all([
+        // Solo los vehículos de la empresa activa. Los planes y estados se
+        // siguen pidiendo enteros, pero un plan sin su vehículo no entra en
+        // `filas`, así que todo lo de abajo queda acotado a la empresa.
+        listarPlanesMantenimiento(), listarPlanEstado(), listarVehiculos({ empresaId: fEmpresa }), listarEstadoWebfleet(),
+        listarUsuarios(), listarPlantillas(),
       ]);
       setPlanes(pl);
       setEstados(new Map(est.map((e) => [e.plan_id, e])));
       setVehiculos(new Map(vs.map((v) => [v.id, v])));
       setWf(new Map(w.map((x) => [x.vehiculo_id, x])));
-      setTecnicos(tec); setEmpresas(emp); setPlantillas(plt);
+      setTecnicos(tec); setPlantillas(plt);
       setSel(new Set());
     } catch { /* módulo aún no migrado */ }
     finally { setLoading(false); }
   }
-  useEffect(() => { void cargar(); }, []);
+  // Al cambiar de empresa en la cabecera se recarga todo, y la selección para
+  // acciones en bloque —que era de la anterior— se suelta en `cargar`.
+  useEffect(() => { void cargar(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [fEmpresa]);
 
   const toggleSel = (id: string) => setSel((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
@@ -146,22 +160,6 @@ export default function PlanificacionRevisiones() {
   }, [filas, tab, q, fEmpresa, fEstado, fPrioridad]);
   // Tocar «Matrícula» ordena la tabla (no el Excel).
   const orden = useOrdenColumnas(visibles, { matricula: (f) => f.v.matricula });
-
-  const porCliente = useMemo(() => {
-    const m = new Map<string, { nombre: string; total: number; vehiculos: Set<string>; pend: number; atras: number; semana: number; bases: Set<string>; empresaId: string }>();
-    for (const f of filas) {
-      const k = f.v.empresa_id;
-      let g = m.get(k);
-      if (!g) { g = { nombre: f.v.empresa?.nombre ?? "—", total: 0, vehiculos: new Set(), pend: 0, atras: 0, semana: 0, bases: new Set(), empresaId: k }; m.set(k, g); }
-      g.total++; g.vehiculos.add(f.v.id);
-      if (f.v.delegacion?.nombre) g.bases.add(f.v.delegacion.nombre);
-      const e = f.est.estado, dr = f.est.dias_restantes;
-      if (e === "proxima" || e === "vence_hoy" || e === "atrasada") g.pend++;
-      if (e === "atrasada") g.atras++;
-      if (dr != null && dr >= 0 && dr <= 7) g.semana++;
-    }
-    return Array.from(m.values()).sort((a, b) => b.atras - a.atras);
-  }, [filas]);
 
   const porBase = useMemo(() => {
     const m = new Map<string, { nombre: string; empresa?: string; total: number; presentes: number; pend: number; atras: number }>();
@@ -292,11 +290,7 @@ export default function PlanificacionRevisiones() {
       {/* Filtros */}
       {esListaTab(tab) && (
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <input className={`${inputCls} max-w-[200px]`} placeholder="Buscar matrícula o cliente…" value={q} onChange={(e) => setQ(e.target.value)} />
-          <select className={`${inputCls} w-auto`} value={fEmpresa} onChange={(e) => setFEmpresa(e.target.value)}>
-            <option value="">Todos los clientes</option>
-            {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-          </select>
+          <input className={`${inputCls} max-w-[200px]`} placeholder="Buscar matrícula…" value={q} onChange={(e) => setQ(e.target.value)} />
           <select className={`${inputCls} w-auto`} value={fEstado} onChange={(e) => setFEstado(e.target.value)}>
             <option value="">Todos los estados</option>
             {(["correcta", "proxima", "vence_hoy", "atrasada", "planificada"] as EstadoPlan[]).map((e) => <option key={e} value={e}>{ESTADO_PLAN_LABELS[e]}</option>)}
@@ -389,23 +383,6 @@ export default function PlanificacionRevisiones() {
               </div>
             ))}
           </div>
-        </div>
-      ) : tab === "cliente" ? (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {porCliente.map((g) => (
-            <button key={g.empresaId} onClick={() => { setFEmpresa(g.empresaId); setTab("pendientes"); }}
-              className="rounded-2xl border border-slate-700 bg-slate-800 p-4 text-left hover:border-sky-500/50">
-              <div className="text-base font-black text-slate-100">{g.nombre}</div>
-              <div className="mt-2 grid grid-cols-3 gap-2 text-center">
-                <div><div className="text-xl font-black text-slate-100">{g.vehiculos.size}</div><div className="text-[10px] text-slate-500">Vehículos</div></div>
-                <div><div className="text-xl font-black text-amber-300">{g.pend}</div><div className="text-[10px] text-slate-500">Pendientes</div></div>
-                <div><div className="text-xl font-black text-rose-300">{g.atras}</div><div className="text-[10px] text-slate-500">Atrasadas</div></div>
-              </div>
-              <div className="mt-2 text-[11px] text-slate-500">Esta semana: {g.semana} · Cumplimiento: {g.total > 0 ? Math.round(((g.total - g.atras) / g.total) * 100) : 100}%</div>
-              {g.bases.size > 0 && <div className="mt-1 truncate text-[11px] text-slate-500">Bases: {Array.from(g.bases).join(", ")}</div>}
-            </button>
-          ))}
-          {porCliente.length === 0 && <div className="text-slate-500">Sin datos.</div>}
         </div>
       ) : tab === "base" ? (
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">

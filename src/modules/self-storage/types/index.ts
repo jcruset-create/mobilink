@@ -158,11 +158,18 @@ export type Trastero = {
 };
 
 export type Plano = {
-  center: { id: string; code: string; name: string };
+  center: { id: string; code: string; name: string; publicVisible: boolean };
   plan: { id: string; version: number; name: string; svg: string; shapeIds: string[]; createdAt: string } | null;
   units: Trastero[];
   unlinkedShapes: string[];
   orphanUnits: { id: string; code: string; shapeId: string }[];
+};
+
+export type ResultadoAutoVinculo = {
+  linked: { code: string; shapeId: string }[];
+  ambiguous: string[];
+  shapesWithoutUnit: number;
+  unitsWithoutShape: number;
 };
 
 export type Cliente = {
@@ -554,6 +561,8 @@ export type Ajustes = {
   "ai_assistant.extra_rules": { value: string[]; isDefault: boolean };
   "ai_assistant.tools": { value: Record<string, { active: boolean; requiresConfirmation: boolean }>; isDefault: boolean };
   "ai_assistant.max_turns": { value: number; isDefault: boolean };
+  /** Plano público: adónde lleva «Ver precio y contratar» (null = sin botón). */
+  "public_plan.contract_url": { value: string | null; isDefault: boolean };
 };
 export type ClaveAjuste = keyof Ajustes;
 

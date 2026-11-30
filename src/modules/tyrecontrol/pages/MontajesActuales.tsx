@@ -1,26 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  listarEmpresas, listarVehiculos, listarPosiciones, listarMontajesVehiculo,
+  listarVehiculos, listarPosiciones, listarMontajesVehiculo,
   listarNeumaticosDisponibles, montarNeumatico, desmontarNeumatico, montarFueraAlmacen,
   listarMarcas, listarModelos, listarReferenciasDeModelo, listarMotivosFueraAlmacen,
 } from "../services/data";
 import type {
-  Empresa, Vehiculo, PosicionVehiculo, MontajeActual, Neumatico, MotivoDesmontaje, DestinoDesmontaje,
+  Vehiculo, PosicionVehiculo, MontajeActual, Neumatico, MotivoDesmontaje, DestinoDesmontaje,
   MarcaNeumatico, ModeloNeumatico, ReferenciaNeumatico, MotivoFueraAlmacen,
 } from "../types";
 import { MOTIVO_DESMONTAJE_LABELS } from "../types";
 import { Modal, inputCls, Field } from "../components/ui";
 import { useTyreAuth } from "../contexts/TyreAuthContext";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 
 export default function MontajesActuales() {
   const { perfil } = useTyreAuth();
   const esCliente = perfil?.rol === "cliente" && !perfil?.es_superadmin;
   const navigate = useNavigate();
 
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [vehiculos, setVehiculos] = useState<Vehiculo[]>([]);
-  const [empresaId, setEmpresaId] = useState(esCliente ? (perfil?.empresa_id ?? "") : "");
+  // La empresa es la ACTIVA de la sesión: se elige al entrar en TyreControl y
+  // se cambia en la cabecera. Para un cliente es la suya, la única que ve.
+  const { empresaId } = useEmpresaActiva();
   const [vehiculoId, setVehiculoId] = useState("");
   const [posiciones, setPosiciones] = useState<PosicionVehiculo[]>([]);
   const [montajes, setMontajes] = useState<MontajeActual[]>([]);
@@ -44,11 +46,15 @@ export default function MontajesActuales() {
   const [desmontarModal, setDesmontarModal] = useState<null | { montaje: MontajeActual }>(null);
   const [dForm, setDForm] = useState({ km: "", motivo: "desgaste" as MotivoDesmontaje, destino: "almacen" as DestinoDesmontaje, obs: "" });
 
+  // Al entrar y al cambiar de empresa en la cabecera: se sueltan el vehículo
+  // elegido y lo que hubiera abierto —un montaje o un desmontaje a medias eran
+  // de la empresa anterior— y se cargan los vehículos de la activa.
   useEffect(() => {
-    listarEmpresas().then(setEmpresas);
-    if (esCliente && perfil?.empresa_id) cargarVehiculos(perfil.empresa_id);
+    setMontarModal(null);
+    setDesmontarModal(null);
+    void cargarVehiculos(empresaId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [empresaId]);
 
   async function cargarVehiculos(emp: string) {
     setVehiculoId(""); setPosiciones([]); setMontajes([]);
@@ -156,11 +162,6 @@ export default function MontajesActuales() {
       {msg && <div className={`mb-3 text-sm ${msg.startsWith("✔") ? "text-emerald-400" : "text-red-300"}`}>{msg}</div>}
 
       <div className="mb-3 flex flex-wrap gap-2">
-        {!esCliente && (
-          <select className={`${inputCls} w-auto`} value={empresaId} onChange={(e) => { setEmpresaId(e.target.value); cargarVehiculos(e.target.value); }}>
-            <option value="">Selecciona empresa…</option>{empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-          </select>
-        )}
         <select className={`${inputCls} w-auto`} value={vehiculoId} onChange={(e) => cargarVehiculo(e.target.value)} disabled={!empresaId}>
           <option value="">Selecciona vehículo…</option>
           {vehiculos.map((v) => <option key={v.id} value={v.id}>{v.matricula} · {v.tipo?.nombre ?? ""}</option>)}

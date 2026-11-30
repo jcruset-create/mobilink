@@ -50,7 +50,7 @@ const TABS = [
 ];
 
 export default function InformesLayout() {
-  const { filtros, setFiltros, esCliente, empresas } = useFiltrosInformes();
+  const { filtros, setFiltros, esCliente, empresas, empresaFija } = useFiltrosInformes();
 
   /**
    * Cuántos vehículos quedan fuera de TODOS estos informes.
@@ -71,7 +71,7 @@ export default function InformesLayout() {
     <InformesCtx.Provider value={{ filtros, setFiltros, esCliente, empresas }}>
       <div className="no-imprimir mb-3 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-black">Informes</h1>
-        <FiltroBarInformes filtros={filtros} setFiltros={setFiltros} esCliente={esCliente} empresas={empresas} />
+        <FiltroBarInformes filtros={filtros} setFiltros={setFiltros} esCliente={esCliente} empresas={empresas} empresaFija={empresaFija} />
       </div>
 
       {sinSeguimiento > 0 && (

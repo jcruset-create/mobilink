@@ -49,6 +49,14 @@ export const AJUSTES = {
       .nullable(),
     defecto: null as null | { name: string; taxId: string; address: string; email?: string; phone?: string },
   },
+  /**
+   * Plano público (web del centro): adónde lleva el botón «Ver precio y
+   * contratar». Sin enlace no hay botón. El del centro gana al de la empresa.
+   */
+  "public_plan.contract_url": {
+    esquema: z.string().trim().max(500).regex(/^https:\/\/\S+$/, "tiene que ser un enlace https://").nullable(),
+    defecto: null as string | null,
+  },
   /** Intentos de apertura por persona y minuto (app, enlace temporal, administración). */
   "access.rate_limit_per_minute": { esquema: z.number().int().min(1).max(120), defecto: 6 },
   /**

@@ -4,6 +4,7 @@ import {
   listarConfigEjes, listarTiposLlanta, listarMedidas, listarEjesVehiculo, guardarEjesVehiculo,
   listarMarcasVehiculo, aplicarFichaTecnica,
 } from "../services/data";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import ModalNuevaMedida from "./ModalNuevaMedida";
 import CrearVehiculoDesdeFicha, { type PendienteFicha } from "./CrearVehiculoDesdeFicha";
 import type {
@@ -49,7 +50,14 @@ export default function EditorVehiculo({
   onGuardado: (vehiculoId: string) => void | Promise<void>;
 }) {
   const esNuevo = !vehiculo;
-  const [draft, setDraft] = useState<VehiculoInput>({ ...VACIO, ...(vehiculo ?? {}) });
+  // Un vehículo NUEVO nace en la empresa activa de la sesión y no se elige
+  // otra: es como se acaba dando de alta un autobús en el cliente equivocado.
+  // Al EDITAR sí se puede cambiar, que es la forma de corregir uno que ya se
+  // creó donde no era.
+  const activa = useEmpresaActiva();
+  const [draft, setDraft] = useState<VehiculoInput>(
+    vehiculo ? { ...VACIO, ...vehiculo } : { ...VACIO, empresa_id: activa.empresaId },
+  );
   const [ejes, setEjes] = useState<VehiculoEje[]>([]);
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [delegaciones, setDelegaciones] = useState<Delegacion[]>([]);
@@ -190,10 +198,16 @@ export default function EditorVehiculo({
         )}
         <div className="grid gap-2 sm:grid-cols-2">
           <Field label="Empresa *">
-            <select className={inputCls} value={draft.empresa_id} onChange={(e) => set({ empresa_id: e.target.value, delegacion_id: null })}>
-              <option value="">Selecciona…</option>
-              {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-            </select>
+            {esNuevo && activa.empresaId ? (
+              <div className={`${inputCls} flex items-center text-slate-300`} title="La empresa activa. Se cambia en la cabecera.">
+                {activa.empresa?.nombre ?? "—"}
+              </div>
+            ) : (
+              <select className={inputCls} value={draft.empresa_id} onChange={(e) => set({ empresa_id: e.target.value, delegacion_id: null })}>
+                <option value="">Selecciona…</option>
+                {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
+              </select>
+            )}
           </Field>
           <Field label="Delegación">
             <select className={inputCls} value={draft.delegacion_id ?? ""} onChange={(e) => set({ delegacion_id: e.target.value || null })}>

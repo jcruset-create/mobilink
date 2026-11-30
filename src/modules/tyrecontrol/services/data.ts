@@ -609,7 +609,7 @@ export async function listarNeumaticosDisponibles(empresaId: string): Promise<Ne
 // ── Montajes ─────────────────────────────────────────────────
 export async function listarMontajesVehiculo(vehiculoId: string): Promise<MontajeActual[]> {
   const { data, error } = await supabase.from("tc_montajes_actuales")
-    .select("*, neumatico:tc_neumaticos(*, producto_almacen:productos_neumaticos(referencia:tc_referencias_neumatico(presion_maxima_bar))), posicion:tc_posiciones_vehiculo(*)")
+    .select("*, neumatico:tc_neumaticos(*, producto_almacen:productos_neumaticos(referencia:tc_referencias_neumatico(presion_maxima_bar, profundidad_dibujo_mm))), posicion:tc_posiciones_vehiculo(*)")
     .eq("vehiculo_id", vehiculoId);
   if (error) throw new Error(error.message);
   return (data ?? []) as unknown as MontajeActual[];
@@ -1204,11 +1204,14 @@ export async function sustituirNeumatico(params: {
 const INCIDENCIA_SELECT =
   "*, vehiculo:tc_vehiculos(id, matricula, empresa:tc_empresas(nombre), delegacion:tc_delegaciones(nombre)), posicion:tc_posiciones_vehiculo(nombre, codigo_posicion, eje), problemas:tc_incidencia_problemas(id, tipo, estado), revision:revisiones_vehiculo(id, fecha_revision, created_at, estado_revision, tecnico:tc_usuarios(nombre))";
 
-export async function listarIncidencias(): Promise<any[]> {
-  const { data, error } = await supabase
+export async function listarIncidencias(filtros?: { empresaId?: string }): Promise<any[]> {
+  let q = supabase
     .from("tc_incidencias")
     .select(INCIDENCIA_SELECT)
     .order("detectada_at", { ascending: false });
+  // Opcional, como en `listarVehiculos`: quien no lo pasa recibe lo de siempre.
+  if (filtros?.empresaId) q = q.eq("empresa_id", filtros.empresaId);
+  const { data, error } = await q;
   if (error) throw new Error(error.message);
   return data ?? [];
 }
@@ -3160,10 +3163,13 @@ export async function aplicarPlantilla(plantillaId: string, vehiculoIds: string[
 }
 
 // ── Lotes de revisión (visitas conjuntas) ──────────────────────
-export async function listarLotes(): Promise<LoteRevision[]> {
-  const { data, error } = await supabase.from("tc_lotes_revision")
+export async function listarLotes(filtros?: { empresaId?: string }): Promise<LoteRevision[]> {
+  let q = supabase.from("tc_lotes_revision")
     .select("*, empresa:tc_empresas(*), delegacion:tc_delegaciones(*)")
     .order("fecha_prevista", { ascending: false, nullsFirst: false });
+  // Opcional, como en `listarVehiculos`: quien no lo pasa recibe lo de siempre.
+  if (filtros?.empresaId) q = q.eq("empresa_id", filtros.empresaId);
+  const { data, error } = await q;
   if (error) throw new Error(error.message);
   return (data ?? []) as unknown as LoteRevision[];
 }

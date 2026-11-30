@@ -403,7 +403,8 @@ employee, `M` maintenance.
 | Centros | `GET/POST /centers`, `GET/PATCH /centers/:id` | lectura: todos; escritura: A |
 | Zonas | `GET/POST /centers/:id/zones`, `PATCH /zones/:id` | A |
 | Trasteros | `GET /units?center&zone&status&q`, `POST /units`, `GET/PATCH /units/:id`, `POST /units/:id/status` | lectura: E; escritura: A; mantenimiento: M |
-| Plano | `GET /centers/:id/floor-plan` (SVG saneado más el estado de cada forma), `PUT /centers/:id/floor-plan` (subir SVG), `PUT /units/:id/shape` | lectura: E; escritura: A |
+| Plano | `GET /centers/:id/floor-plan` (SVG saneado más el estado de cada forma), `PUT /centers/:id/floor-plan` (subir SVG), `PUT /units/:id/shape`, `POST /centers/:id/floor-plan/auto-link` (vincular por número) | lectura: E; escritura: A |
+| Plano público | `GET /api/self-storage/public/centers/:id/floor-plan` (sin sesión; ver §21) | cualquiera |
 | Importación | `POST /centers/:id/imports` (CSV) → `GET /imports/:id` (vista previa) → `POST /imports/:id/apply` | A |
 | Clientes | `GET/POST /customers`, `GET/PATCH /customers/:id`, `POST/DELETE /customers/:id/phones`, `POST /customers/:id/portal-invite` | E |
 | Reservas | `POST /reservations` (desde el mostrador), `DELETE /reservations/:id` | E |
@@ -1425,3 +1426,38 @@ Ver `docs/AI_ASSISTANT.md`. Migración `0011_asistente_ia.sql`
 intercambiables en `integrations/ai`, `integrations/voice` e
 `integrations/telephony`; motor y herramientas en `modules/asistente`;
 enrutado de telefonía en `modules/callcenter/enrutado.ts`.
+
+## 21. Plano interactivo en la web
+
+El plano del panel (§11, D9) también se publica en la web del centro.
+
+**Publicar.** Es del centro: «Visible en la web pública» (`public_visible`)
+en Centros. Sin eso, o con el centro inactivo o la empresa sin licencia, el
+plano público «no existe» (404). En el panel, Plano → «Plano en la web» da el
+enlace (`/trasteros/plano/:centerId`) y el código de un `<iframe>` para meterlo
+en otra página (`?embed=1` quita la cabecera).
+
+**Qué se ve.** Sólo disponible (verde) o no disponible (gris): un box alquilado,
+reservado, en mantenimiento o marcado como no visible en la web es «no
+disponible», sin decir por qué. Número, m² y m³; filtro por tamaño. Nada de
+clientes, contratos, precios ni notas (prueba en `planoPublico.integration.test.ts`).
+La página se refresca cada minuto: al activar un contrato el box se apaga solo.
+
+**Contratar.** El precio y la contratación los da la web de la empresa:
+`public_plan.contract_url` (por empresa o por centro; sólo `https://`). El
+botón «Ver precio y contratar» lleva ahí con el box elegido (`?box=102`). Sin
+enlace no hay botón.
+
+**Límites.** 60 peticiones por minuto e IP (`modules/plano/publico.ts`);
+`Cache-Control: public, max-age=30` y ETag.
+
+**Vincular por número.** Un plano exportado de Illustrator o AutoCAD trae una
+forma por box; si su id lleva el número (`box-102`), «Vincular por número»
+une de una vez cada forma sin trastero con el trastero del mismo número
+(`102`, `Box 102`, `0102`). Sólo parejas únicas: lo dudoso se hace a mano.
+Lo que está dentro de `<defs>`, `<clipPath>`, `<symbol>`… (p. ej. las letras
+de un PDF, que son glifos) no cuenta como forma.
+
+**Plano de Reus.** Se generó del PDF vectorial del centro: las formas de los
+127 boxes (no existe el 95) llevan id `box-N`; las taquillas 113–128 son de
+1 m³. Se sube con «Subir plano (SVG)» y después «Vincular por número».

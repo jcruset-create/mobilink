@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sanearSvg } from "./floorPlan.ts";
+import { claveNumero, emparejarFormas, sanearSvg } from "./floorPlan.ts";
 
 const PLANO = `<?xml version="1.0"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="400" height="200">
@@ -56,9 +56,58 @@ describe("saneado del plano SVG", () => {
     expect(() => sanearSvg("   ")).toThrow(/vacío/);
   });
 
+  it("no cuenta como trastero lo que está en <defs> ni en otros moldes", () => {
+    const d = sanearSvg(
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10">' +
+        '<defs><g id="glyph-0-1"><path d="M0 0h1v1z"/></g></defs>' +
+        '<clipPath id="clip-0"><rect id="clip-rect" width="5" height="5"/></clipPath>' +
+        '<path id="box-1" d="M0 0h5v5z"/><use xlink:href="#glyph-0-1" x="1" y="1"/></svg>'
+    );
+    expect(d.shapeIds).toEqual(["box-1"]);
+    expect(d.svg).toMatch(/id="glyph-0-1"/);
+  });
+
   it("avisa de ids repetidos", () => {
     const d = sanearSvg('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect id="a"/><rect id="a"/></svg>');
     expect(d.shapeIds).toEqual(["a"]);
     expect(d.avisos.join()).toMatch(/repetido/);
+  });
+});
+
+describe("vincular formas y trasteros por número", () => {
+  it("normaliza el número", () => {
+    expect(claveNumero("Box 102")).toBe("102");
+    expect(claveNumero("box-102")).toBe("102");
+    expect(claveNumero("0102")).toBe("102");
+    expect(claveNumero("2-014")).toBe("2-14");
+    expect(claveNumero("box-2-014")).toBe("2-14");
+    expect(claveNumero("Trastero A-7")).toBe("TRASTERO-A-7");
+    expect(claveNumero("---")).toBeNull();
+  });
+
+  it("empareja lo que es único y deja lo dudoso", () => {
+    const formas = ["box-1", "box-2", "box-3", "box-03", "box-4", "B7"];
+    const r = emparejarFormas(formas, [
+      { id: "u1", code: "1", shapeId: null },
+      { id: "u2", code: "Box 2", shapeId: null },
+      { id: "u3", code: "3", shapeId: null }, // dos formas con el 3: ambiguo
+      { id: "u4", code: "4", shapeId: "box-4" }, // ya vinculado: no se toca
+      { id: "u7", code: "B7", shapeId: "vieja-7" }, // forma de un plano anterior: se revincula por id exacto
+      { id: "u9", code: "9", shapeId: null }, // sin forma
+    ]);
+    expect(r.vinculos).toEqual([
+      { unitId: "u7", code: "B7", shapeId: "B7" },
+      { unitId: "u1", code: "1", shapeId: "box-1" },
+      { unitId: "u2", code: "Box 2", shapeId: "box-2" },
+    ]);
+    expect(r.ambiguos).toEqual(["3"]);
+  });
+
+  it("no usa una forma que ya tiene trastero", () => {
+    const r = emparejarFormas(["box-5"], [
+      { id: "a", code: "5", shapeId: "box-5" },
+      { id: "b", code: "05", shapeId: null },
+    ]);
+    expect(r.vinculos).toEqual([]);
   });
 });

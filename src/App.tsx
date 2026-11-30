@@ -112,6 +112,7 @@ const RecepcionesApp = lazy(() => import("./modules/recepciones/RecepcionesApp")
 const SelfStorageApp = lazy(() => import("./modules/self-storage/SelfStorageApp"));
 const SelfStoragePortal = lazy(() => import("./modules/self-storage/portal/PortalApp"));
 const SelfStorageEnlace = lazy(() => import("./modules/self-storage/portal/PortalApp").then((m) => ({ default: m.AbrirConEnlace })));
+const SelfStoragePlanoPublico = lazy(() => import("./modules/self-storage/publico/PlanoPublico"));
 const OrManualesApp = lazy(() => import("./modules/or-manuales/OrManualesApp"));
 import AccesoPage from "./pages/AccesoPage";
 import InicioPage from "./pages/InicioPage";
@@ -436,6 +437,8 @@ export default function App() {
       <Route path="/trasteros/portal/*" element={<SelfStoragePortal />} />
       {/* Enlace temporal de un invitado: abre puertas sin cuenta (el token es la credencial) */}
       <Route path="/trasteros/abrir/:token" element={<SelfStorageEnlace />} />
+      {/* Plano PÚBLICO de un centro (web del centro o iframe): sin sesión, sólo libre / no disponible */}
+      <Route path="/trasteros/plano/:centerId" element={<SelfStoragePlanoPublico />} />
 
       {/* Mobilink OR Manuales */}
       <Route path="/or-manuales/*" element={<OrManualesApp />} />
