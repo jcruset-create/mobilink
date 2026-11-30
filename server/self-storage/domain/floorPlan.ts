@@ -32,6 +32,13 @@ const ELEMENTOS = new Set([
 /** Elementos que pueden representar un trastero en el plano. */
 const FORMAS = new Set(["rect", "path", "polygon", "polyline", "circle", "ellipse", "g", "use"]);
 
+/**
+ * Lo que va dentro de estos elementos no se pinta por sí mismo: son moldes
+ * (las letras de un PDF exportado son `<g id="glyph-…">` en `<defs>`, que se
+ * reutilizan con `<use>`). Sus ids no son trasteros.
+ */
+const PLANTILLAS = new Set(["defs", "symbol", "clipPath", "mask", "pattern", "marker"]);
+
 const ATRIBUTOS = new Set([
   "id", "class", "style", "transform", "viewBox", "preserveAspectRatio", "version",
   "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "width", "height",
@@ -104,10 +111,10 @@ export function sanearSvg(texto: string): PlanoSaneado {
   const ids: string[] = [];
   const idsVistos = new Set<string>();
 
-  const limpiar = (el: Element) => {
+  const limpiar = (el: Element, enPlantilla: boolean) => {
     // Los ids en orden de documento (el padre antes que sus hijos).
     const id = el.getAttribute("id");
-    if (id && FORMAS.has(el.localName)) {
+    if (id && !enPlantilla && FORMAS.has(el.localName)) {
       if (idsVistos.has(id)) avisos.push(`El id «${id}» está repetido en el plano: sólo se podrá vincular el primero.`);
       else {
         idsVistos.add(id);
@@ -132,7 +139,7 @@ export function sanearSvg(texto: string): PlanoSaneado {
           el.removeChild(h);
           continue;
         }
-        limpiar(h);
+        limpiar(h, enPlantilla || PLANTILLAS.has(nombre));
       } else if (tipo === 7 || tipo === 8 || tipo === 4) {
         // instrucciones de proceso, comentarios y CDATA fuera de <style>
         if (!(tipo === 4 && el.localName === "style")) el.removeChild(hijo);
@@ -158,7 +165,7 @@ export function sanearSvg(texto: string): PlanoSaneado {
 
   };
 
-  limpiar(raiz);
+  limpiar(raiz, false);
 
   if (!raiz.getAttribute("viewBox")) {
     const w = parseFloat(raiz.getAttribute("width") ?? "");
@@ -170,4 +177,82 @@ export function sanearSvg(texto: string): PlanoSaneado {
 
   const svg = new XMLSerializer().serializeToString(raiz);
   return { svg, shapeIds: ids, eliminados: [...eliminados], avisos };
+}
+
+// ── Vincular por número ─────────────────────────────────────────────────────
+
+/**
+ * Clave con la que se emparejan una forma y un trastero: el número, sin
+ * prefijos ni ceros a la izquierda. «Box 102», «box-102», «102» y «0102» dan
+ * «102»; «2-014» y «box-2-014» dan «2-14». Lo que no lleva ni una letra ni
+ * un número no tiene clave.
+ */
+export function claveNumero(texto: string): string | null {
+  const s = texto
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toUpperCase()
+    .trim()
+    .replace(/^(BOX|TRASTERO|UNIT|UNIDAD)(?=[\s_.-]*[0-9])[\s_.-]*/, "");
+  const grupos = s
+    .split(/[^A-Z0-9]+/)
+    .filter(Boolean)
+    .map((g) => (/^\d+$/.test(g) ? String(Number(g)) : g));
+  return grupos.length ? grupos.join("-") : null;
+}
+
+export type TrasteroParaVincular = { id: string; code: string; shapeId: string | null };
+export type Emparejamiento = {
+  vinculos: { unitId: string; code: string; shapeId: string }[];
+  /** Claves que casan con más de una forma o con más de un trastero: no se tocan. */
+  ambiguos: string[];
+};
+
+/**
+ * Empareja las formas del plano que no tienen trastero con los trasteros que
+ * no tienen forma (o la tienen en una versión del plano que ya no existe).
+ * Primero el id idéntico al código; después, por `claveNumero`. Sólo se
+ * vincula cuando la pareja es ÚNICA: en la duda no se adivina.
+ */
+export function emparejarFormas(formas: string[], trasteros: TrasteroParaVincular[]): Emparejamiento {
+  const enPlano = new Set(formas);
+  const ocupadas = new Set(trasteros.map((t) => t.shapeId).filter((s): s is string => !!s && enPlano.has(s)));
+  const libres = formas.filter((f) => !ocupadas.has(f));
+  let pendientes = trasteros.filter((t) => !t.shapeId || !enPlano.has(t.shapeId));
+  const vinculos: Emparejamiento["vinculos"] = [];
+
+  // 1) id de la forma == código del trastero
+  const porId = new Set(libres);
+  const usadas = new Set<string>();
+  pendientes = pendientes.filter((t) => {
+    if (porId.has(t.code) && !usadas.has(t.code)) {
+      usadas.add(t.code);
+      vinculos.push({ unitId: t.id, code: t.code, shapeId: t.code });
+      return false;
+    }
+    return true;
+  });
+
+  // 2) por número
+  const agrupar = <T>(xs: T[], clave: (x: T) => string | null) => {
+    const m = new Map<string, T[]>();
+    for (const x of xs) {
+      const k = clave(x);
+      if (k) m.set(k, [...(m.get(k) ?? []), x]);
+    }
+    return m;
+  };
+  const formasPorClave = agrupar(libres.filter((f) => !usadas.has(f)), claveNumero);
+  const trasterosPorClave = agrupar(pendientes, (t) => claveNumero(t.code));
+  const ambiguos: string[] = [];
+  for (const [k, ts] of trasterosPorClave) {
+    const fs = formasPorClave.get(k);
+    if (!fs) continue;
+    if (fs.length > 1 || ts.length > 1) {
+      ambiguos.push(k);
+      continue;
+    }
+    vinculos.push({ unitId: ts[0].id, code: ts[0].code, shapeId: fs[0] });
+  }
+  return { vinculos, ambiguos: ambiguos.sort() };
 }

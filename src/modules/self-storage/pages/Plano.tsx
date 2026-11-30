@@ -4,7 +4,8 @@
  * Verde disponible · rojo alquilado · naranja reservado · gris mantenimiento o
  * bloqueado, con el estado REAL de la base. Al pulsar un trastero se abre su
  * ficha rápida; al pulsar una forma sin vincular, quien gestiona el plano
- * puede asociarle un trastero.
+ * puede asociarle un trastero, o vincularlos todos de una vez por número.
+ * Debajo, cómo se ve en la web del centro.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -13,6 +14,7 @@ import type { Plano as DatosPlano } from "../types";
 import FloorPlan, { type FormaPlano } from "../components/FloorPlan";
 import PanelTrastero from "../components/PanelTrastero";
 import CambioEstado from "../components/CambioEstado";
+import PlanoEnWeb from "../components/PlanoEnWeb";
 import { Aviso, Cabecera, Cargando, ErrorBox, LeyendaPlano, btnPrimary, btnSecondary, inputCls } from "../components/ui";
 import { useSelfStorage } from "../contexts/SelfStorageContext";
 
@@ -26,6 +28,7 @@ export default function Plano() {
   const [cambiarEstado, setCambiarEstado] = useState(false);
   const fichero = useRef<HTMLInputElement>(null);
   const gestiona = puede("ss.floorplan.manage");
+  const [vinculando, setVinculando] = useState(false);
 
   const cargar = useCallback(async () => {
     if (!centroId) return;
@@ -85,6 +88,26 @@ export default function Plano() {
     }
   };
 
+  const vincularPorNumero = async () => {
+    if (!centroId) return;
+    setVinculando(true);
+    setError(null);
+    setAviso(null);
+    try {
+      const r = await api.autoVincularPlano(centroId);
+      const partes = [r.linked.length ? `${r.linked.length} trastero(s) vinculados por su número.` : "No había nada nuevo que vincular por número."];
+      if (r.shapesWithoutUnit) partes.push(`${r.shapesWithoutUnit} forma(s) siguen sin trastero.`);
+      if (r.unitsWithoutShape) partes.push(`${r.unitsWithoutShape} trastero(s) siguen sin forma.`);
+      if (r.ambiguous.length) partes.push(`Dudosos (vincúlalos a mano): ${r.ambiguous.join(", ")}.`);
+      setAviso(partes.join(" "));
+      await cargar();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se ha podido vincular");
+    } finally {
+      setVinculando(false);
+    }
+  };
+
   const desvincular = async (unitId: string) => {
     try {
       await api.vincularForma(unitId, null);
@@ -104,6 +127,11 @@ export default function Plano() {
         {gestiona && (
           <>
             <input ref={fichero} type="file" accept=".svg,image/svg+xml" className="hidden" onChange={(e) => e.target.files?.[0] && void subir(e.target.files[0])} />
+            {datos?.plan && datos.unlinkedShapes.length > 0 && (
+              <button className={btnSecondary} disabled={vinculando} onClick={() => void vincularPorNumero()} title="Une cada forma con el trastero del mismo número (box-102 ↔ 102)">
+                {vinculando ? "Vinculando…" : "Vincular por número"}
+              </button>
+            )}
             <button className={btnSecondary} onClick={() => fichero.current?.click()}>
               {datos?.plan ? "Subir nueva versión (SVG)" : "Subir plano (SVG)"}
             </button>
@@ -169,6 +197,7 @@ export default function Plano() {
           </div>
         </div>
       )}
+      {datos?.plan && <PlanoEnWeb centroId={datos.center.id} publicado={datos.center.publicVisible} configura={puede("ss.settings.manage")} />}
       {cambiarEstado && seleccionado && (
         <CambioEstado
           trastero={seleccionado}
