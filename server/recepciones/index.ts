@@ -16,6 +16,8 @@
  * a mano, con el papel que sale de aquí.
  */
 
+import { RUTA_ESTADO_AVISO, createEstadoAvisoRouter } from "./routerEstadoAviso.ts";
+import { respaldoPorSms } from "./service.ts";
 import type { Express } from "express";
 import { initRecepciones } from "./schema.ts";
 import { createRecepcionesRouter } from "./router.ts";
@@ -24,6 +26,9 @@ import { startRecepcionesBuzon, stopRecepcionesBuzon } from "./buzon.ts";
 export { initRecepciones, startRecepcionesBuzon, stopRecepcionesBuzon };
 
 export function mountRecepciones(app: Express): void {
+  // El estado de entrega de los avisos: lo llama Twilio, sin sesión pero con
+  // firma. Fuera de /api/recepciones para no pasar por su autenticación.
+  app.use(RUTA_ESTADO_AVISO, createEstadoAvisoRouter(respaldoPorSms));
   app.use("/api/recepciones", createRecepcionesRouter());
   console.log("Módulo Recepciones: API montada en /api/recepciones");
 }

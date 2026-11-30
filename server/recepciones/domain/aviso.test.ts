@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LARGO_MATERIAL, aQuienSeAvisa, cuerpoPlantilla, cuerpoPlantillaFaltaAlbaran, motivoParaNoAvisarFalta, textoFaltaAlbaran, variablesFaltaAlbaran, motivoParaNoAvisar, saludo, textoAviso, textoMaterial, variablesPlantilla, type Ajustes, type DatosAviso } from "./aviso.ts";
-import { telefonoManual } from "./aviso.ts";
+import { LARGO_SMS, debeAplicarseEstado, esEntregaFallida, explicarErrorTwilio, telefonoManual, textoSms } from "./aviso.ts";
 
 const datos = (extra: Partial<DatosAviso> = {}): DatosAviso => ({
   destinatario: "JORGE PLANA",
@@ -257,5 +257,46 @@ describe("telefonoManual: el móvil que se escribe a mano", () => {
   it("un fijo o un número cortado se rechaza en el momento, no al fallar el envío", () => {
     expect(() => telefonoManual("977 123 456")).toThrow(/móvil/);
     expect(() => telefonoManual("60347")).toThrow(/móvil/);
+  });
+});
+
+describe("estado de entrega que cuenta Twilio", () => {
+  it("avanza, pero un estado atrasado no tapa uno posterior", () => {
+    expect(debeAplicarseEstado(null, "sent")).toBe(true);
+    expect(debeAplicarseEstado("sent", "delivered")).toBe(true);
+    expect(debeAplicarseEstado("delivered", "sent")).toBe(false);
+    expect(debeAplicarseEstado("delivered", "read")).toBe(true);
+  });
+
+  it("un fallo es final: se apunta siempre y después nada lo mueve", () => {
+    expect(debeAplicarseEstado("sent", "undelivered")).toBe(true);
+    expect(debeAplicarseEstado("failed", "delivered")).toBe(false);
+  });
+
+  it("lo que no es un estado de Twilio no se apunta", () => {
+    expect(debeAplicarseEstado(null, "inventado")).toBe(false);
+  });
+
+  it("explica los errores que se ven de verdad", () => {
+    expect(explicarErrorTwilio("63016")).toMatch(/24 horas/);
+    expect(explicarErrorTwilio("63003")).toMatch(/no tiene WhatsApp/);
+    expect(explicarErrorTwilio("99999")).toBe("Error 99999 de Twilio.");
+    expect(explicarErrorTwilio(null)).toBeNull();
+    expect(esEntregaFallida("undelivered")).toBe(true);
+    expect(esEntregaFallida("read")).toBe(false);
+  });
+});
+
+describe("textoSms: el respaldo cuando el WhatsApp no llega", () => {
+  it("dice lo esencial y cabe en un SMS", () => {
+    const t = textoSms(datos());
+    expect(t).toContain("ha llegado tu material");
+    expect(t.length).toBeLessThanOrEqual(LARGO_SMS);
+  });
+
+  it("aunque el centro o la empresa sean largos, no pasa del límite", () => {
+    const t = textoSms(datos({ centroNombre: "X".repeat(300), empresaNombre: "Y".repeat(100) }));
+    expect(t.length).toBeLessThanOrEqual(LARGO_SMS);
+    expect(t.endsWith("…")).toBe(true);
   });
 });

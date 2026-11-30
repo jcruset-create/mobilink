@@ -82,6 +82,10 @@ services:
       # El que avisa a recepción de que ha entrado un albarán SIN su PDF.
       - key: RECEPCIONES_WHATSAPP_SID_FALTA_ALBARAN
         sync: false
+      # Respaldo por SMS cuando el WhatsApp del aviso no llega: un número de
+      # Twilio con SMS o un remitente alfanumérico. Sin él, no hay respaldo.
+      - key: RECEPCIONES_SMS_FROM
+        sync: false
       # Bucket de evidencias (fotos y firmas de asistencias, tambien las de Lite)
       - key: SUPABASE_ROADSIDE_BUCKET
         value: roadside
