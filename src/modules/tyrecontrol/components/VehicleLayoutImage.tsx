@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import Matricula from "../../../components/Matricula";
 import { minimoDeLaGoma, SIN_MINIMOS, type MinimosDeEmpresa } from "../services/umbralProfundidad";
 import { veredictoEnLaFicha } from "../services/protocoloProfundidad";
 import type { Medicion } from "../services/ultimaMedicion";
 import { profundidadVigente } from "../utils/profundidad";
+import { esRuedaNueva, profundidadDeNuevo } from "../utils/ruedaNueva";
+
+const mmTxt = (n: number) => String(n).replace(".", ",");
 import type { MontajeActual, Neumatico, PosicionVehiculo, TipoVehiculo } from "../types";
 import { presionTxt } from "../types";
 import {
@@ -88,7 +91,8 @@ interface Props {
   onTipoChanged?: () => void;
   onOperaciones?: () => void; // abre el histórico de operaciones del vehículo
   /** Tras aplicar el plan: revisar las ruedas que no se han tocado (recibe las posiciones tocadas). */
-  onRevisarResto?: (posicionesActuadas: string[]) => void;
+  /** `nuevas`: las posiciones en las que se ha montado una goma nueva (entran con la profundidad de nuevo del catálogo). */
+  onRevisarResto?: (posicionesActuadas: string[], nuevas: string[]) => void;
 }
 
 // Acciones del plan de trabajo (mismo catálogo y orden que la APK).
@@ -255,13 +259,15 @@ export default function VehicleLayoutImage({
   const [planSust, setPlanSust] = useState<Record<string, SustitucionPlan>>({});
   const [ordenSust, setOrdenSust] = useState<string[]>([]); // en el orden en que se tocaron
   // Plan ya aplicado: ¿revisar ahora las ruedas que no se han tocado?
-  const [preguntaRevision, setPreguntaRevision] = useState<{ actuadas: string[]; resumen: string } | null>(null);
+  const [preguntaRevision, setPreguntaRevision] = useState<{ actuadas: string[]; nuevas: string[]; resumen: string } | null>(null);
   // Tras aplicar un plan se pregunta si se quiere hacer OTRA operación antes de
   // la revisión: después de permutar ejes, las ruedas están en su sitio nuevo
   // y es ahí donde se sustituye o se repara. Las posiciones tocadas se suman
   // entre vueltas para que la revisión final solo pida medir las demás.
-  const [preguntaOtra, setPreguntaOtra] = useState<{ actuadas: string[]; resumen: string } | null>(null);
+  const [preguntaOtra, setPreguntaOtra] = useState<{ actuadas: string[]; nuevas: string[]; resumen: string } | null>(null);
   const [actuadasSesion, setActuadasSesion] = useState<string[]>([]);
+  // Posiciones en las que se ha montado una goma NUEVA en alguna vuelta: no se miden.
+  const [nuevasSesion, setNuevasSesion] = useState<string[]>([]);
 
   // Marcas de recauchutado (INSA…): distintivo RECAUCH. heredado de la marca.
   const [marcasRecau, setMarcasRecau] = useState<Set<string>>(new Set());
@@ -432,6 +438,7 @@ export default function VehicleLayoutImage({
     // «Sustituir» de una sola rueda. Si una falla, las demás siguen.
     const hoy = new Date().toISOString().slice(0, 10);
     const fallos: string[] = [];
+    const nuevas = new Set<string>();
     let hechas = 0;
     for (const r of ruedasSust) {
       const s = planSust[r.montajeId];
@@ -453,6 +460,7 @@ export default function VehicleLayoutImage({
           await desmontarNeumatico({ montajeId: r.montajeId, km: null, motivo: "desgaste", destino: s.destino, observaciones: null });
           await montarNeumatico({ vehiculoId, neumaticoId: s.montar.neumaticoId, posicionId: m.posicion_id as string, km: null, fecha: hoy, observaciones: null });
         }
+        if (s.montar.tipo === "nuevo" || s.montar.tipo === "catalogo") nuevas.add(m.posicion_id as string);
         hechas++;
       } catch (e) {
         fallos.push(`${r.codigo}: ${e instanceof Error ? e.message : "error"}`);
@@ -464,39 +472,44 @@ export default function VehicleLayoutImage({
       setPlanSust({}); setOrdenSust([]); setPlanMov({}); setMarcasPlan({}); setMmRees({});
       setMsg(`${acciones.length ? "Plan aplicado. " : ""}Sustituidas ${hechas} de ${ruedasSust.length}. No se pudo: ${fallos.join(" · ")}`);
       onChanged?.();
-      preguntarOtraOperacion(actuadas, `Plan aplicado con fallos: ${fallos.length} sustitución(es) sin hacer.`);
+      preguntarOtraOperacion(actuadas, nuevas, `Plan aplicado con fallos: ${fallos.length} sustitución(es) sin hacer.`);
       return;
     }
     cerrarPlan();
     onChanged?.();
-    preguntarOtraOperacion(actuadas, "Plan aplicado.");
+    preguntarOtraOperacion(actuadas, nuevas, "Plan aplicado.");
   }
 
   /** Suma lo tocado en esta vuelta a lo de las anteriores y pregunta si hay más trabajo. */
-  function preguntarOtraOperacion(actuadas: Set<string>, resumen: string) {
+  function preguntarOtraOperacion(actuadas: Set<string>, nuevas: Set<string>, resumen: string) {
     const todas = [...new Set([...actuadasSesion, ...actuadas])];
+    // Una posición que en esta vuelta se ha tocado sin montar nueva (se ha
+    // movido otra goma ahí, p. ej.) deja de contar como nueva.
+    const todasNuevas = [...new Set([...nuevasSesion.filter((p) => !actuadas.has(p)), ...nuevas])];
     setActuadasSesion(todas);
-    setPreguntaOtra({ actuadas: todas, resumen });
+    setNuevasSesion(todasNuevas);
+    setPreguntaOtra({ actuadas: todas, nuevas: todasNuevas, resumen });
   }
 
   /** No hay más trabajo: ahora sí, la revisión de las ruedas no tocadas en ninguna vuelta. */
-  function terminarTrabajo(actuadas: string[], resumen: string) {
+  function terminarTrabajo(actuadas: string[], nuevas: string[], resumen: string) {
     setPreguntaOtra(null);
     setActuadasSesion([]);
-    preguntarRevision(new Set(actuadas), resumen);
+    setNuevasSesion([]);
+    preguntarRevision(actuadas, nuevas, resumen);
   }
 
   /** «Salir» del plan: si en vueltas anteriores ya se hizo algo, se cierra el trabajo con su revisión. */
   function salirDelPlan() {
     cerrarPlan();
-    if (actuadasSesion.length) terminarTrabajo(actuadasSesion, "Trabajo terminado.");
+    if (actuadasSesion.length) terminarTrabajo(actuadasSesion, nuevasSesion, "Trabajo terminado.");
   }
 
-  function preguntarRevision(actuadas: Set<string>, resumen: string) {
-    if (!onRevisarResto) return;
-    const ocupadas = posiciones.filter((p) => montajePorPosicionId.get(p.id) || actuadas.has(p.id));
-    if (!ocupadas.some((p) => !actuadas.has(p.id))) return; // se ha tocado todo
-    setPreguntaRevision({ actuadas: [...actuadas], resumen });
+  // Aunque se haya tocado todo se pregunta: la revisión deja apuntadas las
+  // profundidades (las nuevas, la del catálogo) y se guarda sin medir nada.
+  function preguntarRevision(actuadas: string[], nuevas: string[], resumen: string) {
+    if (!onRevisarResto || !actuadas.length) return;
+    setPreguntaRevision({ actuadas, nuevas, resumen });
   }
 
   const posSeleccionada = seleccion ? posicionPorCodigo.get(seleccion) : null;
@@ -968,6 +981,11 @@ export default function VehicleLayoutImage({
                   const profundidad = profundidadVigente(medicion, neu) ?? profundidadesCatalogo[claveCatalogo] ?? null;
                   const presion = medicion?.presion_bar ?? neu.producto_almacen?.referencia?.presion_maxima_bar ?? presionesCatalogo[claveCatalogo] ?? null;
                   const indices = [neu.indice_carga, neu.indice_velocidad].filter(Boolean).join("");
+                  const nueva = esRuedaNueva({
+                    origen: neu.origen, fechaMontaje: m!.fecha_montaje,
+                    profundidadVigente: profundidadVigente(medicion, neu),
+                    profundidadDeNuevo: profundidadDeNuevo(neu, profundidadesCatalogo),
+                  });
                   const distintivos = [
                     esRecauMarca(neu.marca) ? "RECAUCH." : null,
                     neu.reesculturado ? "REESC." : null,
@@ -975,6 +993,7 @@ export default function VehicleLayoutImage({
                   ].filter(Boolean);
                   return (
                     <span className="pointer-events-none px-1 text-center text-[9px] leading-tight text-slate-100">
+                      {nueva && <div className="mx-auto mb-0.5 w-fit rounded bg-emerald-700 px-1 text-[9px] font-black tracking-wide text-emerald-100" title={`Montada nueva el ${m!.fecha_montaje}: profundidad de nuevo del catálogo`}>NUEVA</div>}
                       <div className="font-bold">{neu.marca ?? "—"}</div>
                       <div>{neu.modelo ?? "—"}</div>
                       <div>{neu.medida ?? "—"}{indices ? ` ${indices}` : ""}</div>
@@ -1273,10 +1292,10 @@ export default function VehicleLayoutImage({
       )}
 
       {preguntaOtra && (
-        <Modal title="¿Otra operación en este vehículo?" onClose={() => terminarTrabajo(preguntaOtra.actuadas, preguntaOtra.resumen)}
+        <Modal title="¿Otra operación en este vehículo?" onClose={() => terminarTrabajo(preguntaOtra.actuadas, preguntaOtra.nuevas, preguntaOtra.resumen)}
           footer={
             <>
-              <button onClick={() => terminarTrabajo(preguntaOtra.actuadas, preguntaOtra.resumen)}
+              <button onClick={() => terminarTrabajo(preguntaOtra.actuadas, preguntaOtra.nuevas, preguntaOtra.resumen)}
                 className="rounded border border-slate-600 px-4 py-2 text-sm text-slate-200">No, he terminado</button>
               <button onClick={() => { setPreguntaOtra(null); setPlanAbierto(true); setAccionActiva(null); setSeleccion(null); setMsg(""); }}
                 className="rounded-lg bg-sky-600 px-4 py-2 text-sm font-bold text-white">Sí, otra operación</button>
@@ -1294,25 +1313,49 @@ export default function VehicleLayoutImage({
       )}
 
       {preguntaRevision && onRevisarResto && (() => {
+        const codigo = (pid: string) => posiciones.find((p) => p.id === pid)?.codigo_posicion ?? "—";
+        const nuevas = preguntaRevision.nuevas;
+        const delPlan = preguntaRevision.actuadas.filter((pid) => !nuevas.includes(pid));
         const resto = posiciones.filter((p) => montajePorPosicionId.get(p.id) && !preguntaRevision.actuadas.includes(p.id));
+        // La profundidad de nuevo de cada nueva (los montajes ya vienen recargados tras aplicar).
+        const mmNuevas = nuevas.map((pid) => ({ pid, mm: profundidadDeNuevo(montajePorPosicionId.get(pid)?.neumatico, profundidadesCatalogo) }));
+        const sinCatalogo = mmNuevas.filter((x) => x.mm == null).map((x) => x.pid);
+        const valores = [...new Set(mmNuevas.filter((x) => x.mm != null).map((x) => mmTxt(x.mm!)))];
+        const grupo = (etiqueta: string, cls: string, pids: string[], texto: ReactNode) => (
+          <div className="grid grid-cols-[84px_1fr] gap-2 border-t border-slate-700/60 pt-2">
+            <span><span className={`rounded px-1.5 py-0.5 text-[10px] font-black tracking-wide ${cls}`}>{etiqueta}</span></span>
+            <div>
+              <div className="font-semibold">{pids.length ? pids.join(", ") : "—"}</div>
+              <div className="text-[12px] text-slate-400">{texto}</div>
+            </div>
+          </div>
+        );
         return (
           <Modal title="¿Revisar las demás ruedas?" onClose={() => setPreguntaRevision(null)}
             footer={
               <>
                 <button onClick={() => setPreguntaRevision(null)} className="rounded border border-slate-600 px-4 py-2 text-sm text-slate-200">No, ahora no</button>
-                <button onClick={() => { const a = preguntaRevision.actuadas; setPreguntaRevision(null); onRevisarResto(a); }}
+                <button onClick={() => { const { actuadas, nuevas: n } = preguntaRevision; setPreguntaRevision(null); onRevisarResto(actuadas, n); }}
                   className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white">Sí, hacer la revisión</button>
               </>
             }>
             <div className="space-y-2 text-[13px] text-slate-200">
               <div className="font-semibold text-emerald-300">✔ {preguntaRevision.resumen}</div>
-              <div>
-                ¿Quieres hacer ahora la revisión de las <b>{resto.length}</b> rueda{resto.length === 1 ? "" : "s"} en las que no se ha actuado
-                {resto.length ? <> ({resto.map((p) => p.codigo_posicion).join(", ")})</> : null}?
-              </div>
-              <div className="text-[12px] text-slate-400">
-                Las {preguntaRevision.actuadas.length} del plan entran en la revisión con la profundidad de su ficha; solo hay que medir las demás.
-              </div>
+              <div>En la revisión:</div>
+              {nuevas.length > 0 && grupo("NUEVA", "bg-emerald-800 text-emerald-200", nuevas.map(codigo),
+                <>
+                  {valores.length ? <>entran con <b className="text-slate-100">{valores.join(" / ")} mm</b>, la profundidad de nuevo del catálogo. </> : null}
+                  No hay que medirlas.
+                  {sinCatalogo.length > 0 && (
+                    <div className="text-amber-300">
+                      {sinCatalogo.map(codigo).join(", ")}: su referencia no tiene la profundidad de nuevo en el catálogo, hay que medirla.
+                    </div>
+                  )}
+                </>)}
+              {delPlan.length > 0 && grupo("DEL PLAN", "bg-sky-900 text-sky-200", delPlan.map(codigo),
+                "Movidas o reparadas: entran con la profundidad de su ficha. No hay que medirlas.")}
+              {grupo("A MEDIR", "bg-amber-900/60 text-amber-300", resto.map((p) => p.codigo_posicion),
+                resto.length ? "No se ha actuado en ellas: son las que hay que medir." : "Se ha tocado todo: la revisión se puede guardar directamente.")}
             </div>
           </Modal>
         );

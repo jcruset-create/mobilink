@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { profundidadVigente } from "../utils/profundidad";
+import { profundidadDeNuevo } from "../utils/ruedaNueva";
 import type { Medicion } from "../services/ultimaMedicion";
 import { useSearchParams } from "react-router-dom";
 import {
   listarEmpresas, listarVehiculos, listarPosiciones, listarMontajesVehiculo, obtenerVehiculo,
   crearRevision, guardarDetalleRevision, completarRevision, listarRevisiones, listarDetalleRevision,
   cambiarFechaRevision, cambiarKmRevision, kilometrajeActualVehiculo,
-  listarUltimasMedicionesVehiculo, listarPresionesCatalogoPorModelo, eliminarRevision, leerMinimosDeEmpresa,
+  listarUltimasMedicionesVehiculo, listarPresionesCatalogoPorModelo, listarProfundidadesCatalogoPorModelo, eliminarRevision, leerMinimosDeEmpresa,
 } from "../services/data";
 import { minimoDeLaGoma, SIN_MINIMOS, type MinimosDeEmpresa } from "../services/umbralProfundidad";
 import type { LecturaKmActual } from "../services/data";
@@ -87,6 +88,7 @@ export default function RevisionVehiculo() {
   // Los mínimos de la empresa del vehículo: pintan en rojo la goma que ya está por debajo.
   const [minimos, setMinimos] = useState<MinimosDeEmpresa>(SIN_MINIMOS);
   const [presionesCatalogo, setPresionesCatalogo] = useState<Record<string, number>>({});
+  const [profundidadesCatalogo, setProfundidadesCatalogo] = useState<Record<string, number>>({});
 
   const [searchParams] = useSearchParams();
   // Posiciones en las que se acaba de actuar con el plan de trabajo del plano:
@@ -95,9 +97,16 @@ export default function RevisionVehiculo() {
     () => new Set((searchParams.get("actuadas") ?? "").split(",").map((x) => x.trim()).filter(Boolean)),
     [searchParams],
   );
+  // De esas, en las que se ha montado una goma NUEVA: entran con la
+  // profundidad de nuevo del catálogo, no con la de la goma que había.
+  const nuevas = useMemo(
+    () => new Set((searchParams.get("nuevas") ?? "").split(",").map((x) => x.trim()).filter(Boolean)),
+    [searchParams],
+  );
 
   useEffect(() => {
     listarPresionesCatalogoPorModelo().then(setPresionesCatalogo).catch(() => setPresionesCatalogo({}));
+    listarProfundidadesCatalogoPorModelo().then(setProfundidadesCatalogo).catch(() => setProfundidadesCatalogo({}));
   }, []);
 
   // Deep-link desde "Vehículos disponibles para revisar": ?vehiculo=&empresa=
@@ -373,7 +382,12 @@ export default function RevisionVehiculo() {
         inicial[p.id] = { posicion_id: p.id, neumatico_id: m?.neumatico_id ?? null, ...(presion != null ? { presion_bar: presion } : {}) };
         // Rueda del plan de trabajo: ya se ha actuado sobre ella, entra con la
         // profundidad que tiene su ficha (la nueva, la del corte…).
-        if (m && actuadas.has(p.id) && refs?.ultimaProfundidad != null) {
+        // Rueda NUEVA: la profundidad de nuevo del catálogo. Si el catálogo no
+        // la tiene, se queda vacía y se mide como las demás.
+        if (m && nuevas.has(p.id)) {
+          const mm = profundidadDeNuevo(m.neumatico, profundidadesCatalogo);
+          if (mm != null) inicial[p.id] = { ...inicial[p.id], profundidad_mm: mm, observaciones: "Nueva: profundidad de nuevo del catálogo" };
+        } else if (m && actuadas.has(p.id) && refs?.ultimaProfundidad != null) {
           inicial[p.id] = { ...inicial[p.id], profundidad_mm: refs.ultimaProfundidad, observaciones: "Actuada en el plan de trabajo" };
         }
       });
@@ -565,8 +579,9 @@ export default function RevisionVehiculo() {
 
           {actuadas.size > 0 && (
             <div className="mt-2 rounded border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[12px] text-sky-200">
-              Vienes del plan de trabajo: las {actuadas.size} ruedas en las que se ha actuado
-              ({posiciones.filter((p) => actuadas.has(p.id)).map((p) => p.codigo_posicion).join(", ") || "—"}) entran con la profundidad de su ficha.
+              Vienes del plan de trabajo: las {actuadas.size - [...actuadas].filter((x) => nuevas.has(x)).length} ruedas en las que se ha actuado
+              ({posiciones.filter((p) => actuadas.has(p.id) && !nuevas.has(p.id)).map((p) => p.codigo_posicion).join(", ") || "—"}) entran con la profundidad de su ficha
+              {nuevas.size > 0 && <>, y las {nuevas.size} <b>nuevas</b> ({posiciones.filter((p) => nuevas.has(p.id)).map((p) => p.codigo_posicion).join(", ")}) con la profundidad de nuevo del catálogo</>}.
               Solo hay que medir las demás.
             </div>
           )}
@@ -689,7 +704,9 @@ export default function RevisionVehiculo() {
                   <div className="mb-1 flex items-center justify-between">
                     <span className="text-[13px] font-bold text-sky-300">{p.codigo_posicion}</span>
                     <span className="flex items-center gap-1">
-                      {actuadas.has(p.id) && <span className="rounded-full bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-200">Del plan</span>}
+                      {nuevas.has(p.id)
+                        ? <span className="rounded bg-emerald-700 px-2 py-0.5 text-[10px] font-black tracking-wide text-emerald-100">NUEVA</span>
+                        : actuadas.has(p.id) && <span className="rounded-full bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-200">Del plan</span>}
                       {d.alerta_generada && <span className="rounded-full bg-rose-500/30 px-2 py-0.5 text-[10px] font-bold text-rose-200">Alerta</span>}
                     </span>
                   </div>
@@ -769,8 +786,11 @@ export default function RevisionVehiculo() {
 
                   <div className="grid grid-cols-2 gap-2">
                     <Field label="Profundidad (mm)">
-                      <input type="number" step="0.1" className={inputCls} value={d.profundidad_mm ?? ""} disabled={d.no_accesible || d.neumatico_ausente}
+                      <input type="number" step="0.1" className={`${inputCls} ${nuevas.has(p.id) && d.profundidad_mm != null ? "border-emerald-600 text-emerald-200" : ""}`} value={d.profundidad_mm ?? ""} disabled={d.no_accesible || d.neumatico_ausente}
                         onChange={(e) => set(p.id, { profundidad_mm: e.target.value === "" ? null : Number(e.target.value) })} />
+                      {nuevas.has(p.id) && (profundidadDeNuevo(neu, profundidadesCatalogo) != null
+                        ? <div className="mt-0.5 text-[10px] text-emerald-300">Profundidad de nuevo del catálogo: no hace falta medirla</div>
+                        : <div className="mt-0.5 text-[10px] text-amber-300">Nueva, pero su referencia no tiene la profundidad de nuevo en el catálogo: mídela</div>)}
                     </Field>
                     <Field label="Presión (bar)">
                       <input type="number" step="0.1" className={inputCls} value={d.presion_bar ?? ""} disabled={d.no_accesible || d.neumatico_ausente}
