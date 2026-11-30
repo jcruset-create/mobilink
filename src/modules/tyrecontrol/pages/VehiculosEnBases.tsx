@@ -33,7 +33,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { HelpCircle, Map as IconoMapa, MapPin, Printer, RefreshCw, Route, Truck } from "lucide-react";
 
-import { abrirPendientesEnBasePdf, listarEmpresas, listarRevisionEstado } from "../services/data";
+import { abrirPendientesEnBasePdf, listarRevisionEstado } from "../services/data";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import MapaBaseModal from "../components/MapaBaseModal";
 import { pinesDeLaBase, posicionUtil } from "../services/mapaBase";
 import {
@@ -61,7 +62,7 @@ import {
   tieneRevisionPendiente,
   velocidadCorta,
 } from "../services/presenciaVista";
-import type { Empresa, RevisionEstado } from "../types";
+import type { RevisionEstado } from "../types";
 import { ESTADO_PERIODICIDAD_LABELS } from "../types";
 
 const TONO: Record<EstadoPresencia, string> = {
@@ -74,8 +75,11 @@ const TONO: Record<EstadoPresencia, string> = {
 
 export default function VehiculosEnBases() {
   const navigate = useNavigate();
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
-  const [empresaId, setEmpresaId] = useState("");
+  // La empresa es la activa de la sesión: se elige al entrar en TyreControl y
+  // se cambia en la cabecera. Esta pantalla ya no tiene desplegable propio ni
+  // arranca en «la primera de la lista», que era como se abría en ABRIL
+  // LOGISTIC estando en otra.
+  const { empresaId } = useEmpresaActiva();
   const [datos, setDatos] = useState<PresenciaBases | null>(null);
   const [revisiones, setRevisiones] = useState<Map<string, RevisionEstado>>(new Map());
   const [baseSel, setBaseSel] = useState<string | null>(null);
@@ -87,15 +91,18 @@ export default function VehiculosEnBases() {
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
 
-  // Un administrador ve la suya; un super-admin puede cambiar de cliente.
-  useEffect(() => {
-    listarEmpresas()
-      .then((e) => {
-        setEmpresas(e);
-        if (e.length) setEmpresaId((actual) => actual || e[0].id);
-      })
-      .catch((e) => setError(e.message));
-  }, []);
+  // Al cambiar de empresa en la cabecera, la base elegida y el mapa abierto
+  // eran de la anterior: se sueltan. Antes lo hacía el `onChange` del
+  // desplegable; se ajusta durante el render, que es el patrón de React para
+  // «estado que sigue a una prop», no en un efecto.
+  const [empresaVista, setEmpresaVista] = useState(empresaId);
+  if (empresaVista !== empresaId) {
+    setEmpresaVista(empresaId);
+    setBaseSel(null);
+    setMapaDe(null);
+    setDatos(null);
+    setMsg("");
+  }
 
   const cargar = useCallback(async () => {
     if (!empresaId) return;
@@ -375,22 +382,6 @@ export default function VehiculosEnBases() {
           </p>
         </div>
         <div className="flex items-end gap-2">
-          {empresas.length > 1 && (
-            <select
-              value={empresaId}
-              onChange={(e) => {
-                setEmpresaId(e.target.value);
-                setBaseSel(null);
-              }}
-              className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm text-slate-200"
-            >
-              {empresas.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.nombre}
-                </option>
-              ))}
-            </select>
-          )}
           <button
             onClick={imprimir}
             disabled={imprimiendo || !empresaId}

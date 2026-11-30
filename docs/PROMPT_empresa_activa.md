@@ -59,7 +59,9 @@ respuesta es hacer perder un clic a todo el mundo todos los días.
 
 ---
 
-## 2. Decisiones
+## 2. Decisiones — DECIDIDO (30/11/2026)
+
+Las cuatro confirmadas por Jordi: «sí a todo».
 
 ### 2.1 Pregunta en cada entrada, con la última preseleccionada
 
@@ -140,9 +142,15 @@ empresas ni a tener su propio `empresaId`**: lo pide al contexto.
 
 ### 3.2 Dónde se guarda
 
-`sessionStorage` por usuario (`tc:empresa-activa:<userId>`) para la sesión en
-curso, y `localStorage` para recordar la última y preseleccionarla. Por
-usuario: dos personas en el mismo navegador no se heredan la empresa.
+Una **cookie de sesión** por usuario (`tc_empresa_activa_<userId>`) para la
+sesión en curso, y `localStorage` para recordar la última y preseleccionarla.
+Por usuario: dos personas en el mismo navegador no se heredan la empresa.
+
+*Cambió al construirlo.* El plan decía `sessionStorage`, pero es **por
+pestaña**: abrir una ficha en pestaña nueva volvería a preguntar, y se abre
+una ficha en pestaña nueva veinte veces al día. La cookie de sesión la
+comparten todas las pestañas y muere al cerrar el navegador, que es
+exactamente «una sesión».
 
 ### 3.3 El guardia
 
@@ -150,11 +158,36 @@ El layout de TyreControl (`layouts/TyreLayout.tsx`) no renderiza el contenido
 hasta que hay empresa activa. Mientras no la haya, el diálogo. Sin cerrar
 posible salvo «Salir».
 
+### 3.3 bis El guardia falla ABIERTO
+
+Esto es comodidad de interfaz, no seguridad (la seguridad es del servidor).
+Si la lista de empresas no carga, tarda más de ocho segundos o no hay
+usuario, **no se bloquea nada**: cada pantalla sigue como hasta ahora. Un
+guardia que puede dejar fuera a todo el mundo por una petición colgada es
+peor que no tener guardia.
+
 ### 3.4 La URL
 
 Se mantiene `?empresa=` **solo como entrada**: al llegar con una distinta,
 2.3. Las pantallas dejan de escribirla al cambiar de filtro, porque ya no hay
 selector que cambiar.
+
+*Cambió al construirlo.* Lo vigila un envoltorio por pantalla
+(`ConEmpresaActiva`), no el layout. Las pantallas sin convertir usan ese
+mismo `?empresa=` como su propio selector y lo escriben al cambiar de empresa
+en su desplegable: vigilarlo desde el layout las bloquearía con un aviso cada
+vez que alguien usa el desplegable de siempre.
+
+Una empresa que no está en la lista del usuario se quita de la URL sin decir
+nada: su id no debe servir ni para confirmar que existe.
+
+### 3.5 Sin última usada, nada premarcado
+
+*Salió al probarlo.* La primera versión del diálogo marcaba la primera de la
+lista cuando no había «última usada», y un Intro despistado entraba en ella:
+el mismo «coge la primera por orden alfabético» que se venía a quitar, con
+otro disfraz. Ahora sin última no hay ninguna marcada y «Entrar» está
+desactivado; escribir «mob» e Intro sí entra en la que se está viendo.
 
 ---
 
@@ -170,6 +203,29 @@ convertidas (`Vehículos en bases` y `Kilómetros por vehículo`), se prueba, y
 el resto después. Un PR que toca 26 pantallas de golpe no se puede revisar.
 
 ---
+
+### Estado de las entregas
+
+| Entrega | Qué | Estado |
+|---|---|---|
+| 1 | Contexto, diálogo de entrada, chip de cabecera, aviso de enlace ajeno. Convertidas: **Vehículos en bases** y **Kilómetros por vehículo** | hecha |
+| 2 | Las otras ~24 pantallas, una a una | pendiente |
+
+**Mientras dure la entrega 2**, las pantallas sin convertir conservan su
+desplegable y su comportamiento de siempre: arrancan en la primera de la
+lista, no en la activa. La cabecera dice la verdad solo para las convertidas.
+Es el precio de no tocar 26 pantallas de golpe, y hay que saberlo.
+
+### La cabecera ya iba justa
+
+Al medirla para meter el chip salió que **la del super-admin ya estaba rota
+por debajo de 1536 px**: a 1280 medía 107 px de alto —el doble— y a 1024
+«Salir» quedaba fuera de pantalla. Son los dieciséis iconos de acceso rápido.
+
+No se ha rehecho; se ha comprobado que con el chip **no queda peor en ningún
+ancho** (14 anchos de 390 a 2000 px, con nombre de empresa corto y largo), y
+de paso queda mejor por debajo de 1440: 53 px siempre. En móvil sigue cortada
+como antes. Arreglarla del todo es otro trabajo.
 
 ## 5. Criterios de aceptación
 

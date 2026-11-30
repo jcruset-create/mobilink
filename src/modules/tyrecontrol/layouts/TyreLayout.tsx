@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useNavigate, useLocation } from "react-router-dom";
-import { Menu, LogOut, Home, ChevronDown, ChevronRight, Search, X } from "lucide-react";
+import { Menu, LogOut, Home, ChevronDown, ChevronRight, Search, X, Building2 } from "lucide-react";
 import { useTyreAuth } from "../contexts/TyreAuthContext";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
+import ElegirEmpresa from "../components/ElegirEmpresa";
 import { NAV, agruparNav, buscarEnMenu, grupoDeRuta, navVisible, siempreVisibles, type GrupoKey, type NavItem } from "../config/navigation";
 import { PERFIL_CLIENTE_LABELS, ROL_LABELS, perfilClienteDe } from "../types";
 import CampanaAvisos from "../components/CampanaAvisos";
@@ -15,6 +17,8 @@ const CLAVE_MENU = "tc-menu-grupos-abiertos";
 
 export default function TyreLayout() {
   const { perfil, pantallas, signOut } = useTyreAuth();
+  // La empresa activa de la sesión. Ver contexts/EmpresaActivaContext.tsx.
+  const activa = useEmpresaActiva();
   const navigate = useNavigate();
   const location = useLocation();
   const [open, setOpen] = useState(false);
@@ -133,6 +137,16 @@ export default function TyreLayout() {
     activo?.scrollIntoView({ block: "nearest" });
   }, [location.pathname]);
 
+  /*
+   * ¿Va el chip de la empresa en la cabecera? Solo para quien ve más de una.
+   *
+   * TODO lo que la cabecera hace distinto cuelga de esto, y a propósito: sin
+   * chip, las clases son exactamente las de antes. La cabecera ya iba justa
+   * —en el móvil se corta desde antes de este cambio— y no se toca nada de
+   * quien no gana nada con ello.
+   */
+  const conChip = activa.fase === "lista" && activa.puedeCambiar;
+
   async function handleSignOut() {
     await signOut();
     navigate("/tyrecontrol/login", { replace: true });
@@ -148,13 +162,18 @@ export default function TyreLayout() {
      */
     <div className="tc-layout flex h-screen h-dvh flex-col overflow-hidden bg-slate-900 text-slate-100">
       {/* Topbar */}
-      <header className="no-imprimir z-30 flex shrink-0 items-center justify-between border-b border-slate-700 bg-slate-900/95 px-3 py-2 backdrop-blur">
+      <header className={`no-imprimir z-30 flex shrink-0 items-center justify-between border-b border-slate-700 bg-slate-900/95 px-3 py-2 backdrop-blur ${conChip ? "gap-2" : ""}`}>
         <div className="flex items-center gap-2 md:gap-3">
           <button className="rounded-lg p-1.5 hover:bg-slate-800 md:hidden" onClick={() => setOpen((v) => !v)}>
             <Menu className="h-5 w-5" />
           </button>
           <img src="/tyrecontrol-emblem.png" alt="" className="h-9 w-auto" />
-          <span className="whitespace-nowrap text-sm font-black leading-none">
+          {/* Con chip, el rótulo solo en pantallas anchas (1700 px: a 1536,
+              con el nombre del usuario ya de vuelta, una empresa de nombre
+              largo no cabía por diez píxeles): entre el nombre
+              del programa —que ya dice el emblema— y la empresa en la que se
+              está trabajando, manda la empresa. */}
+          <span className={`whitespace-nowrap text-sm font-black leading-none ${conChip ? "hidden min-[1700px]:inline" : ""}`}>
             <span className="text-white">Mobi</span>
             <span className="text-blue-400">link</span>{" "}
             <span className="text-green-400">Tyre</span>
@@ -163,15 +182,67 @@ export default function TyreLayout() {
           {/* Versión del panel y commit desplegado. El segundo es el que dice
               de verdad si un arreglo ha llegado a producción. */}
           <VersionDesplegada className="hidden sm:inline" />
+          {/* La empresa activa: una sola para todas las pantallas, y este es
+              el ÚNICO sitio donde se cambia. Solo para quien ve más de una;
+              a quien tiene una sola ya se le enseña junto a su nombre. */}
+          {conChip && (
+            <button
+              type="button"
+              onClick={activa.abrirCambio}
+              aria-label="Cambiar de empresa"
+              title={`Trabajando en ${activa.empresa?.nombre ?? "—"} — pulsa para cambiar de empresa en todas las pantallas`}
+              className="flex shrink-0 items-center gap-2 rounded-lg border border-sky-600 bg-sky-500/15 px-2.5 py-0.5 text-left hover:bg-sky-500/25"
+            >
+              {/*
+                * El chip NO encoge (`shrink-0`): mide lo que mide en cada
+                * tramo de pantalla, y el nombre se corta con puntos
+                * suspensivos a partir de un ancho fijo. Hubo dos versiones
+                * antes y las dos rompían la cabecera:
+                *
+                *  · Dejándolo encoger, la etiqueta se partía en dos líneas,
+                *    la cabecera crecía y el nombre del usuario de al lado se
+                *    quedaba en cinco.
+                *  · Poniendo rígido el grupo de la derecha para que cediera
+                *    solo el nombre, «Salir» se iba de la pantalla a 768 px,
+                *    donde antes cabía: ese grupo se ajusta encogiendo un par
+                *    de píxeles los iconos de acceso rápido, y hay que
+                *    dejarle hacerlo.
+                *
+                * `py-0.5` y no `py-1`: con dos líneas dentro, un píxel más
+                * hace crecer la cabecera entera.
+                */}
+              <Building2 className="h-4 w-4 shrink-0 text-sky-300" />
+              <span className="leading-tight">
+                <span className="hidden whitespace-nowrap text-[9px] font-bold uppercase tracking-wider text-slate-400 sm:block">Trabajando en</span>
+                {/* Los tramos NO se solapan (`max-sm`, `sm:max-xl`…) a
+                    propósito: escritos como `sm:… xl:… min-[1800px]:…`, la
+                    regla de 1800 perdía contra la de `xl` por el orden en la
+                    hoja de estilos y el nombre se quedaba corto en pantallas
+                    grandes sin que nada avisara. */}
+                <span className="block truncate text-[13px] font-extrabold text-slate-100 max-sm:max-w-[5.5rem] sm:max-xl:max-w-[8.5rem] xl:max-[1899px]:max-w-[11rem] min-[1900px]:max-w-[18rem]">
+                  {activa.empresa?.nombre ?? "—"}
+                </span>
+              </span>
+              {/* «Cambiar» solo desde `xl`: por debajo la cabecera del
+                  super-admin ya no cabe hoy —dieciséis iconos— y cada píxel
+                  que se añade empuja «Salir» más fuera. El chip entero es el
+                  botón, con o sin la palabra. */}
+              <span className="hidden shrink-0 whitespace-nowrap border-l border-sky-500/40 pl-2 text-[11px] font-bold text-sky-300 xl:inline">Cambiar</span>
+            </button>
+          )}
+          {/* El dibujo es adorno: con chip, solo cuando sobra pantalla. */}
           <img
             src="/tyrecontrol-features.png"
             alt="Flotas, neumáticos, mantenimiento, informes"
-            className="ml-2 hidden h-7 w-auto lg:block"
+            className={`ml-2 hidden h-7 w-auto ${conChip ? "min-[1900px]:block" : "lg:block"}`}
           />
         </div>
         <div className="flex items-center gap-3">
           <CampanaAvisos />
-          <div className="hidden text-right sm:block">
+          {/* Con chip, el nombre de quien ha entrado solo en pantallas anchas
+              y sin partirse en líneas: la empresa en la que se trabaja pesa
+              más que el nombre de uno mismo. */}
+          <div className={`hidden text-right ${conChip ? "whitespace-nowrap 2xl:block" : "sm:block"}`}>
             <div className="text-[12px] font-semibold leading-tight">👤 {perfil?.nombre}</div>
             <div className="text-[10px] text-slate-400">
               {perfil?.es_superadmin ? "Super-admin" : perfil ? (perfilClienteDe(perfil) ? PERFIL_CLIENTE_LABELS[perfilClienteDe(perfil)!] : ROL_LABELS[perfil.rol]) : ""}
@@ -293,11 +364,38 @@ export default function TyreLayout() {
             <div className="max-w-md rounded-2xl border border-amber-500/40 bg-amber-500/10 p-6 text-sm text-amber-300">
               No tienes acceso a esta pantalla. Contacta con un administrador.
             </div>
+          ) : activa.fase === "cargando" ? (
+            <div className="p-6 text-sm text-slate-400">Cargando…</div>
+          ) : activa.fase === "preguntar" ? (
+            // Sin empresa no se entra: ninguna pantalla se pinta hasta elegir.
+            // La cabecera sigue ahí, con «Salir», por si no era esto lo que
+            // se quería abrir.
+            <div className="flex justify-center px-2 pt-6 sm:pt-12">
+              <ElegirEmpresa
+                empresas={activa.empresas}
+                marcada={activa.ultima}
+                onElegir={activa.elegir}
+              />
+            </div>
           ) : (
             <Outlet />
           )}
         </main>
       </div>
+
+      {/* Cambiar de empresa desde la cabecera. Aquí sí se puede cancelar:
+          ya hay una empresa, y cancelar es quedarse en ella. */}
+      {activa.cambiando && (
+        <div className="no-imprimir fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-4 pt-[10vh]">
+          <ElegirEmpresa
+            empresas={activa.empresas}
+            marcada={activa.empresaId || activa.ultima}
+            actual={activa.empresaId}
+            onElegir={activa.elegir}
+            onCancelar={activa.cerrarCambio}
+          />
+        </div>
+      )}
 
       {/* Asistente: acompaña a todo el módulo, sin ocupar sitio en las pantallas. */}
       <AsistenteChat />
