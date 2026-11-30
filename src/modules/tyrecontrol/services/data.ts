@@ -2121,6 +2121,10 @@ async function abrirPdfDelServidor(ruta: string, nombre: string): Promise<void> 
 export const abrirInformeRevisionPdf = (revisionId: string) =>
   abrirPdfDelServidor(`/api/tyrecontrol/informes/revision/${encodeURIComponent(revisionId)}/pdf`, "revision.pdf");
 
+/** El informe completo de una intervención: planos antes/después, operaciones, servicios y firmas. */
+export const abrirInformeIntervencionPdf = (intervencionId: string) =>
+  abrirPdfDelServidor(`/api/tyrecontrol/informes/intervencion/${encodeURIComponent(intervencionId)}/pdf`, "informe-intervencion.pdf");
+
 /** Los informes completos de todas las revisiones de un operario en un día. */
 export const abrirInformesDelDiaPdf = (p: { tecnicoId: string; fecha: string; empresaId?: string | null; nombre?: string }) =>
   abrirPdfDelServidor(`/api/tyrecontrol/informes/revisiones-dia/pdf?${new URLSearchParams({
