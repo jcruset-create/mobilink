@@ -59,6 +59,7 @@ import { entregaInsaDelPdf } from "./documentos/entregaInsa.ts";
 import { lineasDelPdf } from "./documentos/lineas.ts";
 import { normalizarNif, type EntregaInsa } from "./domain/insa.ts";
 import { normalizarNumero } from "./domain/numero.ts";
+import { telefonoDeLasNotas } from "./domain/observaciones.ts";
 import { ErrorRecepciones } from "./errors.ts";
 import * as repo from "./repository.ts";
 import * as servicio from "./service.ts";
@@ -691,6 +692,13 @@ export async function reprocesar(ctx: { empresaId: string }, correoId: string, a
       // quién viene ni se puede sellar al recibir. Se avisa a recepción para
       // que lo suba a mano, en vez de esperar a que alguien mire la bandeja.
       if (avisoPdf) await servicio.avisarDeAlbaranSinPdf(ctxSistema, albaran.id);
+      // Si el papel no ha dado el móvil del aviso —no llegó, o no lo traía—,
+      // se busca en las notas que el proveedor escribió en el correo: las de
+      // este albarán y las de sus pedidos. Nunca pisa uno que ya haya.
+      await movilDeLasNotasSiFalta(ctx.empresaId, albaran.id, [
+        ...a.lineas.map((l) => l.descripcion),
+        ...lineasPedido.map((l) => l.descripcionProveedor),
+      ]);
       const nota = deducido
         ? `El pedido ${pedido.numeroProveedor} no existía: se ha deducido de este albarán y las cantidades pedidas son provisionales.`
         : adicionales.length > 0 || faltan.length > 0
@@ -754,6 +762,19 @@ async function adjuntarOriginalSiFalta(ctx: servicio.Contexto, albaranId: string
     return null;
   } catch (e) {
     return `No se ha podido descargar el PDF del albarán: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+/** Apunta en el albarán el móvil de las notas del correo, si no tiene ya uno. */
+async function movilDeLasNotasSiFalta(empresaId: string, albaranId: string, descripciones: (string | null)[]): Promise<void> {
+  try {
+    const actual = await repo.albaranPorId(empresaId, albaranId);
+    if (!actual || actual.telefonoContacto) return;
+    const telefono = telefonoDeLasNotas(descripciones);
+    if (telefono) await repo.anotarObservacionesAlbaran(empresaId, albaranId, { texto: null, telefono });
+  } catch (e) {
+    // Es un extra: que falle no puede dejar el correo a medias.
+    console.error("[Recepciones] no se ha podido leer el móvil de las notas del correo:", (e as Error).message);
   }
 }
 

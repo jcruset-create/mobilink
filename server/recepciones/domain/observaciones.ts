@@ -339,3 +339,29 @@ export function observacionesDelAlbaran(todas: readonly FilaPdf[]): string[] {
   }
   return salida;
 }
+
+/**
+ * Un móvil apuntado en las notas del correo: lo que el proveedor escribe en la
+ * celda del artículo («pedido custodia», «PEDRO 610473077») y que el lector
+ * deja dentro de la descripción.
+ *
+ * Es la segunda fuente del móvil del aviso, para cuando el PDF del albarán no
+ * llega. Más estricta que `MOVIL`: el número no puede venir pegado a otra
+ * cifra, porque una descripción lleva medidas y códigos («315/80X22.5»,
+ * «152K148», un EAN de trece cifras) y un trozo de ésos no es un teléfono. Y
+ * sólo vale si TODAS las notas apuntan al mismo móvil: dos distintos es que
+ * no se sabe a quién avisar, y entonces no se elige.
+ */
+const MOVIL_SUELTO = /(?<![\d/.,])(?:\+?34[\s.-]?)?([67](?:[\s.-]?\d){8})(?![\d.,])/g;
+
+export function telefonoDeLasNotas(descripciones: readonly (string | null | undefined)[]): string | null {
+  const vistos = new Set<string>();
+  for (const d of descripciones) {
+    if (!d) continue;
+    for (const m of d.matchAll(MOVIL_SUELTO)) {
+      const t = soloDigitos(m[1]);
+      if (t.length === 9) vistos.add(t);
+    }
+  }
+  return vistos.size === 1 ? [...vistos][0] : null;
+}
