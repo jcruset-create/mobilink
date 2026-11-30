@@ -8,7 +8,7 @@ import {
   validarMensaje,
   type MensajeOperario,
 } from "../mensajesOperario";
-import { cargarMensajesOperario, enviarMensajeOperario } from "../mensajesOperarioApi";
+import { cargarConApp, cargarMensajesOperario, enviarMensajeOperario } from "../mensajesOperarioApi";
 import { loadTechsFromBackend } from "../workshopApi";
 import { DEFAULT_WORKSHOP_ID, getWorkshopById, normalizeWorkshopId } from "../workshops";
 import type { Tech } from "../workshopTypes";
@@ -47,6 +47,8 @@ export default function MensajesPage() {
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
+  // Quién tiene la app del taller (null: no se sabe, no se avisa).
+  const [conApp, setConApp] = useState<Set<string> | null>(null);
 
   const recargar = useCallback(async () => {
     try {
@@ -60,6 +62,7 @@ export default function MensajesPage() {
     void loadTechsFromBackend()
       .then((t) => setTechs((t as Tech[]).filter((x) => x?.name && (x as any).activo !== false)))
       .catch(() => setTechs([]));
+    void cargarConApp().then((l) => setConApp(l ? new Set(l) : null));
     void recargar();
     // Los «leído» llegan solos: se refresca cada 20 s.
     const t = window.setInterval(() => void recargar(), 20_000);
@@ -108,6 +111,9 @@ export default function MensajesPage() {
   }
 
   const cuantos = todos ? delTaller.length : para.length;
+  const sinApp = conApp
+    ? (todos ? delTaller.map((t) => t.name) : para).filter((n) => !conApp.has(n))
+    : [];
 
   return (
     <div className="min-h-full bg-slate-900 p-4 text-slate-100">
@@ -138,6 +144,7 @@ export default function MensajesPage() {
                     } ${todos ? "opacity-50" : ""}`}
                   >
                     {t.name}
+                    {conApp && !conApp.has(t.name) && <span title="No tiene la app del taller"> 📵</span>}
                   </button>
                 );
               })}
@@ -201,6 +208,13 @@ export default function MensajesPage() {
             <p className="mt-1 text-[11px] text-slate-500">
               Urgente: suena como alarma, se repite hasta que lo abren y pide «Recibido».
             </p>
+
+            {sinApp.length > 0 && (
+              <div className="mt-3 rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm text-slate-300">
+                📵 {sinApp.join(", ")} {sinApp.length === 1 ? "no tiene" : "no tienen"} la app del taller: no le{sinApp.length === 1 ? "" : "s"} llegará.
+                Avísale{sinApp.length === 1 ? "" : "s"} de palabra.
+              </div>
+            )}
 
             {error && <div className="mt-3 rounded-lg border border-rose-800 bg-rose-950/40 px-3 py-2 text-sm text-rose-300">{error}</div>}
             {aviso && <div className="mt-3 rounded-lg border border-emerald-800 bg-emerald-950/40 px-3 py-2 text-sm text-emerald-300">{aviso}</div>}

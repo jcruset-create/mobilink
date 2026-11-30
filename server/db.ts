@@ -1600,6 +1600,9 @@ export async function initDb() {
     -- ("fcmToken"): el mismo técnico puede llevar las dos apps y cada aviso
     -- tiene que llegar a la suya.
     ALTER TABLE techs ADD COLUMN IF NOT EXISTS "tallerFcmToken" TEXT;
+    -- Última vez que la app del taller preguntó por sus avisos: con esto se
+    -- sabe quién tiene la app y a quién hay que avisar de palabra.
+    ALTER TABLE techs ADD COLUMN IF NOT EXISTS "tallerAppVistoAtMs" BIGINT;
 
     CREATE TABLE IF NOT EXISTS vacaciones_config (
       id                 SERIAL PRIMARY KEY,

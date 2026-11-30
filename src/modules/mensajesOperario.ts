@@ -19,6 +19,8 @@ export type DestinoMensaje = {
   techName: string;
   entregadoAtMs: number | null;
   leidoAtMs: number | null;
+  /** Si tiene la app del taller. Sin dato: sí. */
+  tieneApp?: boolean;
 };
 
 export type MensajeOperario = {
@@ -79,6 +81,7 @@ export function nuevosEnTrabajo(
 export function estadoDeDestino(d: DestinoMensaje, hora: (ms: number) => string): { texto: string; leido: boolean } {
   if (d.leidoAtMs) return { texto: `✓✓ ${d.techName} ${hora(d.leidoAtMs)}`, leido: true };
   if (d.entregadoAtMs) return { texto: `✓ ${d.techName} sin leer`, leido: false };
+  if (d.tieneApp === false) return { texto: `📵 ${d.techName} sin app: avísale de palabra`, leido: false };
   return { texto: `○ ${d.techName} sin abrir la app`, leido: false };
 }
 

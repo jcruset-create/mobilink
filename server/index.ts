@@ -227,7 +227,7 @@ import { TIPO_SALIDA, esMotivoDeSalida, pasoDeSalida, validarSalida } from "../s
 import { pasoDeOtfGps, otfSigueEnCurso } from "../src/modules/seguimientoOtf.ts";
 import { normalizarBloqueos } from "../src/modules/bloqueosDeArea.ts";
 import { destinatarios as destinatariosMensaje, nombresDe, nuevosEnTrabajo, validarMensaje } from "../src/modules/mensajesOperario.ts";
-import { debeReavisar, type AvisoTrabajo } from "../src/modules/avisoTrabajo.ts";
+import { debeReavisar, tieneAppTaller, type AvisoTrabajo } from "../src/modules/avisoTrabajo.ts";
 import { AJUSTES_POR_DEFECTO, normalizarAjustes, type AjustesWorkplanner } from "../src/modules/ajustesWorkplanner.ts";
 import { siguienteReferencia } from "./cobros/referencias.ts";
 import { saveCaptureAnalysis, reconcileCaptureAiStatus } from "./core/whatsappCapture.ts";
@@ -1496,6 +1496,7 @@ function filaAviso(r: any): AvisoTrabajo {
     vistoAtMs: r.vistoAtMs != null ? Number(r.vistoAtMs) : null,
     reenvios: Number(r.reenvios ?? 0),
     ultimoAvisoAtMs: Number(r.ultimoAvisoAtMs),
+    tieneApp: tieneAppTaller(r.tallerFcmToken, r.tallerAppVistoAtMs, Date.now()),
   };
 }
 
@@ -1510,8 +1511,10 @@ async function vigilarAvisosTrabajo() {
   vigilarAvisosRunning = true;
   try {
     const r = await db.query(
-      `SELECT a.*, j.status, j."assignedNames", j.plate, j."quickEntryLabel", j.template, j.id
+      `SELECT a.*, j.status, j."assignedNames", j.plate, j."quickEntryLabel", j.template, j.id,
+              t."tallerFcmToken", t."tallerAppVistoAtMs"
          FROM avisos_trabajo a JOIN jobs j ON j.id = a."jobId"
+         LEFT JOIN techs t ON t.name = a."techName"
         WHERE a."vistoAtMs" IS NULL AND j.status = 'activo' AND a."avisadoAtMs" > $1`,
       [Date.now() - 6 * 60 * 60 * 1000]
     );
@@ -4420,8 +4423,9 @@ async function mensajesConDestinos(where: string, params: unknown[]) {
   const ids = m.rows.map((r: any) => Number(r.id));
   const d = ids.length
     ? await db.query(
-        `SELECT "mensajeId", "techName", "entregadoAtMs", "leidoAtMs" FROM mensajes_operario_destino
-          WHERE "mensajeId" = ANY($1) ORDER BY "techName"`,
+        `SELECT d."mensajeId", d."techName", d."entregadoAtMs", d."leidoAtMs", t."tallerFcmToken", t."tallerAppVistoAtMs"
+           FROM mensajes_operario_destino d LEFT JOIN techs t ON t.name = d."techName"
+          WHERE d."mensajeId" = ANY($1) ORDER BY d."techName"`,
         [ids]
       )
     : { rows: [] as any[] };
@@ -4438,9 +4442,22 @@ async function mensajesConDestinos(where: string, params: unknown[]) {
         techName: x.techName,
         entregadoAtMs: x.entregadoAtMs != null ? Number(x.entregadoAtMs) : null,
         leidoAtMs: x.leidoAtMs != null ? Number(x.leidoAtMs) : null,
+        tieneApp: tieneAppTaller(x.tallerFcmToken, x.tallerAppVistoAtMs, Date.now()),
       })),
   }));
 }
+
+// Oficina: quién tiene la app del taller, para avisar al elegir destinatarios.
+app.get("/api/mensajes-operario/con-app", requireSupervisorRole, async (_req, res) => {
+  try {
+    const r = await db.query(`SELECT name, "tallerFcmToken", "tallerAppVistoAtMs" FROM techs WHERE activo IS NOT FALSE`);
+    const ahora = Date.now();
+    res.json(r.rows.filter((t: any) => tieneAppTaller(t.tallerFcmToken, t.tallerAppVistoAtMs, ahora)).map((t: any) => t.name));
+  } catch (e) {
+    console.error("GET /api/mensajes-operario/con-app error:", e);
+    res.json([]);
+  }
+});
 
 // Oficina: enviar un mensaje a uno, a varios o a todos los del taller.
 app.post("/api/mensajes-operario", requireSupervisorRole, async (req, res) => {
@@ -4497,6 +4514,8 @@ app.get("/api/mensajes-operario", requireSupervisorRole, async (req, res) => {
 app.get("/api/taller-operator/mensajes", requireTallerOperator, async (req, res) => {
   try {
     const { techName } = (req as any).roadsideOperator as { techName: string };
+    // La app pregunta cada 15 s: con esto se sabe que este técnico la tiene.
+    await db.query(`UPDATE techs SET "tallerAppVistoAtMs" = $2 WHERE name = $1`, [techName, Date.now()]);
     await db.query(
       `UPDATE mensajes_operario_destino SET "entregadoAtMs" = $2
         WHERE "techName" = $1 AND "entregadoAtMs" IS NULL`,
@@ -4571,7 +4590,10 @@ app.post("/api/taller-operator/jobs/:id/visto", requireTallerOperator, async (re
 app.get("/api/avisos-trabajo", exigirCredencial(requirePanelRole), async (_req, res) => {
   try {
     const r = await db.query(
-      `SELECT a.* FROM avisos_trabajo a JOIN jobs j ON j.id = a."jobId" WHERE j.status = 'activo'`
+      `SELECT a.*, t."tallerFcmToken", t."tallerAppVistoAtMs"
+         FROM avisos_trabajo a JOIN jobs j ON j.id = a."jobId"
+         LEFT JOIN techs t ON t.name = a."techName"
+        WHERE j.status = 'activo'`
     );
     res.json(r.rows.map(filaAviso));
   } catch (e) {

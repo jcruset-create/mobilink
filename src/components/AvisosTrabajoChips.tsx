@@ -53,6 +53,14 @@ const TONO: Record<string, string> = {
   visto: "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
   espera: "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300",
   tarde: "border-red-500/60 bg-red-500/15 text-red-700 dark:text-red-300",
+  sinapp: "border-slate-400/60 bg-slate-400/15 text-slate-600 dark:text-slate-300",
+};
+
+const AYUDA: Record<string, string> = {
+  visto: "Pulsó «Ver la tarea» en la app",
+  espera: "La app está sonando hasta que pulse «Ver la tarea»",
+  tarde: "Lleva más de 10 minutos sin verlo en la app",
+  sinapp: "No tiene la app del taller en ningún móvil: hay que avisarle de palabra",
 };
 
 export default function AvisosTrabajoChips({
@@ -93,11 +101,11 @@ export default function AvisosTrabajoChips({
           <span key={a.techName} className="inline-flex items-center gap-1">
             <span
               className={`rounded-full border px-2 py-0.5 font-semibold ${grande ? "text-sm" : "text-[11px]"} ${TONO[e.tono]}`}
-              title={a.vistoAtMs ? "Pulsó «Ver la tarea» en la app" : "La app está sonando hasta que pulse «Ver la tarea»"}
+              title={AYUDA[e.tono]}
             >
               {e.texto}
             </span>
-            {conBoton && !a.vistoAtMs && (
+            {conBoton && !a.vistoAtMs && a.tieneApp !== false && (
               <button
                 type="button"
                 disabled={enviando === a.techName}

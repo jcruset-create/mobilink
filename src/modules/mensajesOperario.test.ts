@@ -47,6 +47,7 @@ describe("estadoDeDestino y nombresDe", () => {
     expect(estadoDeDestino({ techName: "José", entregadoAtMs: 1, leidoAtMs: 2 }, h)).toEqual({ texto: "✓✓ José 16:43", leido: true });
     expect(estadoDeDestino({ techName: "Iván", entregadoAtMs: 1, leidoAtMs: null }, h).texto).toBe("✓ Iván sin leer");
     expect(estadoDeDestino({ techName: "David", entregadoAtMs: null, leidoAtMs: null }, h).texto).toBe("○ David sin abrir la app");
+    expect(estadoDeDestino({ techName: "David", entregadoAtMs: null, leidoAtMs: null, tieneApp: false }, h).texto).toBe("📵 David sin app: avísale de palabra");
   });
   it("lee la columna en texto o en array", () => {
     expect(nombresDe('["José","Iván"]')).toEqual(["José", "Iván"]);
