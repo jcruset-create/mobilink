@@ -173,26 +173,26 @@ export default function TyreControlApp() {
               <Route path="delegaciones" element={<Delegaciones />} />
               <Route path="usuarios" element={<Usuarios />} />
               <Route path="vehiculos" element={<Vehiculos />} />
-              <Route path="conciliacion-telematica" element={<ConciliacionTelematica />} />
+              <Route path="conciliacion-telematica" element={<ConEmpresaActiva><ConciliacionTelematica /></ConEmpresaActiva>} />
               {/* Convertida a la empresa activa: sin desplegable propio. */}
               <Route path="ranking-kilometraje" element={<ConEmpresaActiva><RankingKilometraje /></ConEmpresaActiva>} />
-              <Route path="km-flota" element={<KmFlota />} />
-              <Route path="por-donde-ruedan" element={<PorDondeRuedan />} />
-              <Route path="control-tacografos" element={<ControlTacografos />} />
-              <Route path="propuestas-medida" element={<PropuestasMedida />} />
+              <Route path="km-flota" element={<ConEmpresaActiva><KmFlota /></ConEmpresaActiva>} />
+              <Route path="por-donde-ruedan" element={<ConEmpresaActiva><PorDondeRuedan /></ConEmpresaActiva>} />
+              <Route path="control-tacografos" element={<ConEmpresaActiva><ControlTacografos /></ConEmpresaActiva>} />
+              <Route path="propuestas-medida" element={<ConEmpresaActiva><PropuestasMedida /></ConEmpresaActiva>} />
               <Route path="tipos-incidencia" element={<TiposIncidencia />} />
               <Route path="plantillas-mantenimiento" element={<PlantillasMantenimiento />} />
               <Route path="lotes-revision" element={<LotesRevision />} />
               <Route path="neumaticos" element={<Neumaticos />} />
               <Route path="neumaticos/:id" element={<NeumaticoDetalle />} />
-              <Route path="almacen-usados" element={<AlmacenUsados />} />
+              <Route path="almacen-usados" element={<ConEmpresaActiva><AlmacenUsados /></ConEmpresaActiva>} />
               <Route path="autorizaciones" element={<Autorizaciones />} />
               <Route path="enlace-almacen" element={<EnlaceAlmacen />} />
               <Route path="medidas-neumaticos" element={<MedidasNeumaticos />} />
               <Route path="catalogo-neumaticos" element={<CatalogoNeumaticos />} />
               <Route path="configuracion" element={<Configuracion />} />
               <Route path="importar" element={<Importar />} />
-              <Route path="importar/identificar" element={<UnidadesPorIdentificar />} />
+              <Route path="importar/identificar" element={<ConEmpresaActiva><UnidadesPorIdentificar /></ConEmpresaActiva>} />
               <Route path="parte-proveedor" element={<ParteProveedor />} />
             </Route>
           </Route>

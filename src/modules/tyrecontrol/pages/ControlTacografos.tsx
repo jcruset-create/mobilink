@@ -3,11 +3,11 @@ import { useNavigate } from "react-router-dom";
 import { Download, Gauge, Search } from "lucide-react";
 
 import {
-  controlTacografos, listarEmpresas,
+  controlTacografos,
   type ControlTacografos as Datos, type EstadoTacografo, type FilaTacografo,
   type GeneracionTacografoClave,
 } from "../services/data";
-import type { Empresa } from "../types";
+import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import { TableWrap, tdCls, thCls } from "../components/ui";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
 import { CabeceraOrden } from "../components/OrdenColumnas";
@@ -90,8 +90,9 @@ function plazo(f: FilaTacografo): string {
 
 export default function ControlTacografos() {
   const navigate = useNavigate();
-  const [empresas, setEmpresas] = useState<Empresa[]>([]);
-  const [empresaId, setEmpresaId] = useState("");
+  // La empresa es la activa de la sesión (se elige al entrar, se cambia en la
+  // cabecera). Ver contexts/EmpresaActivaContext.tsx.
+  const { empresaId } = useEmpresaActiva();
   const [base, setBase] = useState("");
   const [texto, setTexto] = useState("");
   const [estados, setEstados] = useState<EstadoTacografo[]>([]);
@@ -102,11 +103,15 @@ export default function ControlTacografos() {
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    listarEmpresas()
-      .then((e) => { setEmpresas(e); if (e.length) setEmpresaId((a) => a || e[0].id); })
-      .catch((e) => setError(e.message));
-  }, []);
+  // Al cambiar de empresa en la cabecera, la base elegida era de la anterior:
+  // se suelta, como hacía el `onChange` del desplegable. Durante el render,
+  // que es el patrón para «estado que sigue a una prop».
+  const [empresaVista, setEmpresaVista] = useState(empresaId);
+  if (empresaVista !== empresaId) {
+    setEmpresaVista(empresaId);
+    setBase("");
+    setD(null);
+  }
 
   const cargar = useCallback(async () => {
     if (!empresaId) return;
@@ -160,16 +165,6 @@ export default function ControlTacografos() {
         <h1 className="flex items-center gap-2 text-lg font-bold">
           <Gauge className="h-5 w-5" /> Control de tacógrafos
         </h1>
-        {empresas.length > 1 && (
-          <select
-            value={empresaId}
-            onChange={(e) => { setEmpresaId(e.target.value); setBase(""); }}
-            className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
-            aria-label="Empresa"
-          >
-            {empresas.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
-          </select>
-        )}
         {d && (
           <span className="text-xs text-slate-400">
             cada {d.regla.meses} meses · aviso {d.regla.avisoDias} días antes
