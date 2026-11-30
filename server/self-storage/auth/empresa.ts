@@ -47,6 +47,22 @@ export async function nombreEmpresa(db: Db, empresaId: string): Promise<string |
 }
 
 /**
+ * ¿Puede la empresa enseñar algo en público (el plano en su web)? Activa y con
+ * la licencia de Self Storage vigente. Sin el catálogo de empresas (bases de
+ * prueba sin la plataforma) no hay licencias que mirar: sí.
+ */
+export async function empresaPublica(db: Db, empresaId: string): Promise<boolean> {
+  try {
+    const { rows } = await db.query(`SELECT 1 FROM app_empresas e WHERE e.id = $1 AND ${ESTADO_OK} AND app_licencia_activa(e.id, $2)`, [empresaId, MODULO]);
+    return rows.length > 0;
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code === "42P01" || code === "42883") return true;
+    throw e;
+  }
+}
+
+/**
  * Sin la tabla de empresas o la función de licencias (bases de prueba que no
  * montan la plataforma entera) no hay entre qué elegir: lista vacía.
  */

@@ -94,7 +94,7 @@ function ModalCentro({ centro, onCerrar, onHecho }: { centro: Centro | null; onC
             <option value="inactive">Inactivo</option>
           </SelectField>
         )}
-        <CheckField label="Visible en la web pública (fase 4)" checked={f.publicVisible} onChange={(v) => set("publicVisible", v)} />
+        <CheckField label="Visible en la web pública (plano: sólo libre / no disponible)" checked={f.publicVisible} onChange={(v) => set("publicVisible", v)} />
       </div>
     </Modal>
   );
