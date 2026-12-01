@@ -21,6 +21,12 @@ export interface DeDondeVengo {
   volverA?: string;
   /** Lo que pone el botón. Sin esto, el enlace no se usa: un botón «← volver» sin nombre no dice a dónde. */
   volverEtiqueta?: string;
+  /**
+   * A qué parte de la pantalla de destino se quiere llegar. La estrella de
+   * «Kilómetros por vehículo» abre la ficha en su bloque de rendimiento, que
+   * queda a varias pantallas de la cabecera.
+   */
+  irA?: "rendimiento";
 }
 
 /**
