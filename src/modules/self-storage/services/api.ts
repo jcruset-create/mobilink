@@ -60,6 +60,7 @@ import type {
   Importacion,
   Plano,
   ResultadoAutoVinculo,
+  CuentaStripe,
   Telefono,
   TipoTrastero,
   Trastero,
@@ -258,6 +259,12 @@ export const impagos = (status?: string) => pedir<CasoImpago[]>(`/dunning${query
 export const conceptos = () => pedir<Concepto[]>("/billing-items");
 export const crearConcepto = (d: Record<string, unknown>) => pedir<Concepto>("/billing-items", json(d));
 export const editarConcepto = (id: string, d: Record<string, unknown>) => pedir<Concepto>(`/billing-items/${id}`, json(d, "PATCH"));
+
+// Cobros con Stripe (cuenta conectada de la empresa)
+export const cuentaStripe = () => pedir<CuentaStripe>("/stripe/account");
+export const conectarStripe = () => pedir<{ url: string }>("/stripe/account/connect", json({}));
+export const refrescarStripe = () => pedir<CuentaStripe>("/stripe/account/refresh", json({}));
+export const desconectarStripe = () => pedir<CuentaStripe>("/stripe/account/disconnect", json({}));
 
 export const ajustes = (centerId?: string | null) => pedir<Ajustes>(`/settings${query({ centerId })}`);
 export const guardarAjuste = <K extends ClaveAjuste>(key: K, value: Ajustes[K]["value"], centerId?: string | null) =>

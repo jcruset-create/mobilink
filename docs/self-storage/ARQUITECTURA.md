@@ -450,6 +450,10 @@ y firma) · `POST /api/self-storage/webhooks/voice` (firma `X-Twilio-Signature`)
 
 ## 7. Servicios Stripe
 
+- **Una cuenta de Stripe por empresa (Stripe Connect, §22).** Los cobros se
+  crean en la cuenta conectada de la empresa (`pasarela(cuenta)`); el
+  webhook escucha las cuentas conectadas y cada evento sólo toca datos de la
+  empresa dueña de esa cuenta.
 - **Endpoint y secreto propios del módulo.** `POST /api/self-storage/webhooks/stripe`,
   distinto del de Assist (`/api/stripe/webhook`). Variables:
   `SELF_STORAGE_STRIPE_SECRET_KEY` (si falta, usa `STRIPE_SECRET_KEY`) y
@@ -1464,3 +1468,56 @@ de un PDF, que son glifos) no cuenta como forma.
 **Plano de Reus.** Se generó del PDF vectorial del centro: las formas de los
 127 boxes (no existe el 95) llevan id `box-N`; las taquillas 113–128 son de
 1 m³. Se sube con «Subir plano (SVG)» y después «Vincular por número».
+
+## 22. Stripe Connect: una cuenta de Stripe por empresa
+
+Cada empresa (Laser Boxes, TLC…) cobra a sus clientes en **su propia cuenta
+de Stripe**, conectada a la plataforma (la cuenta de Mobilink Solutions). Es
+el modelo de Stripe para plataformas de software con **cobros directos**:
+
+- la empresa es quien vende: su panel de Stripe, sus clientes, sus
+  reclamaciones y sus pagos al banco; paga ella las tarifas de Stripe;
+- Mobilink no se queda comisión (se podría añadir con `application_fee_amount`);
+- Mobilink no guarda ninguna clave de la empresa: sólo el id de su cuenta
+  (`self_storage_stripe_accounts`, migración `0012_stripe_connect.sql`).
+
+**Conectar.** Configuración → «Cobros con Stripe» → «Conectar con Stripe».
+Es OAuth (`connect.stripe.com/oauth/authorize`, `scope=read_write`): sirve
+para una cuenta que la empresa ya tiene (la API nueva de cuentas, Accounts
+v2, sólo crea cuentas nuevas). El `state` es aleatorio, de un solo uso, caduca
+a los 15 minutos y sólo se guarda su hash. La vuelta
+(`/api/self-storage/stripe/oauth/callback`) no lleva sesión: la identifica el
+`state`. Una cuenta sirve a una sola empresa. Sólo se cobra si Stripe dice
+que la cuenta puede (`charges_enabled` y tarjeta o SEPA activos).
+
+**Cobrar.** `cuentaDeEmpresa` da la cuenta; todas las llamadas llevan
+`stripeAccount` y la clave de idempotencia con la cuenta delante. El cliente
+de Stripe y la suscripción guardan en qué cuenta se crearon
+(`stripe_account_id`): si la empresa conecta otra cuenta, se crea un cliente
+nuevo allí.
+
+**Eventos.** Cada evento trae su cuenta (`event.account`); la empresa sale de
+ahí y **todos** los manejadores filtran por ella. Los metadatos (`ss_*`) los
+puede escribir el dueño de la cuenta en su panel, así que nunca deciden de
+qué empresa es algo (prueba en `stripeConnect.integration.test.ts`). Un evento
+sin cuenta, o de una cuenta que no es de ninguna empresa, se ignora.
+`account.updated` refresca el estado; `account.application.deauthorized`
+(la empresa quita el permiso desde su panel) la desconecta.
+
+**Desconectar.** Desde Configuración, salvo que haya contratos cobrándose
+con esa cuenta (sus suscripciones seguirían cobrando y Mobilink dejaría de
+enterarse).
+
+**Puesta en marcha (en la cuenta de la plataforma, primero en modo prueba).**
+1. Ajustes → Connect: activar Connect como plataforma y, en OAuth, activar
+   OAuth para cuentas estándar.
+2. Añadir la URL de vuelta: `https://<app>/api/self-storage/stripe/oauth/callback`.
+3. Copiar el *client ID* (`ca_…`) en `SELF_STORAGE_STRIPE_CONNECT_CLIENT_ID`.
+4. Desarrolladores → Webhooks: crear el endpoint
+   `https://<app>/api/self-storage/webhooks/stripe` escuchando los eventos de
+   las **cuentas conectadas**, con los de la lista del §7 más
+   `account.updated` y `account.application.deauthorized`. Su secreto, en
+   `SELF_STORAGE_STRIPE_WEBHOOK_SECRET`.
+5. La clave secreta de la plataforma, en `SELF_STORAGE_STRIPE_SECRET_KEY`.
+6. Cada empresa: activar SEPA Direct Debit en SU cuenta y conectarla desde
+   Configuración.

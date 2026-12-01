@@ -511,13 +511,15 @@ export function levantarBloqueo(actor: Actor, contractId: string, blockId: strin
 }
 
 /** Lo que hay que pedirle a Stripe DESPUÉS del COMMIT. */
-type TrasCommit = { cancelarSuscripcion?: string };
+type TrasCommit = { cancelarSuscripcion?: string; cuenta?: string | null };
 
 async function cancelarEnStripe(t: TrasCommit) {
   if (!t.cancelarSuscripcion) return null;
   try {
+    // La suscripción vive en la cuenta conectada en la que se creó.
+    if (!t.cuenta) throw new Error("no se sabe en qué cuenta de Stripe está la suscripción");
     const { pasarela } = await import("../../integrations/stripe/pasarela.ts");
-    await pasarela().cancelarSuscripcion(t.cancelarSuscripcion);
+    await pasarela(t.cuenta).cancelarSuscripcion(t.cancelarSuscripcion);
     return null;
   } catch (e) {
     // El contrato ya está finalizado/cancelado; la cancelación en Stripe se
@@ -546,7 +548,10 @@ export async function finalizar(actor: Actor, id: string, d: { endDate?: string 
     await bloquear(c, actor, { empresaId: actor.empresaId, customerId: k.customer_id, contractId: id, reason: "terminated", source: "system", notes: motivo });
     await auditar(c, actor, { action: "contract.terminated", entityType: "contract", entityId: id, before: { status: k.status }, after: { status: nuevo, endDate: fin, reason: motivo } });
     await cambioDeAccesoEnTx(c, actor.empresaId, { contractIds: [id] });
-    if (k.stripe_subscription_id) t.cancelarSuscripcion = k.stripe_subscription_id;
+    if (k.stripe_subscription_id) {
+      t.cancelarSuscripcion = k.stripe_subscription_id;
+      t.cuenta = k.stripe_account_id;
+    }
     return obtener(actor.empresaId, id, c);
   });
   return { ...r, warning: await cancelarEnStripe(t) };
@@ -580,7 +585,10 @@ export async function cancelar(actor: Actor, id: string, reason: string) {
     }
     await auditar(c, actor, { action: "contract.cancelled", entityType: "contract", entityId: id, before: { status: k.status }, after: { status: nuevo, reason: motivo } });
     await cambioDeAccesoEnTx(c, actor.empresaId, { contractIds: [id] });
-    if (k.stripe_subscription_id) t.cancelarSuscripcion = k.stripe_subscription_id;
+    if (k.stripe_subscription_id) {
+      t.cancelarSuscripcion = k.stripe_subscription_id;
+      t.cuenta = k.stripe_account_id;
+    }
     return obtener(actor.empresaId, id, c);
   });
   return { ...r, warning: await cancelarEnStripe(t) };
@@ -608,9 +616,10 @@ export async function checkoutPrimerCobro(actor: Actor, id: string, urls: { succ
   if (k.collectionMethod !== "stripe") throw new ErrorSelfStorage("COBRO_MANUAL", "Este contrato se cobra por transferencia o en efectivo: registra el pago de su primera factura.", 409);
   // Sin emisor no se podrían emitir las facturas que lleguen de Stripe.
   await emisor(pool, actor.empresaId);
-  const stripeCustomer = await asegurarClienteStripe(actor.empresaId, k.customerId);
+  // La cuenta conectada de la empresa: ahí se crean cliente, productos y suscripción.
+  const { cuenta, cliente: stripeCustomer } = await asegurarClienteStripe(actor.empresaId, k.customerId);
 
-  const g = pasarela();
+  const g = pasarela(cuenta);
   const productos: Record<string, { itemType: string; taxRate: number; description: string; billingItemId: string | null; recurring: boolean }> = {};
   const lineas = [];
   // `bruto`: el importe CON IVA que se cobra. Para el alquiler, el PVP firmado tal cual.
@@ -642,8 +651,8 @@ export async function checkoutPrimerCobro(actor: Actor, id: string, urls: { succ
     idempotencyKey: `ss-checkout-${id}-${Date.now() >> 16}`,
   });
   await enTx(async (c) => {
-    await c.query(`UPDATE self_storage_contracts SET stripe_checkout_session_id = $2, stripe_products = $3 WHERE id = $1`, [id, s.id, JSON.stringify(productos)]);
-    await auditar(c, actor, { action: "contract.checkout_created", entityType: "contract", entityId: id, after: { sessionId: s.id, method: k.paymentMethod } });
+    await c.query(`UPDATE self_storage_contracts SET stripe_checkout_session_id = $2, stripe_products = $3, stripe_account_id = $4 WHERE id = $1`, [id, s.id, JSON.stringify(productos), cuenta]);
+    await auditar(c, actor, { action: "contract.checkout_created", entityType: "contract", entityId: id, after: { sessionId: s.id, method: k.paymentMethod, accountId: cuenta } });
   });
   return { url: s.url, sessionId: s.id };
 }

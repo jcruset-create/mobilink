@@ -61,6 +61,8 @@ let servidor: Server;
 let db: typeof import("../db.ts").default;
 
 const EMPRESA = "00000000-0000-4000-a000-0000005522a1";
+/** La cuenta de Stripe conectada de la empresa (Stripe Connect): los eventos llegan de ella. */
+const CUENTA = "acct_prueba5522";
 const admin = { usuario: "00000000-0000-4000-a000-000000552201", empresa: EMPRESA, nombre: "Admin" };
 const empleado = { usuario: "00000000-0000-4000-a000-000000552202", empresa: EMPRESA, nombre: "Empleado" };
 const AUTH_A = "00000000-0000-4000-a000-0000005522f1";
@@ -103,10 +105,19 @@ const pasarelaFalsa = {
   cancelarSuscripcion: async (id: string) => void llamadas.push({ tipo: "cancelar_sub", datos: id }),
 };
 
+/** La empresa conecta su cuenta de Stripe (lo que haría el botón «Conectar con Stripe»). */
+async function conectarStripe() {
+  await db.query(
+    `INSERT INTO self_storage_stripe_accounts (empresa_id, stripe_account_id, livemode, charges_enabled, details_submitted, card_payments, sepa_debit_payments)
+     VALUES ($1,$2,false,true,true,'active','active') ON CONFLICT (empresa_id) DO NOTHING`,
+    [EMPRESA, CUENTA]
+  );
+}
+
 // ── Webhooks firmados con el SDK real ───────────────────────────────────────
 let eventoN = 0;
 async function webhook(tipo: string, objeto: Record<string, unknown>, id = `evt_${Date.now()}_${++eventoN}`, firma?: string): Promise<Respuesta> {
-  const payload = JSON.stringify({ id, object: "event", type: tipo, livemode: false, created: Math.floor(Date.now() / 1000), api_version: "2026-04-22.dahlia", data: { object: objeto } });
+  const payload = JSON.stringify({ id, object: "event", type: tipo, account: CUENTA, livemode: false, created: Math.floor(Date.now() / 1000), api_version: "2026-04-22.dahlia", data: { object: objeto } });
   const cabecera = firma ?? Stripe.webhooks.generateTestHeaderString({ payload, secret: SECRETO });
   const r = await fetch(`${base}/api/self-storage/webhooks/stripe`, { method: "POST", headers: { "Content-Type": "application/json", "stripe-signature": cabecera }, body: payload });
   return { status: r.status, body: await r.json().catch(() => ({})) };
@@ -180,6 +191,7 @@ async function limpiar() {
   await db.query(`DELETE FROM self_storage_contracts WHERE empresa_id = $1`, [EMPRESA]);
   await db.query(`DELETE FROM self_storage_unit_import_rows WHERE import_id IN (SELECT id FROM self_storage_unit_imports WHERE empresa_id = $1)`, [EMPRESA]);
   await db.query(`DELETE FROM self_storage_unit_imports WHERE empresa_id = $1`, [EMPRESA]);
+  await db.query(`DELETE FROM self_storage_stripe_accounts WHERE empresa_id = $1`, [EMPRESA]);
   for (const t of ["self_storage_billing_items", "self_storage_sequences", "self_storage_customer_phones", "self_storage_customers", "self_storage_units", "self_storage_unit_types", "self_storage_zones", "self_storage_settings", "self_storage_centers"]) {
     await db.query(`DELETE FROM ${t} WHERE empresa_id = $1`, [EMPRESA]);
   }
@@ -233,6 +245,7 @@ describe.skipIf(!RUN)("Self Storage · fase 2 contra PostgreSQL", () => {
     centro = await ok(api("/centers", admin, { method: "POST", body: { code: "REUS", name: "Reus", address: "Polígono 1", city: "Reus" } }), 201);
     zona = await ok(api(`/centers/${centro.id}/zones`, admin, { method: "POST", body: { code: "Z1", name: "Zona 1" } }), 201);
     await ok(api("/settings/billing.issuer", admin, { method: "PUT", body: { value: { name: "Mobilink Storage SL", taxId: "B12345674", address: "Av. Principal 1, 43201 Reus", email: "admin@mobilink.test" } } }));
+    await conectarStripe();
     ana = await cliente("12345678Z", AUTH_A, "ana@example.com");
     bea = await cliente("87654321X", AUTH_B, "bea@example.com");
   });
