@@ -49,6 +49,9 @@ import type {
   Concepto,
   Contrato,
   ContratoDetalle,
+  Comunicacion,
+  ListaTareas,
+  Tarea,
   CondicionesBaja,
   EntradaEstado,
   ResultadoBaja,
@@ -430,3 +433,10 @@ export const confirmarDevolucion = (contractId: string, d: { returnedOn?: string
   pedir<ContratoDetalle & { warning?: string | null }>(`/contracts/${contractId}/confirm-return`, json(d));
 export const resolverContrato = (contractId: string, reason: string) =>
   pedir<ContratoDetalle & { warning?: string | null }>(`/contracts/${contractId}/resolve`, json({ reason }));
+
+// ── Flujo de deuda: comunicaciones y tareas ──
+export const comunicacionesImpago = (caseId: string) => pedir<Comunicacion[]>(`/dunning/${caseId}/communications`);
+export const apuntarComunicacion = (caseId: string, d: { channel: string; direction: "outbound" | "inbound"; summary: string; occurredAt?: string | null }) =>
+  pedir<{ id: string }>(`/dunning/${caseId}/communications`, json(d));
+export const tareas = (f: { status?: "open" | "closed"; kind?: string; contractId?: string; centerId?: string | null }) => pedir<ListaTareas>(`/tasks${query(f)}`);
+export const cerrarTarea = (id: string, d: { outcome: "done" | "dismissed"; notes: string }) => pedir<Tarea>(`/tasks/${id}/close`, json(d));

@@ -15,7 +15,8 @@ import { auditar, type Actor } from "../../shared/audit.ts";
 import { enTx, pool, type Ejecutor } from "../../shared/db.ts";
 import { leerAjuste } from "../../shared/settings.ts";
 import { hoyMadrid } from "../../shared/numeracion.ts";
-import { accionesPendientes, validarPolitica } from "../../domain/impagos.ts";
+import { accionesPendientes, diasDeImpago, ordenarPolitica, type AccionImpago } from "../../domain/impagos.ts";
+import * as tareas from "../tareas/service.ts";
 import { levantablesPorPago } from "../../domain/bloqueos.ts";
 import { encolar } from "../notificaciones/service.ts";
 import { bloquear, bloqueosDelContrato, levantar, reactivarSiProcede, suspenderSiActivo } from "./bloqueos.ts";
@@ -74,6 +75,8 @@ export async function resolverImpagoDeFactura(c: Ejecutor, actor: Actor, invoice
   );
   for (const caso of rows) {
     await auditar(c, actor, { action: "dunning.resolved", entityType: "invoice", entityId: invoiceId, after: { caseId: caso.id, resolution: resolucion } });
+    // Las revisiones pendientes de este impago ya no proceden.
+    await tareas.cerrarPorObsoletas(c, { dunningCaseId: caso.id, kinds: ["dunning_resolution_review", "dunning_legal_review"] }, resolucion === "paid" ? "Deuda cobrada" : "Factura anulada");
   }
   const contratos = new Set<string>(rows.map((r) => r.contract_id).filter(Boolean));
   if (!rows.length) {
@@ -111,8 +114,8 @@ export async function marcarVencidas(hoy = hoyMadrid()): Promise<number> {
 const sistemaDe = (empresaId: string): Actor => ({ empresaId, userId: "", nombre: "Sistema", ip: null });
 
 /** Trabajo: avanza los casos abiertos según los plazos configurados. */
-export async function ejecutarImpagos(ahora = new Date()): Promise<{ avisos: number; suspensiones: number }> {
-  const r = { avisos: 0, suspensiones: 0 };
+export async function ejecutarImpagos(ahora = new Date()): Promise<{ avisos: number; suspensiones: number; tareas: number }> {
+  const r = { avisos: 0, suspensiones: 0, tareas: 0 };
   const { rows } = await pool.query(`SELECT id, empresa_id FROM self_storage_dunning_cases WHERE status = 'open'`);
   for (const caso of rows) {
     await enTx(async (c) => {
@@ -123,27 +126,41 @@ export async function ejecutarImpagos(ahora = new Date()): Promise<{ avisos: num
       );
       const d = cs[0];
       if (!d || d.status !== "open") return;
-      const politica = validarPolitica(await leerAjuste(c, d.empresa_id, d.center_id ?? null, "dunning.policy"));
+      const politica = ordenarPolitica(await leerAjuste(c, d.empresa_id, d.center_id ?? null, "dunning.policy"));
       const acciones = accionesPendientes(
-        { openedAt: new Date(d.opened_at), firstNoticeAt: d.first_notice_at, secondNoticeAt: d.second_notice_at, suspendedAt: d.suspended_at },
+        {
+          openedAt: new Date(d.opened_at),
+          firstNoticeAt: d.first_notice_at,
+          secondNoticeAt: d.second_notice_at,
+          suspendedAt: d.suspended_at,
+          demandNoticeAt: d.demand_notice_at,
+          formalNoticeAt: d.formal_notice_at,
+          resolutionReviewAt: d.resolution_review_at,
+          legalReviewAt: d.legal_review_at,
+        },
         ahora,
         politica
       );
       if (!acciones.length) return;
       const aviso = await datosAviso(c, d.invoice_id);
       const actor = sistemaDe(d.empresa_id);
+      const dias = diasDeImpago(new Date(d.opened_at), ahora);
       const comun = { empresaId: d.empresa_id, destinatario: aviso.email, customerId: d.customer_id, contractId: d.contract_id, invoiceId: d.invoice_id };
       const datos = { cliente: aviso.customer_name, factura: aviso.invoice_number, importe: eur(aviso.total), contrato: aviso.contract_number };
+      // Correos al cliente: cada paso, su plantilla y su marca en el caso.
+      const CORREOS: Partial<Record<AccionImpago, { plantilla: "dunning.first_notice" | "dunning.second_notice" | "dunning.payment_demand" | "dunning.formal_notice"; columna: string }>> = {
+        first_notice: { plantilla: "dunning.first_notice", columna: "first_notice_at" },
+        second_notice: { plantilla: "dunning.second_notice", columna: "second_notice_at" },
+        payment_demand: { plantilla: "dunning.payment_demand", columna: "demand_notice_at" },
+        formal_notice: { plantilla: "dunning.formal_notice", columna: "formal_notice_at" },
+      };
       for (const a of acciones) {
-        if (a === "first_notice") {
-          await encolar(c, { ...comun, plantilla: "dunning.first_notice", dedupeKey: d.id, datos });
-          await c.query(`UPDATE self_storage_dunning_cases SET first_notice_at = $2 WHERE id = $1`, [d.id, ahora]);
+        const correo = CORREOS[a];
+        if (correo) {
+          await encolar(c, { ...comun, plantilla: correo.plantilla, dedupeKey: d.id, datos });
+          await c.query(`UPDATE self_storage_dunning_cases SET ${correo.columna} = $2 WHERE id = $1`, [d.id, ahora]);
           r.avisos++;
-        } else if (a === "second_notice") {
-          await encolar(c, { ...comun, plantilla: "dunning.second_notice", dedupeKey: d.id, datos });
-          await c.query(`UPDATE self_storage_dunning_cases SET second_notice_at = $2 WHERE id = $1`, [d.id, ahora]);
-          r.avisos++;
-        } else {
+        } else if (a === "suspend") {
           if (d.contract_id) {
             await bloquear(c, actor, { empresaId: d.empresa_id, customerId: d.customer_id, contractId: d.contract_id, reason: "payment", source: "system", notes: `Impago de la factura ${aviso.invoice_number}`, dunningCaseId: d.id });
             await suspenderSiActivo(c, actor, d.contract_id, "payment");
@@ -151,6 +168,40 @@ export async function ejecutarImpagos(ahora = new Date()): Promise<{ avisos: num
           }
           await c.query(`UPDATE self_storage_dunning_cases SET suspended_at = $2 WHERE id = $1`, [d.id, ahora]);
           r.suspensiones++;
+        } else if (a === "resolution_review") {
+          // Resolver un contrato lo decide una persona: aquí sólo nace la tarea.
+          // Una factura suelta (sin contrato) no tiene contrato que resolver.
+          if (d.contract_id) {
+            const creada = await tareas.crear(c, {
+              empresaId: d.empresa_id,
+              kind: "dunning_resolution_review",
+              title: `Revisar la posible resolución del contrato ${aviso.contract_number ?? ""}`.trim(),
+              description: `La factura ${aviso.invoice_number} (${eur(aviso.total)}) lleva ${dias} días impagada. Revisa el caso y decide si procede resolver el contrato. El sistema no resuelve nada por su cuenta.`,
+              customerId: d.customer_id,
+              contractId: d.contract_id,
+              invoiceId: d.invoice_id,
+              dunningCaseId: d.id,
+              asunto: d.id,
+              aviso: { ...datos, dias },
+            });
+            if (creada) r.tareas++;
+          }
+          await c.query(`UPDATE self_storage_dunning_cases SET resolution_review_at = $2 WHERE id = $1`, [d.id, ahora]);
+        } else if (a === "legal_review") {
+          const creada = await tareas.crear(c, {
+            empresaId: d.empresa_id,
+            kind: "dunning_legal_review",
+            title: `Valorar la reclamación legal de la factura ${aviso.invoice_number}`,
+            description: `La factura ${aviso.invoice_number} (${eur(aviso.total)}) lleva ${dias} días impagada. Valora con la asesoría jurídica si procede reclamarla. Cualquier actuación sobre el trastero o lo que contiene necesita su propia revisión jurídica.`,
+            customerId: d.customer_id,
+            contractId: d.contract_id,
+            invoiceId: d.invoice_id,
+            dunningCaseId: d.id,
+            asunto: d.id,
+            aviso: { ...datos, dias },
+          });
+          if (creada) r.tareas++;
+          await c.query(`UPDATE self_storage_dunning_cases SET legal_review_at = $2 WHERE id = $1`, [d.id, ahora]);
         }
       }
       await auditar(c, actor, { action: "dunning.advanced", entityType: "invoice", entityId: d.invoice_id, after: { caseId: d.id, actions: acciones } });
@@ -162,7 +213,12 @@ export async function ejecutarImpagos(ahora = new Date()): Promise<{ avisos: num
 export async function listarCasos(empresaId: string, estado: string | null) {
   const { rows } = await pool.query(
     `SELECT d.id, d.status, d.opened_at AS "openedAt", d.failure_reason AS "failureReason", d.first_notice_at AS "firstNoticeAt",
-            d.second_notice_at AS "secondNoticeAt", d.suspended_at AS "suspendedAt", d.resolved_at AS "resolvedAt", d.resolution,
+            d.second_notice_at AS "secondNoticeAt", d.suspended_at AS "suspendedAt",
+            d.demand_notice_at AS "demandNoticeAt", d.formal_notice_at AS "formalNoticeAt",
+            d.resolution_review_at AS "resolutionReviewAt", d.legal_review_at AS "legalReviewAt",
+            GREATEST(0, floor(extract(epoch FROM (coalesce(d.resolved_at, now()) - d.opened_at)) / 86400))::int AS "daysOpen",
+            (SELECT count(*)::int FROM self_storage_tasks t WHERE t.dunning_case_id = d.id AND t.status = 'open') AS "openTasks",
+            k.stage AS "contractStage", d.resolved_at AS "resolvedAt", d.resolution,
             d.invoice_id AS "invoiceId", i.invoice_number AS "invoiceNumber", i.total::float8 AS total, i.status AS "invoiceStatus",
             d.customer_id AS "customerId", i.customer_name AS "customerName", d.contract_id AS "contractId",
             k.contract_number AS "contractNumber", k.status AS "contractStatus"
