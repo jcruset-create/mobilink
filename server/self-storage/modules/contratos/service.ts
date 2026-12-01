@@ -20,6 +20,7 @@ import { auditar, diferencias, type Actor } from "../../shared/audit.ts";
 import { enTx, pool, type Ejecutor } from "../../shared/db.ts";
 import { leerAjuste } from "../../shared/settings.ts";
 import { anioDe, hoyMadrid, medianocheMadrid, siguienteNumero } from "../../shared/numeracion.ts";
+import { rellenarCondiciones } from "../../domain/condiciones.ts";
 import * as archivos from "../../shared/archivos.ts";
 import { ErrorSelfStorage, noExiste } from "../../errors.ts";
 import { accionesPosibles, exigirEditable, transicion } from "../../domain/contractState.ts";
@@ -301,7 +302,15 @@ async function generarDocumento(c: Ejecutor, actor: Actor, contractId: string, t
   const k = rows[0];
   const em = await emisor(c, k.empresa_id);
   const termsVersion = await leerAjuste(c, k.empresa_id, k.center_id, "contracts.terms_version");
-  const termsText = await leerAjuste(c, k.empresa_id, k.center_id, "contracts.terms_text");
+  // Con los datos del emisor ya puestos: el documento guarda el texto tal cual se firma.
+  const termsText = rellenarCondiciones(await leerAjuste(c, k.empresa_id, k.center_id, "contracts.terms_text"), {
+    empresa: em.name,
+    nif: em.taxId,
+    domicilio: em.address,
+    email: em.email ?? null,
+    telefono: em.phone ?? null,
+    centro: k.center_name,
+  });
   const { rows: extras } = await c.query(
     `SELECT description, quantity::float8 AS quantity, unit_price::float8 AS "unitPrice", tax_rate::float8 AS "taxRate", is_recurring AS recurring
        FROM self_storage_contract_items WHERE contract_id = $1 ORDER BY sort_order`,
