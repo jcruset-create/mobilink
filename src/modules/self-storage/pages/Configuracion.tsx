@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import * as api from "../services/api";
 import { TRABAJOS, type Ajustes, type ClaveAjuste, type Emisor, type FirstSepaPolicy, type Trabajo } from "../types";
 import CobrosStripe from "../components/CobrosStripe";
-import { Aviso, Cabecera, Cargando, ErrorBox, SelectField, TextAreaField, TextField, btnMini, btnPrimary, msgError } from "../components/ui";
+import { Aviso, Cabecera, Cargando, CheckField, ErrorBox, SelectField, TextAreaField, TextField, btnMini, btnPrimary, msgError } from "../components/ui";
 
 function Bloque({ titulo, ayuda, children }: { titulo: string; ayuda?: string; children: ReactNode }) {
   return (
@@ -44,6 +44,7 @@ export default function Configuracion() {
   const [iva, setIva] = useState("");
   const [limite, setLimite] = useState("");
   const [terminos, setTerminos] = useState({ version: "", texto: "" });
+  const [comercial, setComercial] = useState({ minDurationMonths: "", noticeDays: "", depositMonths: "", depositRefundDays: "", priceIncreaseNoticeDays: "", autoRenewal: true, annualCpiRevision: true });
 
   const cargar = useCallback(async () => {
     try {
@@ -59,6 +60,16 @@ export default function Configuracion() {
       setIva(r.default_vat_rate.value.toFixed(2).replace(".", ","));
       setLimite(String(r["access.rate_limit_per_minute"].value));
       setTerminos({ version: r["contracts.terms_version"].value, texto: r["contracts.terms_text"].value });
+      const cc = r["contracts.commercial_terms"].value;
+      setComercial({
+        minDurationMonths: String(cc.minDurationMonths),
+        noticeDays: String(cc.noticeDays),
+        depositMonths: String(cc.depositMonths).replace(".", ","),
+        depositRefundDays: String(cc.depositRefundDays),
+        priceIncreaseNoticeDays: String(cc.priceIncreaseNoticeDays),
+        autoRenewal: cc.autoRenewal,
+        annualCpiRevision: cc.annualCpiRevision,
+      });
       setError(null);
     } catch (e) {
       setError(msgError(e));
@@ -202,7 +213,45 @@ export default function Configuracion() {
             </button>
           </Bloque>
 
-          <Bloque titulo="Condiciones generales del contrato" ayuda="Se imprimen en cada contrato con su versión. Cambia la versión al cambiar el texto: los contratos firmados conservan la suya.">
+          <Bloque
+            titulo="Condiciones comerciales"
+            ayuda="Valores por defecto de los contratos nuevos. La fianza por defecto son N mensualidades de la renta ordinaria SIN IVA (si el trastero tiene una fianza propia, manda esa; y en cada contrato se puede indicar otra). Comprueba con vuestra asesoría si la normativa aplicable exige otra cuantía."
+          >
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <TextField label="Duración mínima (meses)" value={comercial.minDurationMonths} onChange={(v) => setComercial((c) => ({ ...c, minDurationMonths: v }))} />
+              <TextField label="Preaviso de baja (días)" value={comercial.noticeDays} onChange={(v) => setComercial((c) => ({ ...c, noticeDays: v }))} />
+              <TextField label="Fianza (mensualidades sin IVA)" value={comercial.depositMonths} onChange={(v) => setComercial((c) => ({ ...c, depositMonths: v }))} />
+              <TextField label="Devolver la fianza en (días)" value={comercial.depositRefundDays} onChange={(v) => setComercial((c) => ({ ...c, depositRefundDays: v }))} />
+              <TextField label="Aviso de subida de precio (días)" value={comercial.priceIncreaseNoticeDays} onChange={(v) => setComercial((c) => ({ ...c, priceIncreaseNoticeDays: v }))} />
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <CheckField label="Renovación automática mensual" checked={comercial.autoRenewal} onChange={(v) => setComercial((c) => ({ ...c, autoRenewal: v }))} />
+              <CheckField label="Revisión anual del precio según el IPC" checked={comercial.annualCpiRevision} onChange={(v) => setComercial((c) => ({ ...c, annualCpiRevision: v }))} />
+            </div>
+            <button
+              className={btnPrimary}
+              onClick={() =>
+                void guardar(
+                  {
+                    "contracts.commercial_terms": {
+                      minDurationMonths: n(comercial.minDurationMonths),
+                      noticeDays: n(comercial.noticeDays),
+                      depositMonths: n(comercial.depositMonths),
+                      depositRefundDays: n(comercial.depositRefundDays),
+                      priceIncreaseNoticeDays: n(comercial.priceIncreaseNoticeDays),
+                      autoRenewal: comercial.autoRenewal,
+                      annualCpiRevision: comercial.annualCpiRevision,
+                    },
+                  },
+                  "Condiciones comerciales"
+                )
+              }
+            >
+              Guardar
+            </button>
+          </Bloque>
+
+          <Bloque titulo="Condiciones generales del contrato" ayuda="Se usan sólo si no hay ninguna versión publicada en Plantillas de contrato (allí se versionan, se comparan y se publican con fecha). Los contratos firmados conservan siempre la suya.">
             <TextField label="Versión" value={terminos.version} onChange={(v) => setTerminos((t) => ({ ...t, version: v }))} />
             <TextAreaField label="Texto" value={terminos.texto} onChange={(v) => setTerminos((t) => ({ ...t, texto: v }))} rows={12} />
             <p className="text-[12px] text-slate-400">

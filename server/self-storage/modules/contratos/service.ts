@@ -21,6 +21,8 @@ import { enTx, pool, type Ejecutor } from "../../shared/db.ts";
 import { leerAjuste } from "../../shared/settings.ts";
 import { anioDe, hoyMadrid, medianocheMadrid, siguienteNumero } from "../../shared/numeracion.ts";
 import { rellenarCondiciones } from "../../domain/condiciones.ts";
+import { fianzaPorDefecto } from "../../domain/comercial.ts";
+import { vigenteParaContrato } from "../plantillas/service.ts";
 import * as archivos from "../../shared/archivos.ts";
 import { ErrorSelfStorage, noExiste } from "../../errors.ts";
 import { accionesPosibles, exigirEditable, transicion } from "../../domain/contractState.ts";
@@ -204,6 +206,8 @@ export function crear(actor: Actor, d: z.infer<typeof contratoAlta>) {
     const serie = await leerAjuste(c, actor.empresaId, null, "contracts.series");
     const { numero } = await siguienteNumero(c, actor.empresaId, serie, anioDe(hoyMadrid()));
     const billingDay = d.billingDay ?? Math.min(28, Number(d.startDate.slice(8, 10)));
+    const comerciales = await leerAjuste(c, actor.empresaId, unidad.center_id, "contracts.commercial_terms");
+    const fianzaImporte = d.depositAmount ?? fianzaPorDefecto(unidad.deposit_amount, unidad.monthly_price, comerciales);
 
     const { rows } = await c.query(
       `INSERT INTO self_storage_contracts
@@ -213,7 +217,7 @@ export function crear(actor: Actor, d: z.infer<typeof contratoAlta>) {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,'draft') RETURNING id`,
       [
         actor.empresaId, unidad.center_id, numero, d.customerId, d.unitId, d.startDate, d.endDate ?? null, unidad.monthly_price,
-        precio.base, precio.iva, precio.pvp, d.depositAmount ?? unidad.deposit_amount, fianza?.taxRate ?? 0, billingDay,
+        precio.base, precio.iva, precio.pvp, fianzaImporte, fianza?.taxRate ?? 0, billingDay,
         d.paymentMethod ?? null, metodoCobro(d.paymentMethod), politica, d.notes ?? null, actor.userId || null,
       ]
     );
@@ -223,7 +227,7 @@ export function crear(actor: Actor, d: z.infer<typeof contratoAlta>) {
       action: "contract.created",
       entityType: "contract",
       entityId: id,
-      after: { number: numero, unit: unidad.code, monthlyPrice: precio.base, listMonthlyPrice: unidad.monthly_price, taxRate: precio.iva, deposit: d.depositAmount ?? unidad.deposit_amount },
+      after: { number: numero, unit: unidad.code, monthlyPrice: precio.base, listMonthlyPrice: unidad.monthly_price, taxRate: precio.iva, deposit: fianzaImporte },
     });
     if (precio.base !== unidad.monthly_price) {
       await auditar(c, actor, { action: "contract.price_custom", entityType: "contract", entityId: id, before: { listMonthlyPrice: unidad.monthly_price }, after: { monthlyPrice: precio.base } });
@@ -301,9 +305,12 @@ async function generarDocumento(c: Ejecutor, actor: Actor, contractId: string, t
   );
   const k = rows[0];
   const em = await emisor(c, k.empresa_id);
-  const termsVersion = await leerAjuste(c, k.empresa_id, k.center_id, "contracts.terms_version");
+  // La plantilla publicada que rige hoy en el centro; si no hay ninguna, el
+  // texto de la configuración (como antes de las plantillas).
+  const plantilla = await vigenteParaContrato(c, k.empresa_id, k.center_id, hoyMadrid());
+  const termsVersion = plantilla?.versionLabel ?? (await leerAjuste(c, k.empresa_id, k.center_id, "contracts.terms_version"));
   // Con los datos del emisor ya puestos: el documento guarda el texto tal cual se firma.
-  const termsText = rellenarCondiciones(await leerAjuste(c, k.empresa_id, k.center_id, "contracts.terms_text"), {
+  const termsText = rellenarCondiciones(plantilla?.body ?? (await leerAjuste(c, k.empresa_id, k.center_id, "contracts.terms_text")), {
     empresa: em.name,
     nif: em.taxId,
     domicilio: em.address,
@@ -345,11 +352,11 @@ async function generarDocumento(c: Ejecutor, actor: Actor, contractId: string, t
   await archivos.guardar(ruta, contenido);
   const { rows: doc } = await c.query(
     `INSERT INTO self_storage_contract_documents
-       (empresa_id, contract_id, customer_id, document_type, version, terms_version, snapshot, storage_path, file_name, size_bytes, sha256, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-    [k.empresa_id, contractId, k.customer_id, tipo, version, termsVersion, JSON.stringify(instantanea), ruta, `${k.contract_number}-${tipo}-v${version}.pdf`, contenido.length, hash, actor.userId || null]
+       (empresa_id, contract_id, customer_id, document_type, version, terms_version, snapshot, storage_path, file_name, size_bytes, sha256, created_by, template_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+    [k.empresa_id, contractId, k.customer_id, tipo, version, termsVersion, JSON.stringify(instantanea), ruta, `${k.contract_number}-${tipo}-v${version}.pdf`, contenido.length, hash, actor.userId || null, plantilla?.id ?? null]
   );
-  await auditar(c, actor, { action: "contract.document_generated", entityType: "contract", entityId: contractId, after: { documentId: doc[0].id, type: tipo, version, sha256: hash } });
+  await auditar(c, actor, { action: "contract.document_generated", entityType: "contract", entityId: contractId, after: { documentId: doc[0].id, type: tipo, version, sha256: hash, templateId: plantilla?.id ?? null, termsVersion } });
   return { id: doc[0].id as string, version, sha256: hash, termsVersion, email: k.email, customerName: nombreCliente(k), number: k.contract_number, unitCode: k.unit_code };
 }
 

@@ -61,6 +61,9 @@ import type {
   Plano,
   ResultadoAutoVinculo,
   CuentaStripe,
+  ListaPlantillas,
+  PlantillaDetalle,
+  DiffPlantillas,
   Telefono,
   TipoTrastero,
   Trastero,
@@ -259,6 +262,19 @@ export const impagos = (status?: string) => pedir<CasoImpago[]>(`/dunning${query
 export const conceptos = () => pedir<Concepto[]>("/billing-items");
 export const crearConcepto = (d: Record<string, unknown>) => pedir<Concepto>("/billing-items", json(d));
 export const editarConcepto = (id: string, d: Record<string, unknown>) => pedir<Concepto>(`/billing-items/${id}`, json(d, "PATCH"));
+
+// Plantillas de contrato
+export const plantillas = () => pedir<ListaPlantillas>("/contract-templates");
+export const plantilla = (id: string) => pedir<PlantillaDetalle>(`/contract-templates/${id}`);
+export const crearPlantilla = (d: { versionLabel: string; name?: string; centerId?: string | null; copyFrom?: string | null; fromModel?: boolean }) =>
+  pedir<PlantillaDetalle>("/contract-templates", json(d));
+export const guardarPlantilla = (id: string, d: { versionLabel?: string; name?: string; body?: string; notes?: string | null }) =>
+  pedir<PlantillaDetalle>(`/contract-templates/${id}`, json(d, "PATCH"));
+export const borrarPlantilla = (id: string) => pedir<{ deleted: boolean }>(`/contract-templates/${id}`, { method: "DELETE" });
+export const publicarPlantilla = (id: string, effectiveFrom: string) => pedir<PlantillaDetalle>(`/contract-templates/${id}/publish`, json({ effectiveFrom }));
+export const archivarPlantilla = (id: string) => pedir<PlantillaDetalle>(`/contract-templates/${id}/archive`, json({}));
+export const compararPlantillas = (from: string, to: string) => pedir<DiffPlantillas>(`/contract-templates/compare${query({ from, to })}`);
+export const vistaPreviaPlantilla = (id: string) => abrirPdf(`/contract-templates/${id}/preview.pdf`);
 
 // Cobros con Stripe (cuenta conectada de la empresa)
 export const cuentaStripe = () => pedir<CuentaStripe>("/stripe/account");

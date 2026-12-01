@@ -675,3 +675,30 @@ export const filtroSesiones = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(100),
   offset: z.coerce.number().int().min(0).default(0),
 });
+
+// ── Plantillas de contrato ──────────────────────────────────────────────────
+
+const etiquetaVersion = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/, "versión: letras, números, punto, guion (p. ej. v2 o 2026-12)");
+const cuerpoPlantilla = z.string().max(100_000).refine((s) => s.trim().length > 0, "el texto no puede estar vacío");
+
+export const plantillaAlta = z.strictObject({
+  versionLabel: etiquetaVersion,
+  name: textoOpcional(120),
+  centerId: z.uuid().nullable().optional(),
+  body: cuerpoPlantilla.nullable().optional(),
+  copyFrom: z.uuid().nullable().optional(),
+  /** Partir del contrato modelo (borrador para revisar y publicar). */
+  fromModel: z.boolean().optional(),
+  notes: textoOpcional(1000),
+});
+
+export const plantillaCambio = z
+  .strictObject({
+    versionLabel: etiquetaVersion,
+    name: z.string().trim().min(1).max(120),
+    body: cuerpoPlantilla,
+    notes: textoOpcional(1000),
+  })
+  .partial();
+
+export const plantillaPublicacion = z.strictObject({ effectiveFrom: fecha });

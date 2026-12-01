@@ -1521,3 +1521,43 @@ enterarse).
 5. La clave secreta de la plataforma, en `SELF_STORAGE_STRIPE_SECRET_KEY`.
 6. Cada empresa: activar SEPA Direct Debit en SU cuenta y conectarla desde
    Configuración.
+
+## 23. Plantillas de contrato versionadas y condiciones comerciales
+
+**Plantillas** (`self_storage_contract_templates`, migración `0013`;
+Configuración → Plantillas de contrato). Versiones de las condiciones
+generales, por empresa y, si se quiere, por centro:
+
+- **borrador**: se edita, se previsualiza en PDF (con los datos reales del
+  emisor y un cliente de ejemplo; no se guarda nada) y se compara con otra
+  versión línea a línea;
+- **publicada**: se publica con **fecha de entrada en vigor** (hoy o futura,
+  nunca hacia atrás). Desde ese momento es inmutable: un disparador de la base
+  impide cambiar su texto, etiqueta, fecha o ámbito, y borrarla. Se guarda la
+  huella SHA-256 del texto. No se publica un texto con `{{campos}}` que no existen;
+- **archivada**: deja de usarse en contratos nuevos.
+
+Al generar un documento se usa la publicada con la fecha de entrada en vigor
+más reciente que ya ha llegado (la del centro gana a la de la empresa). Si no
+hay ninguna, el texto de `contracts.terms_text`, como antes. El documento
+guarda `template_id` y, en su instantánea, el texto ya relleno: un contrato
+emitido o firmado no cambia aunque se publiquen versiones nuevas.
+
+**Campos** que se rellenan con los datos del emisor: `{{empresa}}`, `{{nif}}`,
+`{{domicilio}}`, `{{email}}`, `{{telefono}}`, `{{centro}}` (`domain/condiciones.ts`).
+
+**Condiciones comerciales** (`contracts.commercial_terms`, por empresa o
+centro; Configuración → Condiciones comerciales): duración mínima (1 mes),
+renovación automática mensual, preaviso de baja (7 días), fianza por defecto
+(1 mensualidad de renta ordinaria SIN IVA), plazo de devolución de la fianza
+(30 días), aviso de subida de precio (30 días) y revisión anual por IPC.
+
+**Fianza de un contrato nuevo** (`fianzaPorDefecto`): la indicada en el
+contrato; si no, la propia del trastero si tiene una; si no, N mensualidades
+de su renta ordinaria sin IVA. Ejemplo: renta 100 € + IVA 21 € → fianza 100 €
+→ primer pago 221 €, mensualidades de 121 €.
+
+**Contrato modelo** (`modules/plantillas/modelo.ts`): una versión nueva puede
+partir del contrato modelo facilitado por el usuario (14 cláusulas, la 4 de
+fianza con su redacción), sin datos de ninguna empresa: lo propio sale de los
+campos. Se crea siempre como borrador; hay que revisarlo y publicarlo.
