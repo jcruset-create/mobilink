@@ -29,6 +29,7 @@ import Pagos from "./pages/Pagos";
 import Impagos from "./pages/Impagos";
 import Conceptos from "./pages/Conceptos";
 import Configuracion from "./pages/Configuracion";
+import PlantillasContrato from "./pages/PlantillasContrato";
 import Puertas from "./pages/Puertas";
 import Accesos from "./pages/Accesos";
 import Incidencias from "./pages/Incidencias";
@@ -89,6 +90,7 @@ function Contenido() {
         {puede("ss.doors.view") && <Route path="puertas" element={<Puertas />} />}
         {puede("ss.access.view") && <Route path="accesos" element={<Accesos />} />}
         {puede("ss.settings.manage") && <Route path="configuracion" element={<Configuracion />} />}
+        {puede("ss.settings.manage") && <Route path="plantillas-contrato" element={<PlantillasContrato />} />}
         {puede("ss.incidents.view") && <Route path="incidencias" element={<Incidencias />} />}
         {puede("ss.callcenter.view") && <Route path="call-center" element={<CallCenterDashboard />} />}
         {puede("ss.callcenter.view") && <Route path="call-center/llamadas" element={<Llamadas />} />}

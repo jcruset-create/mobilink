@@ -165,6 +165,39 @@ export type Plano = {
   orphanUnits: { id: string; code: string; shapeId: string }[];
 };
 
+/** Plantilla de contrato versionada. */
+export type EstadoPlantilla = "draft" | "published" | "archived";
+export type PlantillaContrato = {
+  id: string;
+  centerId: string | null;
+  centerName: string | null;
+  versionLabel: string;
+  name: string;
+  status: EstadoPlantilla;
+  effectiveFrom: string | null;
+  notes: string | null;
+  bodySha256: string | null;
+  createdAt: string;
+  updatedAt: string;
+  publishedAt: string | null;
+  archivedAt: string | null;
+  documentos: number;
+};
+export type PlantillaDetalle = PlantillaContrato & { body: string; unknownFields: string[] };
+export type ListaPlantillas = { items: PlantillaContrato[]; vigenteEmpresa: string | null; vigentePorCentro: Record<string, string | null>; hoy: string };
+export type DiffPlantillas = { from: { id: string; versionLabel: string }; to: { id: string; versionLabel: string }; lines: { tipo: "igual" | "quitada" | "nueva"; texto: string }[] };
+
+/** Condiciones comerciales por defecto de la empresa. */
+export type CondicionesComerciales = {
+  minDurationMonths: number;
+  autoRenewal: boolean;
+  noticeDays: number;
+  depositMonths: number;
+  depositRefundDays: number;
+  priceIncreaseNoticeDays: number;
+  annualCpiRevision: boolean;
+};
+
 /** La cuenta de Stripe de la empresa (Stripe Connect). Sin claves: sólo su estado. */
 export type CuentaStripe =
   | { configured: boolean; connected: false }
@@ -578,6 +611,7 @@ export type Ajustes = {
   "ai_assistant.extra_rules": { value: string[]; isDefault: boolean };
   "ai_assistant.tools": { value: Record<string, { active: boolean; requiresConfirmation: boolean }>; isDefault: boolean };
   "ai_assistant.max_turns": { value: number; isDefault: boolean };
+  "contracts.commercial_terms": { value: CondicionesComerciales; isDefault: boolean };
   /** Plano público: adónde lleva «Ver precio y contratar» (null = sin botón). */
   "public_plan.contract_url": { value: string | null; isDefault: boolean };
 };

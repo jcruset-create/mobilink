@@ -10,6 +10,7 @@
 import { z } from "zod";
 import type { Ejecutor } from "./db.ts";
 import { PROVEEDORES_IA, PROVEEDORES_TELEFONIA, PROVEEDORES_VOZ } from "../integrations/ai/nombres.ts";
+import { CONDICIONES_COMERCIALES_DEFECTO, type CondicionesComerciales } from "../domain/comercial.ts";
 
 export const AJUSTES = {
   /**
@@ -136,6 +137,22 @@ export const AJUSTES = {
       suspendDays: z.number().int().min(0).max(365),
     }),
     defecto: { firstNoticeDays: 3, secondNoticeDays: 7, suspendDays: 10 },
+  },
+  /**
+   * Condiciones comerciales por defecto (duración, preaviso, fianza,
+   * devolución, aviso de subida). Ver domain/comercial.ts.
+   */
+  "contracts.commercial_terms": {
+    esquema: z.strictObject({
+      minDurationMonths: z.number().int().min(1).max(120),
+      autoRenewal: z.boolean(),
+      noticeDays: z.number().int().min(0).max(365),
+      depositMonths: z.number().min(0).max(12).refine((v) => Math.abs(Math.round(v * 100) - v * 100) < 1e-6, "como mucho dos decimales"),
+      depositRefundDays: z.number().int().min(0).max(365),
+      priceIncreaseNoticeDays: z.number().int().min(0).max(365),
+      annualCpiRevision: z.boolean(),
+    }),
+    defecto: CONDICIONES_COMERCIALES_DEFECTO as CondicionesComerciales,
   },
   /** Condiciones generales que se imprimen en el contrato, con su versión. */
   "contracts.terms_version": { esquema: z.string().trim().min(1).max(40), defecto: "v1" },

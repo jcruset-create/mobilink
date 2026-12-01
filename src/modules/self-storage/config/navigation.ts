@@ -25,6 +25,7 @@ import {
   ListChecks,
   PhoneCall,
   ScrollText,
+  FileStack,
   SlidersHorizontal,
   UserRound,
   LayoutDashboard,
@@ -55,6 +56,7 @@ export const NAV: NavItem[] = [
   { key: "tipos", path: "tipos", label: "Tipos de trastero", icon: Ruler, permiso: "ss.view" },
   { key: "importar", path: "importar", label: "Importar trasteros", icon: Upload, permiso: "ss.import" },
   { key: "conceptos", path: "conceptos", label: "Conceptos facturables", icon: ReceiptText, permiso: "ss.billing.view" },
+  { key: "plantillas", path: "plantillas-contrato", label: "Plantillas de contrato", icon: FileStack, permiso: "ss.settings.manage" },
   { key: "configuracion", path: "configuracion", label: "Configuración", icon: Settings, permiso: "ss.settings.manage" },
   // Call Center: funciona sin el Asistente IA.
   { key: "cc-dashboard", path: "call-center", label: "Dashboard", icon: Headphones, permiso: "ss.callcenter.view", grupo: "Call Center" },
