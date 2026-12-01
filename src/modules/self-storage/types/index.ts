@@ -165,6 +165,23 @@ export type Plano = {
   orphanUnits: { id: string; code: string; shapeId: string }[];
 };
 
+/** La cuenta de Stripe de la empresa (Stripe Connect). Sin claves: sólo su estado. */
+export type CuentaStripe =
+  | { configured: boolean; connected: false }
+  | {
+      configured: boolean;
+      connected: true;
+      accountId: string;
+      livemode: boolean;
+      displayName: string | null;
+      chargesEnabled: boolean;
+      detailsSubmitted: boolean;
+      cardPayments: string | null;
+      sepaDebitPayments: string | null;
+      canCharge: boolean;
+      connectedAt: string;
+    };
+
 export type ResultadoAutoVinculo = {
   linked: { code: string; shapeId: string }[];
   ambiguous: string[];

@@ -7,9 +7,14 @@
  *     circuito completo sin red;
  *   · cambiar de versión de la API afecta a un fichero.
  *
- * Las claves: SELF_STORAGE_STRIPE_SECRET_KEY (o, si no hay, la STRIPE_SECRET_KEY
- * común de Mobilink). El webhook del módulo tiene SU secreto propio
- * (SELF_STORAGE_STRIPE_WEBHOOK_SECRET): es otro endpoint.
+ * Stripe Connect: cada empresa cobra en SU cuenta de Stripe (cobros directos).
+ * La clave es la de la PLATAFORMA (Mobilink Solutions):
+ * SELF_STORAGE_STRIPE_SECRET_KEY, o si no hay, STRIPE_SECRET_KEY. Cada llamada
+ * va «en nombre de» la cuenta conectada (`stripeAccount`): `pasarela(cuenta)`.
+ * Mobilink no guarda ninguna clave de las empresas, sólo el id de su cuenta.
+ *
+ * El webhook del módulo tiene su propio secreto (SELF_STORAGE_STRIPE_WEBHOOK_SECRET)
+ * y escucha los eventos de las cuentas CONECTADAS.
  */
 
 import Stripe from "stripe";
@@ -60,6 +65,28 @@ export interface PasarelaStripe {
   cancelarSuscripcion(subscriptionId: string): Promise<void>;
 }
 
+/** Estado de una cuenta conectada, tal como lo cuenta Stripe. */
+export type EstadoCuenta = {
+  id: string;
+  livemode: boolean;
+  chargesEnabled: boolean;
+  detailsSubmitted: boolean;
+  cardPayments: string | null;
+  sepaDebitPayments: string | null;
+  displayName: string | null;
+};
+
+/** Lo que hace la PLATAFORMA con las cuentas: conectarlas, leerlas y soltarlas. */
+export interface PlataformaStripe {
+  /** Id de la aplicación Connect (`ca_…`): sin él no se puede conectar ninguna cuenta. */
+  clientId(): string | null;
+  /** Canjea el `code` de la vuelta de OAuth por el id de la cuenta conectada. */
+  canjearCodigo(code: string): Promise<{ cuenta: string; livemode: boolean }>;
+  leerCuenta(cuenta: string): Promise<EstadoCuenta>;
+  /** Quita el permiso de la plataforma sobre la cuenta (la cuenta sigue siendo de la empresa). */
+  desconectar(cuenta: string): Promise<void>;
+}
+
 // ── Implementación real (SDK de Stripe) ─────────────────────────────────────
 
 let instancia: Stripe | null = null;
@@ -75,13 +102,20 @@ function sdk(): Stripe {
   return instancia;
 }
 
-const pasarelaReal: PasarelaStripe = {
+/**
+ * La implementación real, atada a una cuenta conectada: todas las llamadas
+ * llevan `stripeAccount` y las claves de idempotencia, la cuenta delante (una
+ * clave repetida en otra cuenta no debe devolver lo de la primera).
+ */
+const pasarelaReal = (cuenta: string): PasarelaStripe => {
+  const en = (idempotencyKey?: string): Stripe.RequestOptions => ({ stripeAccount: cuenta, ...(idempotencyKey ? { idempotencyKey: `${cuenta}:${idempotencyKey}` } : {}) });
+  return {
   async crearCliente(d) {
-    const c = await sdk().customers.create({ email: d.email, name: d.name, metadata: d.metadata }, { idempotencyKey: d.idempotencyKey });
+    const c = await sdk().customers.create({ email: d.email, name: d.name, metadata: d.metadata }, en(d.idempotencyKey));
     return { id: c.id };
   },
   async crearProducto(d) {
-    const p = await sdk().products.create({ name: d.name, metadata: d.metadata }, { idempotencyKey: d.idempotencyKey });
+    const p = await sdk().products.create({ name: d.name, metadata: d.metadata }, en(d.idempotencyKey));
     return { id: p.id };
   },
   async crearCheckoutSuscripcion(d) {
@@ -107,7 +141,7 @@ const pasarelaReal: PasarelaStripe = {
         success_url: d.successUrl,
         cancel_url: d.cancelUrl,
       },
-      { idempotencyKey: d.idempotencyKey }
+      en(d.idempotencyKey)
     );
     return { id: s.id, url: s.url ?? "" };
   },
@@ -123,25 +157,28 @@ const pasarelaReal: PasarelaStripe = {
         success_url: d.successUrl,
         cancel_url: d.cancelUrl,
       },
-      { idempotencyKey: d.idempotencyKey }
+      en(d.idempotencyKey)
     );
     return { id: s.id, url: s.url ?? "" };
   },
   async crearCheckoutMetodo(d) {
-    const s = await sdk().checkout.sessions.create({
-      mode: "setup",
-      customer: d.customerId,
-      payment_method_types: d.metodos,
-      metadata: d.metadata,
-      success_url: d.successUrl,
-      cancel_url: d.cancelUrl,
-    });
+    const s = await sdk().checkout.sessions.create(
+      {
+        mode: "setup",
+        customer: d.customerId,
+        payment_method_types: d.metodos,
+        metadata: d.metadata,
+        success_url: d.successUrl,
+        cancel_url: d.cancelUrl,
+      },
+      en()
+    );
     return { id: s.id, url: s.url ?? "" };
   },
   async listarMetodosPago(customerId) {
     const [cliente, metodos] = await Promise.all([
-      sdk().customers.retrieve(customerId),
-      sdk().paymentMethods.list({ customer: customerId, limit: 20 }),
+      sdk().customers.retrieve(customerId, {}, en()),
+      sdk().paymentMethods.list({ customer: customerId, limit: 20 }, en()),
     ]);
     const porDefecto = !("deleted" in cliente && cliente.deleted) ? (cliente as Stripe.Customer).invoice_settings?.default_payment_method : null;
     const idDefecto = typeof porDefecto === "string" ? porDefecto : porDefecto?.id;
@@ -156,26 +193,65 @@ const pasarelaReal: PasarelaStripe = {
     }));
   },
   async fijarMetodoPorDefecto(customerId, setupIntentId, subscriptionIds) {
-    const si = await sdk().setupIntents.retrieve(setupIntentId);
+    const si = await sdk().setupIntents.retrieve(setupIntentId, {}, en());
     const pm = typeof si.payment_method === "string" ? si.payment_method : si.payment_method?.id;
     if (!pm) return;
-    await sdk().customers.update(customerId, { invoice_settings: { default_payment_method: pm } });
-    for (const sub of subscriptionIds) await sdk().subscriptions.update(sub, { default_payment_method: pm });
+    await sdk().customers.update(customerId, { invoice_settings: { default_payment_method: pm } }, en());
+    for (const sub of subscriptionIds) await sdk().subscriptions.update(sub, { default_payment_method: pm }, en());
   },
   async cancelarSuscripcion(subscriptionId) {
-    await sdk().subscriptions.cancel(subscriptionId);
+    await sdk().subscriptions.cancel(subscriptionId, {}, en());
+  },
+  };
+};
+
+const plataformaReal: PlataformaStripe = {
+  clientId: () => process.env.SELF_STORAGE_STRIPE_CONNECT_CLIENT_ID || null,
+  async canjearCodigo(code) {
+    const t = await sdk().oauth.token({ grant_type: "authorization_code", code });
+    if (!t.stripe_user_id) throw new ErrorSelfStorage("STRIPE_OAUTH_SIN_CUENTA", "Stripe no ha devuelto la cuenta conectada.", 502);
+    return { cuenta: t.stripe_user_id, livemode: Boolean(t.livemode) };
+  },
+  async leerCuenta(cuenta) {
+    const a = await sdk().accounts.retrieve(cuenta);
+    return {
+      id: a.id,
+      livemode: !claveSecreta()?.startsWith("sk_test_") && !claveSecreta()?.startsWith("rk_test_"),
+      chargesEnabled: Boolean(a.charges_enabled),
+      detailsSubmitted: Boolean(a.details_submitted),
+      cardPayments: a.capabilities?.card_payments ?? null,
+      sepaDebitPayments: a.capabilities?.sepa_debit_payments ?? null,
+      displayName: a.settings?.dashboard?.display_name ?? a.business_profile?.name ?? null,
+    };
+  },
+  async desconectar(cuenta) {
+    const clientId = plataformaReal.clientId();
+    if (!clientId) throw new ErrorSelfStorage("STRIPE_CONNECT_NO_CONFIGURADO", "Falta SELF_STORAGE_STRIPE_CONNECT_CLIENT_ID.", 503);
+    await sdk().oauth.deauthorize({ client_id: clientId, stripe_user_id: cuenta });
   },
 };
 
-let actual: PasarelaStripe = pasarelaReal;
+type Fabrica = (cuenta: string) => PasarelaStripe;
+let actual: Fabrica = pasarelaReal;
+let plataformaActual: PlataformaStripe = plataformaReal;
 
-export function pasarela(): PasarelaStripe {
-  return actual;
+/** La pasarela de la cuenta conectada de una empresa (ver `cuentas.ts` para obtenerla). */
+export function pasarela(cuenta: string): PasarelaStripe {
+  return actual(cuenta);
 }
 
-/** Sólo pruebas: sustituye la pasarela por una en memoria. */
-export function fijarPasarela(p: PasarelaStripe | null) {
-  actual = p ?? pasarelaReal;
+export function plataforma(): PlataformaStripe {
+  return plataformaActual;
+}
+
+/** Sólo pruebas: sustituye la pasarela por una en memoria (o una fábrica que vea la cuenta). */
+export function fijarPasarela(p: PasarelaStripe | Fabrica | null) {
+  actual = p == null ? pasarelaReal : typeof p === "function" ? p : () => p;
+}
+
+/** Sólo pruebas. */
+export function fijarPlataforma(p: PlataformaStripe | null) {
+  plataformaActual = p ?? plataformaReal;
 }
 
 // ── Webhook: verificación de firma ──────────────────────────────────────────

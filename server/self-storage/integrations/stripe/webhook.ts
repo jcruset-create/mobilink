@@ -48,6 +48,7 @@ import { aplicarCobro } from "../../modules/pagos/service.ts";
 import { abrirImpago } from "../../modules/impagos/service.ts";
 import { activarContrato } from "../../modules/contratos/activacion.ts";
 import { encolar } from "../../modules/notificaciones/service.ts";
+import { cuentaDesautorizada, empresaDeCuenta, refrescarCuenta } from "./cuentas.ts";
 import { pasarela, verificarEvento } from "./pasarela.ts";
 import type { FirstSepaPolicy, PaymentMethod } from "../../../../src/modules/self-storage/types/enums.ts";
 
@@ -69,6 +70,8 @@ export const EVENTOS_ATENDIDOS = [
   "customer.subscription.updated",
   "customer.subscription.deleted",
   "charge.refunded",
+  "account.updated",
+  "account.application.deauthorized",
 ] as const;
 
 // ── Entrada ─────────────────────────────────────────────────────────────────
@@ -93,7 +96,7 @@ export async function procesarEvento(evento: Stripe.Event): Promise<{ status: nu
       await c.query("ROLLBACK");
       return { status: 200, body: { received: true, duplicate: true } };
     }
-    const r = await despachar(c, evento);
+    const r = await deQuien(c, evento).then((ctx) => (ctx ? despachar(c, evento, ctx) : { estado: "ignored" as const, nota: "Evento sin cuenta conectada de ninguna empresa" }));
     await c.query(
       `UPDATE self_storage_stripe_events SET processing_status = $2, processed_at = now(), attempts = attempts + 1, error_message = $3 WHERE event_id = $1`,
       [evento.id, r.estado, r.nota ?? null]
@@ -115,7 +118,22 @@ export async function procesarEvento(evento: Stripe.Event): Promise<{ status: nu
   }
 }
 
-async function despachar(c: PoolClient, e: Stripe.Event): Promise<Resultado> {
+/** El contexto del evento, o null si no viene de una cuenta conectada a una empresa. */
+async function deQuien(c: PoolClient, e: Stripe.Event): Promise<Ctx | null> {
+  if (!e.account) return null; // de la cuenta de la plataforma: el módulo ya no cobra ahí
+  const empresaId = await empresaDeCuenta(c, e.account);
+  return empresaId ? { empresaId, cuenta: e.account } : null;
+}
+
+/**
+ * De quién es el evento: la empresa dueña de la cuenta conectada que lo
+ * genera (`event.account`). TODO lo que hace un manejador se limita a esa
+ * empresa: los metadatos los puede escribir el dueño de la cuenta desde su
+ * panel de Stripe, así que nunca deciden de qué empresa es algo.
+ */
+export type Ctx = { empresaId: string; cuenta: string };
+
+async function despachar(c: PoolClient, e: Stripe.Event, ctx: Ctx): Promise<Resultado> {
   const o = e.data.object as Obj;
   switch (e.type) {
     case "checkout.session.completed":
@@ -124,25 +142,29 @@ async function despachar(c: PoolClient, e: Stripe.Event): Promise<Resultado> {
       // Ojo: el de «setup» llama a Stripe DENTRO de esta transacción (método por
       // defecto). Es a propósito: si Stripe falla, se deshace todo y el evento se
       // reintenta; fuera de la transacción, ese cambio se perdería.
-      return checkoutCompletado(c, o, e.type);
+      return checkoutCompletado(c, ctx, o, e.type);
     case "invoice.finalized":
-      return (await asegurarFactura(c, o)) ? { estado: "processed" } : { estado: "ignored", nota: "Factura ajena al módulo" };
+      return (await asegurarFactura(c, ctx, o)) ? { estado: "processed" } : { estado: "ignored", nota: "Factura ajena al módulo" };
     case "invoice.paid":
-      return facturaPagada(c, o);
+      return facturaPagada(c, ctx, o);
     case "invoice.payment_failed":
-      return facturaFallida(c, o);
+      return facturaFallida(c, ctx, o);
     case "payment_intent.succeeded":
-      return paymentIntent(c, o, "succeeded");
+      return paymentIntent(c, ctx, o, "succeeded");
     case "payment_intent.processing":
-      return paymentIntent(c, o, "processing");
+      return paymentIntent(c, ctx, o, "processing");
     case "payment_intent.payment_failed":
-      return paymentIntent(c, o, "failed");
+      return paymentIntent(c, ctx, o, "failed");
     case "customer.subscription.updated":
-      return suscripcionActualizada(c, o);
+      return suscripcionActualizada(c, ctx, o);
     case "customer.subscription.deleted":
-      return suscripcionCancelada(c, o);
+      return suscripcionCancelada(c, ctx, o);
     case "charge.refunded":
-      return cargoReembolsado(c, o);
+      return cargoReembolsado(c, ctx, o);
+    case "account.updated":
+      return (await refrescarCuenta(c, ctx.cuenta)) ? { estado: "processed" } : { estado: "ignored", nota: "Cuenta no conectada" };
+    case "account.application.deauthorized":
+      return (await cuentaDesautorizada(c, ctx.cuenta)) ? { estado: "processed" } : { estado: "ignored", nota: "Cuenta no conectada" };
     default:
       return { estado: "ignored", nota: `Evento ${e.type} no atendido` };
   }
@@ -163,15 +185,16 @@ type Contrato = {
   contract_number: string;
 };
 
-async function contratoPor(c: PoolClient, d: { contractId?: string | null; subscriptionId?: string | null }): Promise<Contrato | null> {
+async function contratoPor(c: PoolClient, ctx: Ctx, d: { contractId?: string | null; subscriptionId?: string | null }): Promise<Contrato | null> {
   if (!d.contractId && !d.subscriptionId) return null;
   const { rows } = await c.query(
     `SELECT id, empresa_id, customer_id, status, payment_method, first_sepa_payment_access_policy, tax_rate::float8 AS tax_rate,
             stripe_products, subscription_cancel_requested_at, contract_number
        FROM self_storage_contracts
-      WHERE ($1::uuid IS NOT NULL AND id = $1::uuid) OR ($2::text IS NOT NULL AND stripe_subscription_id = $2::text)
+      WHERE empresa_id = $3
+        AND (($1::uuid IS NOT NULL AND id = $1::uuid) OR ($2::text IS NOT NULL AND stripe_subscription_id = $2::text))
       ORDER BY (id = $1::uuid) DESC NULLS LAST LIMIT 1 FOR UPDATE`,
-    [d.contractId && /^[0-9a-f-]{36}$/i.test(d.contractId) ? d.contractId : null, d.subscriptionId ?? null]
+    [d.contractId && /^[0-9a-f-]{36}$/i.test(d.contractId) ? d.contractId : null, d.subscriptionId ?? null, ctx.empresaId]
   );
   return rows[0] ?? null;
 }
@@ -184,11 +207,11 @@ async function contratoPor(c: PoolClient, d: { contractId?: string | null; subsc
  * cobra Stripe (con su prorrateo): base + IVA de cada línea suman exactamente
  * el cargo.
  */
-async function asegurarFactura(c: PoolClient, inv: Obj): Promise<{ id: string; contrato: Contrato; status: string } | null> {
+async function asegurarFactura(c: PoolClient, ctx: Ctx, inv: Obj): Promise<{ id: string; contrato: Contrato; status: string } | null> {
   const meta = metadataDeFactura(inv);
-  const contrato = await contratoPor(c, { contractId: meta.ss_contract_id, subscriptionId: suscripcionDeFactura(inv) });
+  const contrato = await contratoPor(c, ctx, { contractId: meta.ss_contract_id, subscriptionId: suscripcionDeFactura(inv) });
   if (!contrato) return null;
-  const { rows: ya } = await c.query(`SELECT id, status FROM self_storage_invoices WHERE stripe_invoice_id = $1 FOR UPDATE`, [inv.id]);
+  const { rows: ya } = await c.query(`SELECT id, status FROM self_storage_invoices WHERE stripe_invoice_id = $1 AND empresa_id = $2 FOR UPDATE`, [inv.id, ctx.empresaId]);
   if (ya.length) {
     if (inv.hosted_invoice_url) await c.query(`UPDATE self_storage_invoices SET stripe_hosted_url = $2 WHERE id = $1`, [ya[0].id, inv.hosted_invoice_url]);
     return { id: ya[0].id, contrato, status: ya[0].status };
@@ -230,7 +253,7 @@ async function asegurarFactura(c: PoolClient, inv: Obj): Promise<{ id: string; c
     stripeInvoiceId: inv.id,
     stripeHostedUrl: inv.hosted_invoice_url ?? null,
   });
-  await c.query(`UPDATE self_storage_payments SET invoice_id = $1 WHERE stripe_invoice_id = $2 AND invoice_id IS NULL`, [r.id, inv.id]);
+  await c.query(`UPDATE self_storage_payments SET invoice_id = $1 WHERE stripe_invoice_id = $2 AND empresa_id = $3 AND invoice_id IS NULL`, [r.id, inv.id, ctx.empresaId]);
   return { id: r.id, contrato, status: "pending" };
 }
 
@@ -262,8 +285,8 @@ async function pagoDeFacturaStripe(
   );
 }
 
-async function facturaPagada(c: PoolClient, inv: Obj): Promise<Resultado> {
-  const f = await asegurarFactura(c, inv);
+async function facturaPagada(c: PoolClient, ctx: Ctx, inv: Obj): Promise<Resultado> {
+  const f = await asegurarFactura(c, ctx, inv);
   if (!f) return { estado: "ignored", nota: "Factura ajena al módulo o sin importe" };
   const pagadaEn = inv.status_transitions?.paid_at;
   await pagoDeFacturaStripe(c, f.contrato, {
@@ -278,8 +301,8 @@ async function facturaPagada(c: PoolClient, inv: Obj): Promise<Resultado> {
   return { estado: "processed" };
 }
 
-async function facturaFallida(c: PoolClient, inv: Obj): Promise<Resultado> {
-  const f = await asegurarFactura(c, inv);
+async function facturaFallida(c: PoolClient, ctx: Ctx, inv: Obj): Promise<Resultado> {
+  const f = await asegurarFactura(c, ctx, inv);
   if (!f) return { estado: "ignored", nota: "Factura ajena al módulo o sin importe" };
   const motivo = inv.last_finalization_error?.message ?? "El cobro ha fallado o ha sido devuelto";
   await pagoDeFacturaStripe(c, f.contrato, {
@@ -306,11 +329,11 @@ async function facturaFallida(c: PoolClient, inv: Obj): Promise<Resultado> {
 
 // ── Checkout ────────────────────────────────────────────────────────────────
 
-async function checkoutCompletado(c: PoolClient, s: Obj, tipo: string): Promise<Resultado> {
+async function checkoutCompletado(c: PoolClient, ctx: Ctx, s: Obj, tipo: string): Promise<Resultado> {
   const meta = (s.metadata ?? {}) as Record<string, string>;
   if (meta.ss_kind === "contract_subscription") {
-    const contrato = await contratoPor(c, { contractId: meta.ss_contract_id });
-    if (!contrato || contrato.empresa_id !== meta.ss_empresa_id) return { estado: "ignored", nota: "Contrato desconocido" };
+    const contrato = await contratoPor(c, ctx, { contractId: meta.ss_contract_id });
+    if (!contrato) return { estado: "ignored", nota: "Contrato desconocido" };
     const actor = actorStripe(contrato.empresa_id);
     const sub = typeof s.subscription === "string" ? s.subscription : s.subscription?.id;
     if (sub) {
@@ -331,7 +354,7 @@ async function checkoutCompletado(c: PoolClient, s: Obj, tipo: string): Promise<
     return { estado: "processed" };
   }
   if (meta.ss_kind === "invoice_payment") {
-    const { rows } = await c.query(`SELECT id, empresa_id, customer_id, contract_id FROM self_storage_invoices WHERE id::text = $1 AND empresa_id::text = $2`, [meta.ss_invoice_id, meta.ss_empresa_id]);
+    const { rows } = await c.query(`SELECT id, empresa_id, customer_id, contract_id FROM self_storage_invoices WHERE id::text = $1 AND empresa_id = $2`, [meta.ss_invoice_id, ctx.empresaId]);
     if (!rows.length) return { estado: "ignored", nota: "Factura desconocida" };
     const pi = typeof s.payment_intent === "string" ? s.payment_intent : s.payment_intent?.id;
     if (!pi) return { estado: "ignored", nota: "Sin PaymentIntent" };
@@ -345,10 +368,11 @@ async function checkoutCompletado(c: PoolClient, s: Obj, tipo: string): Promise<
     if (!setupIntent || !cliente) return { estado: "ignored", nota: "Setup sin datos" };
     const { rows } = await c.query(
       `SELECT k.stripe_subscription_id FROM self_storage_contracts k JOIN self_storage_customers cu ON cu.id = k.customer_id
-        WHERE cu.stripe_customer_id = $1 AND k.stripe_subscription_id IS NOT NULL AND k.status IN ('pending_payment','active','suspended')`,
-      [cliente]
+        WHERE cu.stripe_customer_id = $1 AND cu.empresa_id = $2 AND k.stripe_account_id = $3
+          AND k.stripe_subscription_id IS NOT NULL AND k.status IN ('pending_payment','active','suspended')`,
+      [cliente, ctx.empresaId, ctx.cuenta]
     );
-    await pasarela().fijarMetodoPorDefecto(cliente, setupIntent, rows.map((r) => r.stripe_subscription_id));
+    await pasarela(ctx.cuenta).fijarMetodoPorDefecto(cliente, setupIntent, rows.map((r) => r.stripe_subscription_id));
     return { estado: "processed" };
   }
   return { estado: "ignored", nota: "Checkout ajeno al módulo" };
@@ -378,11 +402,11 @@ async function pagoSuelto(
 
 // ── PaymentIntents ──────────────────────────────────────────────────────────
 
-async function paymentIntent(c: PoolClient, pi: Obj, estado: "processing" | "succeeded" | "failed"): Promise<Resultado> {
+async function paymentIntent(c: PoolClient, ctx: Ctx, pi: Obj, estado: "processing" | "succeeded" | "failed"): Promise<Resultado> {
   const meta = (pi.metadata ?? {}) as Record<string, string>;
   const charge = typeof pi.latest_charge === "string" ? pi.latest_charge : pi.latest_charge?.id;
   if (meta.ss_kind === "invoice_payment" && meta.ss_invoice_id) {
-    const { rows } = await c.query(`SELECT id, empresa_id, customer_id, contract_id FROM self_storage_invoices WHERE id::text = $1 AND empresa_id::text = $2`, [meta.ss_invoice_id, meta.ss_empresa_id ?? ""]);
+    const { rows } = await c.query(`SELECT id, empresa_id, customer_id, contract_id FROM self_storage_invoices WHERE id::text = $1 AND empresa_id = $2`, [meta.ss_invoice_id, ctx.empresaId]);
     if (!rows.length) return { estado: "ignored", nota: "Factura desconocida" };
     const metodo: PaymentMethod = (pi.payment_method_types ?? []).includes("sepa_debit") && !(pi.payment_method_types ?? []).includes("card") ? "sepa" : "card";
     await pagoSuelto(c, rows[0], {
@@ -397,7 +421,7 @@ async function paymentIntent(c: PoolClient, pi: Obj, estado: "processing" | "suc
   }
   // PaymentIntent de una factura de suscripción: el registro ya lo llevan los
   // eventos invoice.*; aquí sólo se completa el cargo si lo conocemos.
-  const { rows } = await c.query(`SELECT id FROM self_storage_payments WHERE stripe_payment_intent_id = $1 FOR UPDATE`, [pi.id]);
+  const { rows } = await c.query(`SELECT id FROM self_storage_payments WHERE stripe_payment_intent_id = $1 AND empresa_id = $2 FOR UPDATE`, [pi.id, ctx.empresaId]);
   if (!rows.length) return { estado: "ignored", nota: "PaymentIntent gestionado por los eventos de factura" };
   if (charge) await c.query(`UPDATE self_storage_payments SET stripe_charge_id = COALESCE(stripe_charge_id, $2) WHERE id = $1`, [rows[0].id, charge]);
   return { estado: "processed" };
@@ -405,8 +429,8 @@ async function paymentIntent(c: PoolClient, pi: Obj, estado: "processing" | "suc
 
 // ── Suscripciones ───────────────────────────────────────────────────────────
 
-async function suscripcionActualizada(c: PoolClient, sub: Obj): Promise<Resultado> {
-  const contrato = await contratoPor(c, { contractId: sub.metadata?.ss_contract_id, subscriptionId: sub.id });
+async function suscripcionActualizada(c: PoolClient, ctx: Ctx, sub: Obj): Promise<Resultado> {
+  const contrato = await contratoPor(c, ctx, { contractId: sub.metadata?.ss_contract_id, subscriptionId: sub.id });
   if (!contrato) return { estado: "ignored", nota: "Suscripción ajena al módulo" };
   const { rows } = await c.query(
     `UPDATE self_storage_contracts SET stripe_subscription_status = $2, stripe_subscription_id = COALESCE(stripe_subscription_id, $3)
@@ -421,8 +445,8 @@ async function suscripcionActualizada(c: PoolClient, sub: Obj): Promise<Resultad
   return { estado: "processed" };
 }
 
-async function suscripcionCancelada(c: PoolClient, sub: Obj): Promise<Resultado> {
-  const contrato = await contratoPor(c, { contractId: sub.metadata?.ss_contract_id, subscriptionId: sub.id });
+async function suscripcionCancelada(c: PoolClient, ctx: Ctx, sub: Obj): Promise<Resultado> {
+  const contrato = await contratoPor(c, ctx, { contractId: sub.metadata?.ss_contract_id, subscriptionId: sub.id });
   if (!contrato) return { estado: "ignored", nota: "Suscripción ajena al módulo" };
   const actor = actorStripe(contrato.empresa_id);
   await c.query(`UPDATE self_storage_contracts SET stripe_subscription_status = 'canceled' WHERE id = $1`, [contrato.id]);
@@ -447,14 +471,14 @@ async function suscripcionCancelada(c: PoolClient, sub: Obj): Promise<Resultado>
 
 // ── Reembolsos ──────────────────────────────────────────────────────────────
 
-async function cargoReembolsado(c: PoolClient, ch: Obj): Promise<Resultado> {
+async function cargoReembolsado(c: PoolClient, ctx: Ctx, ch: Obj): Promise<Resultado> {
   const pi = typeof ch.payment_intent === "string" ? ch.payment_intent : ch.payment_intent?.id;
   const { rows } = await c.query(
     `SELECT p.id, p.amount::float8 AS amount, p.invoice_id, p.empresa_id, i.status AS invoice_status
        FROM self_storage_payments p LEFT JOIN self_storage_invoices i ON i.id = p.invoice_id
-      WHERE p.stripe_charge_id = $1 OR ($2::text IS NOT NULL AND p.stripe_payment_intent_id = $2::text)
+      WHERE p.empresa_id = $3 AND (p.stripe_charge_id = $1 OR ($2::text IS NOT NULL AND p.stripe_payment_intent_id = $2::text))
       LIMIT 1 FOR UPDATE OF p`,
-    [ch.id, pi ?? null]
+    [ch.id, pi ?? null, ctx.empresaId]
   );
   const p = rows[0];
   if (!p) return { estado: "ignored", nota: "Cargo ajeno al módulo" };
@@ -478,12 +502,6 @@ async function cargoReembolsado(c: PoolClient, ch: Obj): Promise<Resultado> {
 /** Intentos (el de Stripe más los del trabajo programado) antes de rendirse. */
 export const MAX_INTENTOS = 8;
 
-/** La empresa de un evento, por los metadatos que pone el módulo (`ss_empresa_id`). */
-function empresaDeEvento(e: Stripe.Event): string | null {
-  const o = e.data.object as Obj;
-  const m = { ...metadataDeFactura(o), ...((o.metadata ?? {}) as Record<string, string>) };
-  return typeof m.ss_empresa_id === "string" && m.ss_empresa_id ? m.ss_empresa_id : null;
-}
 
 /**
  * Un evento que ya no se va a reintentar más no puede quedarse en silencio:
@@ -491,7 +509,8 @@ function empresaDeEvento(e: Stripe.Event): string | null {
  * sabe de qué empresa es, queda en el log de errores.
  */
 async function avisarAgotado(e: Stripe.Event): Promise<void> {
-  const empresaId = empresaDeEvento(e);
+  // La empresa sale de la cuenta conectada del evento, no de sus metadatos.
+  const empresaId = e.account ? await empresaDeCuenta(pool, e.account) : null;
   if (!empresaId) {
     console.error(`[Self Storage] evento de Stripe ${e.id} (${e.type}) agotó ${MAX_INTENTOS} intentos y no se sabe de qué empresa es.`);
     return;

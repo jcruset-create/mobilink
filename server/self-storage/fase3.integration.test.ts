@@ -61,6 +61,8 @@ let simulador: typeof import("./integrations/access-devices/mock.ts").simulador;
 let trabajoAccesos: typeof import("./modules/accesos/sincronizacion.ts").trabajoAccesos;
 
 const EMPRESA = "00000000-0000-4000-a000-0000005533a1";
+/** La cuenta de Stripe conectada de la empresa (Stripe Connect): los eventos llegan de ella. */
+const CUENTA = "acct_prueba5533";
 const admin = { usuario: "00000000-0000-4000-a000-000000553301", empresa: EMPRESA, nombre: "Admin Accesos" };
 const empleado = { usuario: "00000000-0000-4000-a000-000000553302", empresa: EMPRESA, nombre: "Empleado Accesos" };
 const mant = { usuario: "00000000-0000-4000-a000-000000553303", empresa: EMPRESA, nombre: "Mantenimiento" };
@@ -106,9 +108,17 @@ const pasarelaFalsa = {
   fijarMetodoPorDefecto: async () => {},
   cancelarSuscripcion: async () => {},
 };
+/** La empresa conecta su cuenta de Stripe (lo que haría el botón «Conectar con Stripe»). */
+async function conectarStripe() {
+  await db.query(
+    `INSERT INTO self_storage_stripe_accounts (empresa_id, stripe_account_id, livemode, charges_enabled, details_submitted, card_payments, sepa_debit_payments)
+     VALUES ($1,$2,false,true,true,'active','active') ON CONFLICT (empresa_id) DO NOTHING`,
+    [EMPRESA, CUENTA]
+  );
+}
 let eventoN = 0;
 async function webhook(tipo: string, objeto: Record<string, unknown>) {
-  const payload = JSON.stringify({ id: `evt_f3_${RONDA}_${++eventoN}`, object: "event", type: tipo, livemode: false, created: Math.floor(Date.now() / 1000), api_version: "2026-04-22.dahlia", data: { object: objeto } });
+  const payload = JSON.stringify({ id: `evt_f3_${RONDA}_${++eventoN}`, object: "event", type: tipo, account: CUENTA, livemode: false, created: Math.floor(Date.now() / 1000), api_version: "2026-04-22.dahlia", data: { object: objeto } });
   const cabecera = Stripe.webhooks.generateTestHeaderString({ payload, secret: SECRETO });
   const r = await fetch(`${base}/api/self-storage/webhooks/stripe`, { method: "POST", headers: { "Content-Type": "application/json", "stripe-signature": cabecera }, body: payload });
   expect(r.status).toBe(200);
@@ -169,6 +179,7 @@ async function limpiar() {
     await db.query(`ALTER TABLE ${t} DISABLE TRIGGER ${trg}`);
   }
   for (const sql of [
+    `DELETE FROM self_storage_stripe_accounts WHERE empresa_id = $1`,
     `DELETE FROM self_storage_access_events WHERE empresa_id = $1`,
     `DELETE FROM self_storage_temporary_accesses WHERE empresa_id = $1`,
     `DELETE FROM self_storage_access_permissions WHERE empresa_id = $1`,
@@ -243,6 +254,7 @@ describe.skipIf(!RUN)("Self Storage · fase 3 (accesos) contra PostgreSQL", () =
     zonas = {};
     for (const z of ["Z1", "Z2", "Z3"]) zonas[z] = await ok(api(`/centers/${centro.id}/zones`, admin, { method: "POST", body: { code: z, name: `Zona ${z.slice(1)}` } }), 201);
     await ok(api("/settings/billing.issuer", admin, { method: "PUT", body: { value: { name: "Mobilink Storage SL", taxId: "B12345674", address: "Av. Principal 1, Reus" } } }));
+    await conectarStripe();
     // Un dispositivo simulado con cuatro salidas: principal + una por zona.
     dispositivo = await ok(
       api("/devices", admin, {

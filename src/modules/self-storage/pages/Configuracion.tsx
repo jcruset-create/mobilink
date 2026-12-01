@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import * as api from "../services/api";
 import { TRABAJOS, type Ajustes, type ClaveAjuste, type Emisor, type FirstSepaPolicy, type Trabajo } from "../types";
+import CobrosStripe from "../components/CobrosStripe";
 import { Aviso, Cabecera, Cargando, ErrorBox, SelectField, TextAreaField, TextField, btnMini, btnPrimary, msgError } from "../components/ui";
 
 function Bloque({ titulo, ayuda, children }: { titulo: string; ayuda?: string; children: ReactNode }) {
@@ -130,6 +131,8 @@ export default function Configuracion() {
               Guardar emisor
             </button>
           </Bloque>
+
+          <CobrosStripe />
 
           <Bloque titulo="IVA general" ayuda="Se aplicará por defecto a nuevos contratos y conceptos configurados para heredar el IVA general.">
             <div className="flex max-w-xs items-end gap-2">

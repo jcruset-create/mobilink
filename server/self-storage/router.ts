@@ -22,6 +22,7 @@ import { listarCentros } from "./modules/centros/service.ts";
 import { routerCentros } from "./modules/centros/router.ts";
 import { routerTrasteros } from "./modules/trasteros/router.ts";
 import { routerPlano } from "./modules/plano/router.ts";
+import { routerStripe } from "./modules/stripe/router.ts";
 import { routerClientes } from "./modules/clientes/router.ts";
 import { routerImportacion } from "./modules/importacion/router.ts";
 import { routerDashboard } from "./modules/dashboard/router.ts";
@@ -117,6 +118,7 @@ export function createSelfStorageAdminRouter(): Router {
   r.use(routerIncidencias());
   r.use(routerCallCenter());
   r.use(routerAsistente());
+  r.use(routerStripe());
 
   r.get(
     "/audit",
