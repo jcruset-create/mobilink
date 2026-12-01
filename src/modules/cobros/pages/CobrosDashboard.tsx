@@ -550,10 +550,13 @@ export default function CobrosDashboard() {
                       className={`inline-block text-xs font-bold px-2 py-1 rounded-full ${
                         paid
                           ? "bg-emerald-500/20 text-emerald-300"
-                          : "bg-orange-500/20 text-orange-300"
+                          : p.status === "failed"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : "bg-orange-500/20 text-orange-300"
                       }`}
                     >
-                      {paid ? "✅ Pagado" : "⏳ Pendiente"}
+                      {/* «processing»: pago asíncrono (SEPA…) iniciado, a la espera de que Stripe lo confirme. */}
+                      {paid ? "✅ Pagado" : p.status === "failed" ? "❌ Fallido" : p.status === "processing" ? "⏳ Cobrándose" : "⏳ Pendiente"}
                     </span>
                   </div>
 

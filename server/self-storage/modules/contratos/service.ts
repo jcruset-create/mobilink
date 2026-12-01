@@ -19,7 +19,7 @@ import type { z } from "zod";
 import { auditar, diferencias, type Actor } from "../../shared/audit.ts";
 import { enTx, pool, type Ejecutor } from "../../shared/db.ts";
 import { leerAjuste } from "../../shared/settings.ts";
-import { anioDe, hoyMadrid, siguienteNumero } from "../../shared/numeracion.ts";
+import { anioDe, hoyMadrid, medianocheMadrid, siguienteNumero } from "../../shared/numeracion.ts";
 import * as archivos from "../../shared/archivos.ts";
 import { ErrorSelfStorage, noExiste } from "../../errors.ts";
 import { accionesPosibles, exigirEditable, transicion } from "../../domain/contractState.ts";
@@ -600,11 +600,6 @@ export function crearAnexo(actor: Actor, id: string, texto: string) {
 
 // ── Cobro con Stripe ────────────────────────────────────────────────────────
 
-/** Instante unix del día `d` (YYYY-MM-DD) a medianoche de Madrid, aproximado a las 00:00 UTC+1/+2. */
-function unixMadrid(d: string): number {
-  return Math.floor(new Date(`${d}T00:00:00+01:00`).getTime() / 1000);
-}
-
 export async function checkoutPrimerCobro(actor: Actor, id: string, urls: { successUrl: string; cancelUrl: string }) {
   const { pasarela } = await import("../../integrations/stripe/pasarela.ts");
   const { asegurarClienteStripe } = await import("../../integrations/stripe/servicios.ts");
@@ -634,7 +629,7 @@ export async function checkoutPrimerCobro(actor: Actor, id: string, urls: { succ
   }
 
   const hoy = hoyMadrid();
-  const ancla = Number(hoy.slice(8, 10)) === k.billingDay ? null : unixMadrid(siguienteAncla(hoy, k.billingDay));
+  const ancla = Number(hoy.slice(8, 10)) === k.billingDay ? null : medianocheMadrid(siguienteAncla(hoy, k.billingDay));
   const metadata = { ss_kind: "contract_subscription", ss_contract_id: id, ss_empresa_id: actor.empresaId };
   const s = await g.crearCheckoutSuscripcion({
     customerId: stripeCustomer,

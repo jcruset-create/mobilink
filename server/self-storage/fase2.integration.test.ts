@@ -583,6 +583,37 @@ describe.skipIf(!RUN)("Self Storage · fase 2 contra PostgreSQL", () => {
       expect(items.find((i: any) => i.kind === "rent").status).toBe("refunded");
       expect(items.find((i: any) => i.kind === "rectifying").total).toBe(-60);
     });
+
+    it("⚑ un evento que agota los reintentos avisa a la empresa (una sola vez) y deja de reintentarse", async () => {
+      const { reintentarFallidos, MAX_INTENTOS } = await import("./integrations/stripe/webhook.ts");
+      const original = pasarelaFalsa.fijarMetodoPorDefecto;
+      pasarelaFalsa.fijarMetodoPorDefecto = async () => {
+        throw new Error("Stripe no contesta");
+      };
+      const consola = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const id = `evt_agotado_${RONDA}`;
+        const r = await webhook("checkout.session.completed", { id: "cs_setup_x", mode: "setup", customer: "cus_x", setup_intent: "seti_x", metadata: { ss_kind: "setup", ss_empresa_id: EMPRESA } }, id);
+        expect(r.status).toBe(500); // Stripe lo reintentará
+        // Simula que ya se ha reintentado hasta el penúltimo intento.
+        await db.query(`UPDATE self_storage_stripe_events SET attempts = $2 WHERE event_id = $1`, [id, MAX_INTENTOS - 1]);
+        await reintentarFallidos();
+        const ev = await db.query(`SELECT processing_status, attempts FROM self_storage_stripe_events WHERE event_id = $1`, [id]);
+        expect(ev.rows[0]).toMatchObject({ processing_status: "failed", attempts: MAX_INTENTOS });
+        const avisos = await db.query(`SELECT recipient, subject, body FROM self_storage_notifications WHERE empresa_id = $1 AND template = 'staff.stripe_event_failed'`, [EMPRESA]);
+        expect(avisos.rows).toHaveLength(1);
+        expect(avisos.rows[0].recipient).toBe("admin@mobilink.test");
+        expect(avisos.rows[0].body).toContain(id);
+        const audit = await db.query(`SELECT 1 FROM self_storage_audit_logs WHERE empresa_id = $1 AND action = 'stripe.event_failed_permanently'`, [EMPRESA]);
+        expect(audit.rows).toHaveLength(1);
+        // Ya no se reintenta: ni más intentos ni más avisos.
+        await reintentarFallidos();
+        expect((await db.query(`SELECT attempts FROM self_storage_stripe_events WHERE event_id = $1`, [id])).rows[0].attempts).toBe(MAX_INTENTOS);
+      } finally {
+        pasarelaFalsa.fijarMetodoPorDefecto = original;
+        consola.mockRestore();
+      }
+    });
   });
 
   describe("IVA: tipo (porcentaje) frente a cuota (euros)", () => {

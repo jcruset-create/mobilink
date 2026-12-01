@@ -450,37 +450,37 @@ y firma) · `POST /api/self-storage/webhooks/voice` (firma `X-Twilio-Signature`)
 
 ## 7. Servicios Stripe
 
-- **Cuenta y endpoint propios del módulo.** Hay un webhook distinto del de
-  `/api/stripe/webhook` que ya existe, con su propio
-  `STRIPE_SS_WEBHOOK_SECRET`. Todo objeto que creamos lleva
-  `metadata.module = "self_storage"`, más `contract_id` y `customer_id`; el
-  manejador **ignora** (estado `ignored`) lo que no lleva esa marca. Si se
-  usa la misma cuenta de Stripe que Assist, cada webhook ve los eventos del
-  otro módulo y los descarta.
-- `integrations/stripe/client.ts`: instancia única, `apiVersion` fijada.
-- `checkout.ts`:
-  - `createContractCheckout(contract)`: Checkout en modo `subscription`, con
-    `card` y `sepa_debit`, la renta como `price_data` (precio **desde la
-    base de datos**, nunca desde el navegador), la fianza en
-    `add_invoice_items`, `billing_cycle_anchor` según `billing_day` y
-    `metadata`.
-  - `createInvoicePaymentLink(invoice)`.
-  - `createSetupSession(customer)`.
-- `sync.ts`:
-  - `ensureStripeCustomer`;
-  - `updateSubscriptionPrice` (cambio de precio, sin prorrateo por defecto,
-    auditado);
-  - `cancelSubscription`.
-- `webhook.ts`: un único punto de entrada.
-  1. Verifica la firma con `constructEvent` (400 si no es válida).
-  2. Hace `INSERT … ON CONFLICT (id) DO NOTHING` en `self_storage_stripe_events`.
-  3. Reclama el evento con `UPDATE status='processing' WHERE status IN
-     ('received','failed') RETURNING`; si otro proceso lo tiene, termina.
-  4. Ejecuta el manejador **en una transacción**.
-  5. Lo marca `processed`, o `failed` con el error saneado.
-  6. Responde 200, salvo si la firma no es válida. Un `failed` lo reintenta
-     el trabajo `stripeReplay`, que reprocesa desde el payload guardado, y
-     Stripe también reintenta.
+- **Endpoint y secreto propios del módulo.** `POST /api/self-storage/webhooks/stripe`,
+  distinto del de Assist (`/api/stripe/webhook`). Variables:
+  `SELF_STORAGE_STRIPE_SECRET_KEY` (si falta, usa `STRIPE_SECRET_KEY`) y
+  `SELF_STORAGE_STRIPE_WEBHOOK_SECRET`. Todo lo que crea el módulo lleva
+  metadatos `ss_*` (`ss_kind`, `ss_empresa_id`, `ss_contract_id`…); lo que no
+  los lleva se marca `ignored`.
+- `integrations/stripe/pasarela.ts`: la única puerta a la SDK (interfaz
+  `PasarelaStripe`, sustituible en las pruebas con `fijarPasarela`).
+  - `crearCheckoutSuscripcion`: Checkout en modo `subscription` (tarjeta o
+    `sepa_debit`), líneas con `price_data` cuyo precio sale **de la base de
+    datos**, cargos de alta (fianza…) como líneas sueltas, y
+    `billing_cycle_anchor` en la medianoche de Madrid del día de cobro
+    (`medianocheMadrid`, con el desfase de verano o de invierno de ese día).
+  - `crearCheckoutPago` (factura suelta) y `crearCheckoutMetodo` (cambiar
+    tarjeta o cuenta SEPA).
+  - `fijarMetodoPorDefecto`, `listarMetodosPago`, `cancelarSuscripcion`.
+- `integrations/stripe/servicios.ts`: cliente de Stripe por cliente del
+  módulo (`asegurarClienteStripe`, idempotente) y enlaces de pago.
+- `integrations/stripe/webhook.ts`: un único punto de entrada.
+  1. Verifica la firma con `constructEvent` (400 si no es válida; 503 sin secreto).
+  2. `INSERT … ON CONFLICT (event_id) DO NOTHING` en `self_storage_stripe_events`.
+  3. En una transacción, `SELECT … FOR UPDATE` del evento: si ya está
+     `processed` o `ignored`, contesta «duplicado».
+  4. Ejecuta el manejador **en esa transacción** y lo marca `processed` o
+     `ignored`; si falla, `failed` con el error y 500, para que Stripe reintente.
+  5. El trabajo `stripe_reintentos` reprocesa los `failed` desde el payload
+     guardado hasta `MAX_INTENTOS` (8). Al agotarlos, se audita
+     (`stripe.event_failed_permanently`) y se avisa por correo al email del
+     emisor (`staff.stripe_event_failed`).
+  - El cambio de método de pago llama a Stripe DENTRO de la transacción, a
+    propósito: si Stripe falla, se deshace todo y se reintenta.
 - **Manejadores**:
 
 | Evento | Efecto |
@@ -492,14 +492,17 @@ y firma) · `POST /api/self-storage/webhooks/voice` (firma `X-Twilio-Signature`)
 | `payment_intent.succeeded` / `.payment_failed` | concilia el pago (pagos sueltos del portal) |
 | `customer.subscription.updated` | sincroniza el estado y el periodo; **no** cambia nuestro precio sin que nosotros lo hayamos pedido (si no cuadra, se abre una incidencia de facturación) |
 | `customer.subscription.deleted` | si lo pedimos nosotros, no hace nada; si no, incidencia y aviso (§1.10) |
-| `checkout.session.completed` | enlaza `stripe_subscription_id` y `stripe_customer_id` con el contrato; **no** activa nada por sí mismo |
+| `checkout.session.completed` | enlaza `stripe_subscription_id` y `stripe_customer_id` con el contrato; **no** activa nada por sí mismo (salvo el primer SEPA según D6); en modo `setup`, fija el método de pago por defecto |
+| `checkout.session.async_payment_succeeded` / `.async_payment_failed` | primer cobro SEPA confirmado o fallido |
 | `charge.refunded` | pago `refunded` y, si cubre el total, factura `refunded` más rectificativa |
 
-- **Lista blanca de eventos** que se suscriben en el panel de Stripe:
-  `invoice.finalized`, `invoice.paid`, `invoice.payment_failed`,
-  `payment_intent.processing`, `payment_intent.succeeded`,
-  `payment_intent.payment_failed`, `customer.subscription.updated`,
-  `customer.subscription.deleted`, `checkout.session.completed` y
+- **Lista blanca de eventos** que se suscriben en el panel de Stripe (la
+  misma que `EVENTOS_ATENDIDOS` en `webhook.ts`): `checkout.session.completed`,
+  `checkout.session.async_payment_succeeded`,
+  `checkout.session.async_payment_failed`, `invoice.finalized`,
+  `invoice.paid`, `invoice.payment_failed`, `payment_intent.processing`,
+  `payment_intent.succeeded`, `payment_intent.payment_failed`,
+  `customer.subscription.updated`, `customer.subscription.deleted` y
   `charge.refunded`.
 
 ## 8. Servicio RUT241 (control de puertas)
@@ -1100,10 +1103,10 @@ los apaga):
 
 1. En Stripe, crear un endpoint de webhook a
    `https://<app>/api/self-storage/webhooks/stripe`.
-   - Eventos: `checkout.session.completed`, `invoice.paid`,
-     `invoice.payment_failed`, `payment_intent.succeeded`,
-     `payment_intent.payment_failed`, `customer.subscription.updated`,
-     `customer.subscription.deleted`, `charge.refunded`.
+   - Eventos: los de la lista blanca del §7 (`EVENTOS_ATENDIDOS` en
+     `integrations/stripe/webhook.ts`). Sin `invoice.finalized` no se crean
+     las facturas, y sin `checkout.session.async_payment_*` ni
+     `payment_intent.processing` el primer cobro SEPA no se resuelve.
    - Poner su secreto en `SELF_STORAGE_STRIPE_WEBHOOK_SECRET`.
 2. Activar SEPA Direct Debit en la cuenta de Stripe.
 3. En Supabase Auth, añadir `https://<app>/trasteros/portal` a las URLs de

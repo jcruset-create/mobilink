@@ -99,8 +99,8 @@ import { conectarPersistenciaLimites } from "./core/rateLimitStore.ts";
 import { toFile } from "openai";
 import { findUserByPassword } from "./modules/users";
 import twilio from "twilio";
-import Stripe from "stripe";
 import { stripeOCortar } from "./core/stripeCliente.ts";
+import { procesarWebhookAssist } from "./core/stripeWebhookAssist.ts";
 import { initIntegrationHub, mountIntegrationHub, startIntegrationWorker } from "./integration-hub/index.ts";
 import { initCash, mountCash, startCashErpWorker, startCashEventWorker } from "./cash/index.ts";
 import { initTacografos, mountTacografos } from "./tacografos/index.ts";
@@ -297,99 +297,14 @@ app.set("trust proxy", 1);
 // también va antes de express.json() para poder verificar la firma.
 mountSelfStorageWebhooks(app);
 
-app.post(
-  "/api/stripe/webhook",
-  express.raw({ type: "application/json" }),
-  async (req, res) => {
-    const sig = req.headers["stripe-signature"];
-    const stripe = stripeOCortar(res);
-    if (!stripe) return;
-
-    try {
-      const event = stripe.webhooks.constructEvent(
-        req.body,
-        sig as string,
-        process.env.STRIPE_WEBHOOK_SECRET || ""
-      );
-
-      if (event.type === "checkout.session.completed") {
-        const session = event.data.object as Stripe.Checkout.Session;
-
-        console.log("✅ STRIPE PAGO COMPLETADO:", {
-          sessionId: session.id,
-          jobId: session.metadata?.jobId,
-          customerName: session.metadata?.customerName,
-          amountTotal: session.amount_total,
-          paymentStatus: session.payment_status,
-        });
-        await db.query(
-  `
-    UPDATE payments
-    SET
-      status = 'paid',
-      amount_cents = $1,
-      paid_at_ms = $2,
-      stripe_payment_intent_id = $3
-    WHERE stripe_session_id = $4
-  `,
-  [
-    session.amount_total ?? 0,
-    Date.now(),
-    typeof session.payment_intent === "string"
-      ? session.payment_intent
-      : null,
-    session.id,
-  ]
-);
-
-console.log("✅ PAGO GUARDADO EN PAYMENTS:", {
-  reference: session.metadata?.reference || session.metadata?.jobId,
-  amount: session.amount_total,
-  sessionId: session.id,
+// Cobros de Assist (paga y señal): ver core/stripeWebhookAssist.ts.
+app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), async (req, res) => {
+  const stripe = stripeOCortar(res);
+  if (!stripe) return;
+  const r = await procesarWebhookAssist(stripe, db, req.body as Buffer, req.get("stripe-signature") ?? undefined, process.env.STRIPE_WEBHOOK_SECRET);
+  if (typeof r.cuerpo === "string") res.status(r.estado).send(r.cuerpo);
+  else res.status(r.estado).json(r.cuerpo);
 });
-
-        const jobId = Number(session.metadata?.jobId);
-
-if (Number.isFinite(jobId)) {
-  await db.query(
-    `
-      UPDATE jobs
-      SET
-        "depositStatus" = 'paid',
-        "depositAmount" = $1,
-        "depositPaidAtMs" = $2,
-        "stripeSessionId" = $3,
-        "stripePaymentIntentId" = $4
-      WHERE id = $5
-    `,
-    [
-      session.amount_total ?? 0,
-      Date.now(),
-      session.id,
-      typeof session.payment_intent === "string"
-        ? session.payment_intent
-        : null,
-      jobId,
-    ]
-  );
-
-  console.log("✅ SEÑAL GUARDADA EN JOB:", {
-    jobId,
-    amount: session.amount_total,
-    sessionId: session.id,
-  });
-}
-
-        // Aquí después actualizaremos la asistencia como señal pagada
-      }
-
-      res.json({ received: true });
-    } catch (error: any) {
-      console.error("❌ STRIPE WEBHOOK ERROR:", error.message);
-      res.status(400).send(`Webhook Error: ${error.message}`);
-    }
-  }
-);
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.post("/api/payments/create-deposit", authenticate, requireModule("administracion"), async (req, res) => {

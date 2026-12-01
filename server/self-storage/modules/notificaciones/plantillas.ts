@@ -15,6 +15,7 @@ export const PLANTILLAS = [
   "dunning.second_notice",
   "dunning.suspended",
   "staff.subscription_cancelled",
+  "staff.stripe_event_failed",
 ] as const;
 export type Plantilla = (typeof PLANTILLAS)[number];
 
@@ -27,6 +28,8 @@ export type DatosPlantilla = {
   vencimiento?: string;
   motivo?: string;
   empresa?: string;
+  /** Id de un evento de Stripe (avisos internos). */
+  evento?: string;
 };
 
 export function componer(p: Plantilla, d: DatosPlantilla): { subject: string; body: string } {
@@ -53,5 +56,10 @@ export function componer(p: Plantilla, d: DatosPlantilla): { subject: string; bo
       return { subject: `Acceso suspendido · contrato ${d.contrato}`, body: `${hola}\n\nPor el impago de la factura ${d.factura}, el contrato ${d.contrato} ha quedado suspendido. En cuanto se pague, se restablecerá.${firma}` };
     case "staff.subscription_cancelled":
       return { subject: `Stripe ha cancelado la suscripción del contrato ${d.contrato}`, body: `La suscripción de Stripe del contrato ${d.contrato} se ha cancelado sin que Mobilink lo pidiera. El contrato NO se ha finalizado: revísalo y decide qué hacer.` };
+    case "staff.stripe_event_failed":
+      return {
+        subject: `Un aviso de Stripe no se ha podido procesar (${d.motivo})`,
+        body: `Mobilink ha intentado procesar varias veces un aviso de Stripe (${d.motivo}) y no lo ha conseguido, así que ha dejado de reintentarlo. Puede que un cobro, una factura o un contrato no estén al día en Mobilink: revisa en Stripe el evento ${d.evento} y avisa a soporte.`,
+      };
   }
 }
