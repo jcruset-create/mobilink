@@ -49,6 +49,7 @@ import type {
   Concepto,
   Contrato,
   ContratoDetalle,
+  IndicadoresContratos,
   Comunicacion,
   ListaTareas,
   Tarea,
@@ -440,3 +441,6 @@ export const apuntarComunicacion = (caseId: string, d: { channel: string; direct
   pedir<{ id: string }>(`/dunning/${caseId}/communications`, json(d));
 export const tareas = (f: { status?: "open" | "closed"; kind?: string; contractId?: string; centerId?: string | null }) => pedir<ListaTareas>(`/tasks${query(f)}`);
 export const cerrarTarea = (id: string, d: { outcome: "done" | "dismissed"; notes: string }) => pedir<Tarea>(`/tasks/${id}/close`, json(d));
+
+// ── Indicadores ──
+export const indicadores = (centerId?: string | null) => pedir<IndicadoresContratos>(`/kpis${query({ centerId })}`);

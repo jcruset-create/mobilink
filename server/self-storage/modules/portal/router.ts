@@ -14,6 +14,7 @@ import { autenticarCliente, actorCliente, soloTitular } from "../../auth/custome
 import { idDe, ruta, validar } from "../../http.ts";
 import { aperturaEnlace, aperturaPortal, bajaPortal, conMotivo, firmaContrato } from "../../schemas.ts";
 import * as bajas from "../bajas/service.ts";
+import * as fianzas from "../fianzas/service.ts";
 import { pool } from "../../shared/db.ts";
 import { evaluateAccess } from "../../domain/accesos.ts";
 import { abrirPuerta } from "../accesos/apertura.ts";
@@ -190,6 +191,30 @@ export function createPortalRouter(): Router {
 
   r.get("/contracts/:id", ruta(async (req, res) => {
     res.json(vistaContrato(await contratoPropio(req)));
+  }));
+
+  /** Su fianza: lo depositado, lo descontado (con su motivo) y lo que queda por devolver. */
+  r.get("/contracts/:id/deposit", ruta(async (req, res) => {
+    const k = await contratoPropio(req);
+    const f = await fianzas.deContrato(cliente(req).empresaId, k.id);
+    if (!f) return res.json(null);
+    type Movimiento = { kind: string; amount: number | null; category: string | null; description: string | null; invoiceNumber: string | null; createdAt: string };
+    res.json({
+      status: f.status,
+      amount: f.amount,
+      collectedAmount: f.collectedAmount,
+      deductedAmount: f.deductedAmount,
+      appliedAmount: f.appliedAmount,
+      refundedAmount: f.refundedAmount,
+      balance: f.balance,
+      collectedAt: f.collectedAt,
+      refundDueDate: f.refundDueDate,
+      // Sólo lo que se le comunica al cliente: deducciones (con su motivo),
+      // aplicaciones a facturas y devoluciones. Ni retenciones ni notas internas.
+      movements: (f.movements as Movimiento[])
+        .filter((m) => ["deduction", "applied_to_debt", "refund"].includes(m.kind))
+        .map((m) => ({ kind: m.kind, amount: m.amount, category: m.category, description: m.description, invoiceNumber: m.invoiceNumber, createdAt: m.createdAt })),
+    });
   }));
 
   r.get("/contracts/:id/documents/:docId/pdf", ruta(async (req, res) => {

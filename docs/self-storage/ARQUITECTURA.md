@@ -1725,3 +1725,29 @@ un trastero, retira pertenencias ni dispone de los bienes.
 **Pendiente**: los correos son el único canal automático (sin SMS ni carta
 certificada); la clave `firstNoticeDays`/`secondNoticeDays` conserva su nombre
 antiguo por compatibilidad con los valores ya guardados.
+
+## 28. Panel de indicadores
+
+`GET /kpis` (`ss.billing.view`, opcionalmente por centro) y la página
+**Indicadores**. Los números de contratos los calcula `domain/kpis.ts`, puro y
+con pruebas, a partir de una fila por contrato; el servicio
+(`modules/dashboard/kpis.ts`) añade fianzas, deuda, firmas y tareas.
+
+| Indicador | Cómo se calcula |
+|---|---|
+| En vigor | Contratos activados y no finalizados (activos o suspendidos) |
+| Pendientes de firma / de pago, en impago, bajas programadas, pendientes de devolución | Recuento por situación (`stage`) |
+| Nuevos del mes | Contratos **activados** en el mes en curso |
+| Ingresos mensuales recurrentes | Cuota de los contratos en vigor más sus conceptos recurrentes. Sin IVA y con IVA |
+| Tasa de cancelación del mes | Finalizados en el mes ÷ en vigor al empezar el mes. Sin contratos al empezar, no hay tasa |
+| Tasa media de 12 meses | Media de los meses ya cerrados que tienen tasa |
+| Duración media | De los contratos finalizados: de la activación al fin, en meses |
+| Fianzas depositadas | Saldo de las cobradas y sin liquidar. No son ingresos |
+| Fianzas pendientes de devolución | Saldo de las de contratos ya acabados; aparte, las que han pasado la fecha límite |
+
+Los contratos cancelados antes de activarse no cuentan como baja ni en la
+duración. Las fechas se toman en día de Madrid.
+
+**Portal del cliente.** `GET /portal/contracts/:id/deposit`: el cliente ve su
+fianza (depositada, descontada con su motivo, devuelta, saldo y fecha límite).
+No salen las retenciones ni sus notas internas.

@@ -7,6 +7,7 @@
 
 import {
   AlertTriangle,
+  TrendingUp,
   ClipboardCheck,
   PiggyBank,
   BadgeEuro,
@@ -45,6 +46,7 @@ export type NavItem = { key: string; path: string; label: string; icon: LucideIc
 
 export const NAV: NavItem[] = [
   { key: "dashboard", path: "dashboard", label: "Dashboard", icon: LayoutDashboard, permiso: "ss.view" },
+  { key: "indicadores", path: "indicadores", label: "Indicadores", icon: TrendingUp, permiso: "ss.billing.view" },
   { key: "plano", path: "plano", label: "Plano interactivo", icon: MapIcon, permiso: "ss.view" },
   { key: "trasteros", path: "trasteros", label: "Trasteros", icon: Boxes, permiso: "ss.view" },
   { key: "clientes", path: "clientes", label: "Clientes", icon: Users, permiso: "ss.customers.view" },

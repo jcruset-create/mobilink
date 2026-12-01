@@ -115,6 +115,19 @@ export const contratos = () => pedir<ContratoPortal[]>("/contracts");
 export const contrato = (id: string) => pedir<ContratoPortalDetalle>(`/contracts/${id}`);
 export const aceptar = (id: string, d: { signerName: string; documentId?: string; accepted: true }) => pedir<ContratoPortalDetalle>(`/contracts/${id}/accept`, post(d));
 export const pagarPrimero = (id: string) => pedir<{ url: string }>(`/contracts/${id}/checkout`, post());
+export type FianzaPortal = {
+  status: "pending_collection" | "collected" | "held" | "pending_refund" | "partially_refunded" | "refunded" | "applied_to_debt";
+  amount: number;
+  collectedAmount: number;
+  deductedAmount: number;
+  appliedAmount: number;
+  refundedAmount: number;
+  balance: number;
+  collectedAt: string | null;
+  refundDueDate: string | null;
+  movements: { kind: "deduction" | "applied_to_debt" | "refund"; amount: number | null; category: string | null; description: string | null; invoiceNumber: string | null; createdAt: string }[];
+};
+export const fianza = (id: string) => pedir<FianzaPortal | null>("/contracts/" + id + "/deposit");
 export type CondicionesBajaPortal = { noticeDays: number; earliestEndDate: string };
 export const condicionesBaja = (id: string) => pedir<CondicionesBajaPortal>(`/contracts/${id}/cancellation`);
 export const pedirBaja = (id: string, d: { desiredEndDate: string | null; reason: string | null }) =>

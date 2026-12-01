@@ -26,6 +26,7 @@ import Contratos from "./pages/Contratos";
 import ContratoDetalle from "./pages/ContratoDetalle";
 import Facturas from "./pages/Facturas";
 import Fianzas from "./pages/Fianzas";
+import Indicadores from "./pages/Indicadores";
 import Tareas from "./pages/Tareas";
 import Pagos from "./pages/Pagos";
 import Impagos from "./pages/Impagos";
@@ -88,6 +89,7 @@ function Contenido() {
         {puede("ss.billing.view") && <Route path="facturas" element={<Facturas />} />}
         {puede("ss.billing.view") && <Route path="pagos" element={<Pagos />} />}
         {puede("ss.billing.view") && <Route path="impagos" element={<Impagos />} />}
+        {puede("ss.billing.view") && <Route path="indicadores" element={<Indicadores />} />}
         {puede("ss.billing.view") && <Route path="fianzas" element={<Fianzas />} />}
         {puede("ss.billing.view") && <Route path="tareas" element={<Tareas />} />}
         {puede("ss.billing.view") && <Route path="conceptos" element={<Conceptos />} />}
