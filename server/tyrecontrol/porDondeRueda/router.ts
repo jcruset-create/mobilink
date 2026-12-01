@@ -21,6 +21,7 @@ import { analizarDia } from "./servicio.ts";
 import { estadoSinDatos, resumenFlota, resumenVehiculo, type DiasDeVehiculo, type FilaGuardada } from "./resumen.ts";
 import { HORA_FIN, HORA_INICIO, ultimaVuelta } from "./worker.ts";
 import { estadoCarga, iniciarCarga, REGIONES } from "./cargaRegion.ts";
+import { consumoPorDias, mediaDeTodaLaVida, type FilaLectura } from "./consumo.ts";
 
 const PAGINA = 1000;
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
@@ -79,6 +80,38 @@ export function createPorDondeRuedaRouter(): Router {
     }
   });
 
+  // El gasóleo día a día de un vehículo: lo que se despliega al pulsar su
+  // consumo medio en «Por dónde ruedan». Ver consumo.ts.
+  router.get("/vehiculo/:id/consumo", async (req, res) => {
+    try {
+      const s = await resolverSolicitante(req, { exigirAdmin: false });
+      if (!s) return res.status(401).json({ error: "Sin sesión" });
+      const vehiculoId = String(req.params.id ?? "").trim();
+      const { data: v } = await supabase.from("tc_vehiculos").select("id, empresa_id").eq("id", vehiculoId).maybeSingle();
+      const empresaId = String((v as { empresa_id?: string } | null)?.empresa_id ?? "");
+      if (!v || !(await puedeVerEmpresa({ userId: s.usuarioId, esSuperadmin: s.esSuperadmin }, empresaId))) {
+        return res.status(404).json({ error: "Vehículo no encontrado" });
+      }
+      const desde = FECHA.test(String(req.query.desde)) ? String(req.query.desde) : hoyMenos(30);
+      const hasta = FECHA.test(String(req.query.hasta)) ? String(req.query.hasta) : hoyMenos(0);
+      // La foto del día siguiente a `hasta` es la que cierra el último día.
+      const cierre = new Date(Date.parse(`${hasta}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+      const { data, error } = await supabase.from("tc_lecturas_aparato")
+        .select("fecha, leido_en, horas_motor, consumido_l, odometro_km")
+        .eq("vehiculo_id", vehiculoId).gte("fecha", desde).lte("fecha", cierre).order("fecha");
+      if (error) throw new Error(error.message);
+      const { data: primera } = await supabase.from("tc_lecturas_aparato")
+        .select("fecha").eq("vehiculo_id", vehiculoId).order("fecha").limit(1).maybeSingle();
+      res.json({
+        vehiculoId, desde, hasta,
+        primeraFoto: (primera as { fecha?: string } | null)?.fecha ?? null,
+        ...consumoPorDias((data ?? []) as FilaLectura[], desde, hasta),
+      });
+    } catch (e) {
+      fallo(res, e);
+    }
+  });
+
   router.post("/vehiculo/:id/analizar", async (req, res) => {
     try {
       const s = await resolverSolicitante(req);
@@ -128,6 +161,18 @@ export function createPorDondeRuedaRouter(): Router {
         }
       }
       const marcadosSet = new Set(marcadosIds);
+
+      // El consumo medio de toda la vida, de la última foto del contador del
+      // aparato (Movertis). Ver consumo.ts.
+      const lecturas: FilaLectura[] = [];
+      for (let i = 0; i < ids.length; i += 150) {
+        const { data } = await supabase.from("tc_lecturas_aparato")
+          .select("vehiculo_id, fecha, leido_en, consumido_l, odometro_km")
+          .in("vehiculo_id", ids.slice(i, i + 150)).gte("fecha", hoyMenos(30))
+          .not("consumido_l", "is", null).order("fecha", { ascending: false }).limit(5000);
+        lecturas.push(...((data ?? []) as FilaLectura[]));
+      }
+      const consumo = mediaDeTodaLaVida(lecturas);
       const porVehiculo = new Map(resumenFlota(filas).map((r) => [r.vehiculoId, r]));
 
       // Qué ha pasado con cada día analizado, para decir POR QUÉ no hay datos
@@ -159,6 +204,7 @@ export function createPorDondeRuedaRouter(): Router {
         },
         vehiculos: ids.map((id) => ({
           vehiculoId: id, ...nombres.get(id), activo: marcadosSet.has(id),
+          consumoMedioL100: consumo.get(id) ?? null,
           ...(porVehiculo.get(id) ?? { dias: 0, km: 0, porTipo: null, pctUrbana: null }),
           estado: estadoSinDatos(dias.get(id) ?? { ok: 0, sinPuntos: 0, errores: 0, ultimoError: null }, vuelta, ventana),
         })),

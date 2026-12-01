@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Route as IconoRuta } from "lucide-react";
 import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import {
-  cargarMapaRegion, COLOR_TIPO, estadoMapaRegion, NOMBRE_TIPO, porDondeRuedanFlota, TIPOS_VIA,
-  type EstadoCargaMapa, type PorTipo, type TrabajoVias, type VehiculoFlotaVias,
+  cargarMapaRegion, COLOR_TIPO, estadoMapaRegion, NOMBRE_TIPO, porDondeRuedanFlota, TIPOS_VIA, consumoVehiculo,
+  type EstadoCargaMapa, type PorTipo, type TrabajoVias, type VehiculoFlotaVias, type ConsumoVehiculo,
 } from "../services/porDondeRueda";
 import { BarraTipos, Leyenda } from "../components/PorDondeRueda";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
@@ -49,6 +49,8 @@ export default function PorDondeRuedan() {
   const { empresaId } = useEmpresaActiva();
   const [datos, setDatos] = useState<{ empresaId: string; clave: string; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias } | null>(null);
   const [error, setError] = useState("");
+  /** El vehículo con el consumo día a día desplegado. */
+  const [abierto, setAbierto] = useState<string | null>(null);
   const clave = params.get("periodo") || "30";
   const poner = (k: string, v: string) => setParams((p) => { const n = new URLSearchParams(p); n.set(k, v); return n; }, { replace: true });
 
@@ -123,11 +125,13 @@ export default function PorDondeRuedan() {
                   <th className="px-2 py-2 text-right" style={{ color: COLOR_TIPO.urbana }}>% {NOMBRE_TIPO.urbana}</th>
                   <th className="px-2 py-2 text-right">% Autopista + autovía</th>
                   <th className="px-2 py-2 text-right">% Carretera</th>
+                  <th className="px-2 py-2 text-right" title="Litros ÷ km del contador del aparato desde que se instaló">Consumo medio</th>
                 </tr>
               </thead>
               <tbody>
                 {orden.filas.map((v) => (
-                  <tr key={v.vehiculoId} className="border-t border-slate-700/60 hover:bg-slate-800/60">
+                  <Fragment key={v.vehiculoId}>
+                  <tr className="border-t border-slate-700/60 hover:bg-slate-800/60">
                     <td className="px-2 py-1.5 tabular-nums text-slate-300">{v.numero_unidad ?? "—"}</td>
                     <td className="px-2 py-1.5">
                       <Link to={`/tyrecontrol/vehiculos/${v.vehiculoId}`} className="font-bold text-sky-300 hover:underline">{v.matricula ?? "—"}</Link>
@@ -139,7 +143,22 @@ export default function PorDondeRuedan() {
                     <td className="px-2 py-1.5 text-right font-bold tabular-nums">{v.pctUrbana == null ? "—" : `${Math.round(v.pctUrbana)} %`}</td>
                     <td className="px-2 py-1.5 text-right tabular-nums">{pctDe(v.porTipo, ["autopista", "autovia"]) ?? "—"}{v.porTipo ? " %" : ""}</td>
                     <td className="px-2 py-1.5 text-right tabular-nums">{pctDe(v.porTipo, ["nacional", "autonomica", "local"]) ?? "—"}{v.porTipo ? " %" : ""}</td>
+                    <td className="px-2 py-1.5 text-right tabular-nums">
+                      {v.consumoMedioL100 == null ? <span className="text-slate-500" title="El aparato no da el gasóleo">—</span> : (
+                        <button onClick={() => setAbierto(abierto === v.vehiculoId ? null : v.vehiculoId)} aria-expanded={abierto === v.vehiculoId}
+                          className="border-b border-dashed border-sky-500 font-bold text-slate-100 hover:text-sky-300">
+                          {v.consumoMedioL100.toFixed(1).replace(".", ",")} <span className="font-semibold text-slate-400">L/100 km</span>
+                          <span className="ml-1 text-[9px] text-sky-400">{abierto === v.vehiculoId ? "▲" : "▼"}</span>
+                        </button>
+                      )}
+                    </td>
                   </tr>
+                  {abierto === v.vehiculoId && (
+                    <tr><td colSpan={9} className="bg-slate-900/60 px-3 py-3">
+                      <ConsumoDiaADia vehiculoId={v.vehiculoId} titulo={`${v.matricula ?? "—"}${v.numero_unidad ? ` · Nº ${v.numero_unidad}` : ""}`} {...periodo(clave)} />
+                    </td></tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -229,3 +248,66 @@ function CargaMapaRegion() {
   );
 }
 
+
+const coma = (v: number | null, dec = 1) => (v == null ? "—" : v.toFixed(dec).replace(".", ","));
+const diaMes = (iso: string) => iso.slice(0, 10).split("-").reverse().slice(0, 2).join("/");
+
+/** Lo que se despliega al pulsar el consumo medio: km y litros de cada día del periodo. */
+function ConsumoDiaADia({ vehiculoId, titulo, desde, hasta }: { vehiculoId: string; titulo: string; desde: string; hasta: string }) {
+  const [d, setD] = useState<ConsumoVehiculo | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let vivo = true;
+    consumoVehiculo(vehiculoId, { desde, hasta })
+      .then((r) => { if (vivo) { setD(r); setError(""); } })
+      .catch((e) => { if (vivo) setError(e?.message ?? "No se pudo cargar"); });
+    return () => { vivo = false; };
+  }, [vehiculoId, desde, hasta]);
+  if (error) return <div className="text-xs text-red-300">{error}</div>;
+  if (!d || d.desde !== desde || d.hasta !== hasta) return <div className="text-xs text-slate-400">Cargando…</div>;
+  return (
+    <div>
+      <div className="mb-2 flex flex-wrap items-baseline gap-3">
+        <b className="text-[13px] text-slate-100">{titulo} · día a día</b>
+        <span className="text-[11px] text-slate-400">
+          contador del aparato · lectura cada madrugada a las 04:00{d.primeraFoto ? ` · datos desde el ${d.primeraFoto.split("-").reverse().join("/")}` : ""}
+        </span>
+      </div>
+      {d.dias.length === 0 ? (
+        <div className="text-xs text-slate-400">No hay dos lecturas seguidas del contador en este periodo.</div>
+      ) : (
+        <table className="w-full max-w-[560px] text-xs">
+          <thead className="text-[10px] uppercase text-slate-500">
+            <tr>
+              <th className="py-1 text-left font-semibold">Día</th>
+              <th className="py-1 text-right font-semibold">Km</th>
+              <th className="py-1 text-right font-semibold">Litros</th>
+              <th className="py-1 text-right font-semibold">L/100 km</th>
+            </tr>
+          </thead>
+          <tbody>
+            {d.dias.map((x) => (
+              <tr key={x.fecha} className="border-t border-slate-700/60" title={x.aviso ?? undefined}>
+                <td className="py-1 text-slate-300">{diaMes(x.fecha)}{x.aviso && <span className="ml-1 text-amber-400">⚠</span>}</td>
+                <td className="py-1 text-right tabular-nums">{coma(x.km, 0)}</td>
+                <td className="py-1 text-right tabular-nums">{coma(x.litros, 0)}</td>
+                <td className="py-1 text-right font-bold tabular-nums">{coma(x.l100)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="border-t-2 border-slate-500 font-bold">
+              <td className="py-1">Periodo</td>
+              <td className="py-1 text-right tabular-nums">{coma(d.total.km, 0)}</td>
+              <td className="py-1 text-right tabular-nums">{coma(d.total.litros, 0)}</td>
+              <td className="py-1 text-right tabular-nums">{coma(d.total.l100)}</td>
+            </tr>
+          </tfoot>
+        </table>
+      )}
+      <div className="mt-1.5 text-[10px] text-slate-500">
+        Los días de menos de 50 km salen sin L/100 km. Un día sin moverse sale con 0. ⚠ = el contador bajó o dio un salto imposible: ese dato no se cuenta.
+      </div>
+    </div>
+  );
+}

@@ -66,6 +66,8 @@ export interface VehiculoFlotaVias {
   km: number;
   porTipo: PorTipo | null;
   pctUrbana: number | null;
+  /** L/100 km de toda la vida, del contador del aparato (Movertis). */
+  consumoMedioL100?: number | null;
   /** Por qué no hay datos (null si los hay). */
   estado?: { tono: "info" | "aviso" | "error"; texto: string } | null;
 }
@@ -97,6 +99,17 @@ export const porDondeRuedanFlota = (p: { empresaId?: string; desde: string; hast
   pedir<{ empresaId: string; desde: string; hasta: string; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias }>(
     `/flota?${new URLSearchParams({ ...(p.empresaId ? { empresaId: p.empresaId } : {}), desde: p.desde, hasta: p.hasta })}`,
   );
+
+export interface DiaConsumo { fecha: string; km: number | null; litros: number | null; l100: number | null; aviso: string | null }
+export interface ConsumoVehiculo {
+  desde: string; hasta: string; primeraFoto: string | null;
+  dias: DiaConsumo[];
+  total: { tramos: number; conAviso: number; litros: number | null; km: number | null; l100: number | null };
+}
+
+/** El gasóleo día a día de un vehículo (las fotos diarias del contador del aparato). */
+export const consumoVehiculo = (vehiculoId: string, p: { desde: string; hasta: string }) =>
+  pedir<ConsumoVehiculo>(`/vehiculo/${encodeURIComponent(vehiculoId)}/consumo?${new URLSearchParams(p)}`);
 
 /** La casilla de la ficha. La base comprueba que sea administrador. */
 export async function activarAnalisisVias(vehiculoId: string, activo: boolean): Promise<void> {
