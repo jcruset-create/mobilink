@@ -629,6 +629,14 @@ export type CasoImpago = {
   firstNoticeAt: string | null;
   secondNoticeAt: string | null;
   suspendedAt: string | null;
+  /** Flujo de deuda: requerimiento, aviso formal y las dos revisiones humanas. */
+  demandNoticeAt: string | null;
+  formalNoticeAt: string | null;
+  resolutionReviewAt: string | null;
+  legalReviewAt: string | null;
+  daysOpen: number;
+  openTasks: number;
+  contractStage: ContractStage | null;
   resolvedAt: string | null;
   resolution: string | null;
   invoiceId: string;
@@ -641,6 +649,51 @@ export type CasoImpago = {
   contractNumber: string | null;
   contractStatus: ContractStatus | null;
 };
+
+/** Una línea del historial de comunicaciones de un impago. */
+export type Comunicacion = {
+  id: string;
+  kind: "automatic" | "manual";
+  at: string;
+  channel: CanalComunicacion;
+  direction: "outbound" | "inbound";
+  template: string | null;
+  subject: string | null;
+  body: string;
+  recipient: string | null;
+  status: string;
+  error: string | null;
+  by: string;
+};
+export type CanalComunicacion = "phone" | "email" | "letter" | "registered_letter" | "in_person" | "sms" | "other";
+
+/** Algo que el sistema deja para que lo decida una persona. */
+export type TipoTarea = "dunning_resolution_review" | "dunning_legal_review" | "unit_return_pending";
+export type Tarea = {
+  id: string;
+  kind: TipoTarea;
+  title: string;
+  description: string | null;
+  status: "open" | "done" | "dismissed" | "obsolete";
+  createdAt: string;
+  closedAt: string | null;
+  closedByName: string | null;
+  outcome: string | null;
+  notes: string | null;
+  customerId: string | null;
+  customerName: string | null;
+  contractId: string | null;
+  contractNumber: string | null;
+  contractStage: ContractStage | null;
+  unitCode: string | null;
+  centerName: string | null;
+  invoiceId: string | null;
+  invoiceNumber: string | null;
+  invoiceTotal: number | null;
+  dunningCaseId: string | null;
+  dunningOpenedAt: string | null;
+};
+export type ListaTareas = { items: Tarea[]; open: number };
 
 export type Concepto = {
   id: string;
@@ -688,7 +741,10 @@ export type Ajustes = {
   "billing.rectifying_series": { value: string; isDefault: boolean };
   "contracts.series": { value: string; isDefault: boolean };
   "billing.due_days": { value: number; isDefault: boolean };
-  "dunning.policy": { value: { firstNoticeDays: number; secondNoticeDays: number; suspendDays: number }; isDefault: boolean };
+  "dunning.policy": {
+    value: { firstNoticeDays: number; secondNoticeDays: number; suspendDays: number; demandDays: number; formalNoticeDays: number; resolutionReviewDays: number; legalReviewDays: number };
+    isDefault: boolean;
+  };
   "contracts.terms_version": { value: string; isDefault: boolean };
   "contracts.terms_text": { value: string; isDefault: boolean };
   "call_center.enabled": { value: boolean; isDefault: boolean };

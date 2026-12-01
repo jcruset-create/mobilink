@@ -24,6 +24,7 @@ import { fechaFinDeBaja } from "../../domain/bajas.ts";
 import { exigirMotivo } from "../contratos/activacion.ts";
 import { encolar } from "../notificaciones/service.ts";
 import { sistema } from "../facturas/service.ts";
+import * as tareas from "../tareas/service.ts";
 
 const CAMPOS = `
   r.id, r.contract_id AS "contractId", r.source, r.status, r.requested_at AS "requestedAt", r.requested_by_name AS "requestedByName",
@@ -151,6 +152,7 @@ export function retirar(actor: Actor, contractId: string, motivo: string, origen
       [rows[0].id, origen === "staff" ? actor.userId || null : null, razon]
     );
     await c.query(`UPDATE self_storage_contracts SET cancellation_requested_at = NULL, end_date = NULL, return_pending_since = NULL WHERE id = $1`, [contractId]);
+    await tareas.cerrarPorObsoletas(c, { contractId, kinds: ["unit_return_pending"] }, "Baja retirada: el cliente sigue");
     await auditar(c, actor, {
       action: "contract.cancellation_withdrawn",
       entityType: "contract",
@@ -175,6 +177,7 @@ export function retirar(actor: Actor, contractId: string, motivo: string, origen
 /** El contrato se ha finalizado: su baja en curso queda cumplida. En la transacción de `finalizar`. */
 export async function alFinalizarContrato(c: Ejecutor, contractId: string): Promise<void> {
   await c.query(`UPDATE self_storage_cancellation_requests SET status = 'completed', completed_at = now() WHERE contract_id = $1 AND status = 'scheduled'`, [contractId]);
+  await tareas.cerrarPorObsoletas(c, { contractId, kinds: ["unit_return_pending"] }, "Contrato finalizado");
 }
 
 /**
@@ -215,6 +218,16 @@ export async function marcarPendientesDeDevolucion(hoy = hoyMadrid()): Promise<n
         destinatario: emisor?.email ?? null,
         contractId: r.id,
         datos: { cliente: k.customer_name, contrato: k.contract_number, trastero: k.unit_code, fecha: fechaEs(k.end_date) },
+      });
+      await tareas.crear(c, {
+        empresaId: r.empresa_id,
+        kind: "unit_return_pending",
+        title: `Comprobar la devolución del trastero ${k.unit_code}`,
+        description: `El contrato ${k.contract_number} terminó el ${fechaEs(k.end_date)} y no consta la devolución. Comprueba el trastero y confirma la devolución en la ficha del contrato, o retira la baja si el cliente sigue.`,
+        customerId: k.customer_id,
+        contractId: r.id,
+        asunto: `${r.id}:${k.end_date}`,
+        aviso: false, // el correo de arriba ya lo cuenta
       });
       n++;
     });

@@ -14,6 +14,9 @@ export const PLANTILLAS = [
   "dunning.first_notice",
   "dunning.second_notice",
   "dunning.suspended",
+  "dunning.payment_demand",
+  "dunning.formal_notice",
+  "staff.task_created",
   "staff.subscription_cancelled",
   "staff.stripe_event_failed",
   "contract.cancellation_scheduled",
@@ -34,6 +37,10 @@ export type DatosPlantilla = {
   empresa?: string;
   /** Una fecha ya escrita para leer (dd/mm/aaaa). */
   fecha?: string;
+  /** Título de una tarea (avisos internos). */
+  tarea?: string;
+  /** Días que lleva abierto un impago. */
+  dias?: number;
   /** Id de un evento de Stripe (avisos internos). */
   evento?: string;
 };
@@ -55,9 +62,24 @@ export function componer(p: Plantilla, d: DatosPlantilla): { subject: string; bo
     case "invoice.overdue":
       return { subject: `Factura ${d.factura} vencida`, body: `${hola}\n\nLa factura ${d.factura} por ${d.importe} está vencida y pendiente de pago.${firma}` };
     case "dunning.first_notice":
-      return { subject: `Recordatorio: factura ${d.factura} pendiente`, body: `${hola}\n\nTe recordamos que la factura ${d.factura} por ${d.importe} sigue pendiente de pago.${firma}` };
+      return { subject: `Aviso de impago: factura ${d.factura}`, body: `${hola}\n\nLa factura ${d.factura} por ${d.importe} está pendiente de pago. Puedes pagarla desde tu portal de cliente; si ya lo has hecho, no tengas en cuenta este mensaje.${firma}` };
     case "dunning.second_notice":
-      return { subject: `Segundo aviso: factura ${d.factura} pendiente`, body: `${hola}\n\nLa factura ${d.factura} por ${d.importe} sigue pendiente. Si no se regulariza, el acceso al trastero quedará suspendido.${firma}` };
+      return { subject: `Recordatorio: factura ${d.factura} pendiente`, body: `${hola}\n\nLa factura ${d.factura} por ${d.importe} sigue pendiente. Si no se regulariza, el acceso al trastero quedará suspendido.${firma}` };
+    case "dunning.payment_demand":
+      return {
+        subject: `Requerimiento de pago: factura ${d.factura}`,
+        body: `${hola}\n\nTe requerimos el pago de la factura ${d.factura} por ${d.importe}${d.contrato ? `, del contrato ${d.contrato}` : ""}, que sigue sin abonarse pese a los avisos anteriores. Puedes pagarla desde tu portal de cliente o ponerte en contacto con nosotros si hay algún problema.${firma}`,
+      };
+    case "dunning.formal_notice":
+      return {
+        subject: `Aviso formal: deuda pendiente de la factura ${d.factura}`,
+        body: `${hola}\n\nLa factura ${d.factura} por ${d.importe}${d.contrato ? `, del contrato ${d.contrato}` : ""}, continúa impagada. De no regularizarse, revisaremos la situación del contrato conforme a lo pactado en él. Si quieres resolverlo o necesitas hablar con nosotros, contesta a este correo.${firma}`,
+      };
+    case "staff.task_created":
+      return {
+        subject: `Tarea pendiente: ${d.tarea}`,
+        body: `Hay una tarea nueva que tiene que revisar una persona: ${d.tarea}.${d.cliente ? ` Cliente: ${d.cliente}.` : ""}${d.contrato ? ` Contrato: ${d.contrato}.` : ""}${d.factura ? ` Factura: ${d.factura} (${d.importe}).` : ""}${d.dias != null ? ` Lleva ${d.dias} días de impago.` : ""} El sistema no ha tomado ninguna decisión: entra en Tareas para verla.`,
+      };
     case "dunning.suspended":
       return { subject: `Acceso suspendido · contrato ${d.contrato}`, body: `${hola}\n\nPor el impago de la factura ${d.factura}, el contrato ${d.contrato} ha quedado suspendido. En cuanto se pague, se restablecerá.${firma}` };
     case "staff.subscription_cancelled":

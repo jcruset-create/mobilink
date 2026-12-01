@@ -1,7 +1,9 @@
 import { Router, type Request } from "express";
 import { exigirPermiso } from "../../auth/permissions.ts";
 import { actorDe, esUuid, idDe, ruta, validar } from "../../http.ts";
-import { ajusteCambio, conMotivo, conceptoAlta, conceptoCambio, facturaBorrador, filtroFacturas, filtroPagos, pagoManual } from "../../schemas.ts";
+import { cierreTarea, comunicacionManual, filtroTareas, ajusteCambio, conMotivo, conceptoAlta, conceptoCambio, facturaBorrador, filtroFacturas, filtroPagos, pagoManual } from "../../schemas.ts";
+import * as comunicaciones from "../impagos/comunicaciones.ts";
+import * as tareas from "../tareas/service.ts";
 import { urlsRetorno } from "../../shared/urls.ts";
 import { pool } from "../../shared/db.ts";
 import { auditar } from "../../shared/audit.ts";
@@ -68,6 +70,22 @@ export function routerFacturacion(): Router {
   r.get("/dunning", exigirPermiso("ss.billing.view"), ruta(async (req, res) => {
     const estado = typeof req.query.status === "string" && ["open", "resolved", "cancelled"].includes(req.query.status) ? req.query.status : null;
     res.json(await impagos.listarCasos(actorDe(req).empresaId, estado));
+  }));
+
+  r.get("/dunning/:id/communications", exigirPermiso("ss.billing.view"), ruta(async (req, res) => {
+    res.json(await comunicaciones.historial(actorDe(req).empresaId, idDe(req, "id", "El impago")));
+  }));
+  r.post("/dunning/:id/communications", exigirPermiso("ss.billing.manage"), ruta(async (req, res) => {
+    res.status(201).json(await comunicaciones.registrar(actorDe(req), idDe(req, "id", "El impago"), validar(comunicacionManual, req.body)));
+  }));
+
+  // ── Tareas: lo que tiene que decidir una persona ──
+  r.get("/tasks", exigirPermiso("ss.billing.view"), ruta(async (req, res) => {
+    res.json(await tareas.listar(actorDe(req).empresaId, validar(filtroTareas, req.query)));
+  }));
+  r.post("/tasks/:id/close", exigirPermiso("ss.billing.manage"), ruta(async (req, res) => {
+    const esAdministracion = Boolean(req.ssPermisos?.includes("ss.billing.admin"));
+    res.json(await tareas.cerrar(actorDe(req), idDe(req, "id", "La tarea"), validar(cierreTarea, req.body), esAdministracion));
   }));
 
   // ── Catálogo de conceptos ──

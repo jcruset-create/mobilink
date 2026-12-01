@@ -530,7 +530,8 @@ describe.skipIf(!RUN)("Self Storage · fase 2 contra PostgreSQL", () => {
       expect(await ok(api("/dunning?status=open", admin))).toHaveLength(1);
       // Pasan los días: avisos y suspensión.
       const r = await ejecutarImpagos(new Date(Date.now() + 11 * 86_400_000));
-      expect(r).toMatchObject({ avisos: 2, suspensiones: 1 });
+      // Día 11: aviso (1), recordatorio (5) y requerimiento (10), más el bloqueo (10).
+      expect(r).toMatchObject({ avisos: 3, suspensiones: 1 });
       expect(await ejecutarImpagos(new Date(Date.now() + 12 * 86_400_000))).toMatchObject({ avisos: 0, suspensiones: 0 }); // reentrante
       let k = await ok(api(`/contracts/${s.k.id}`, admin));
       expect(k.status).toBe("suspended");

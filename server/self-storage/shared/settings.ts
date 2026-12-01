@@ -129,14 +129,24 @@ export const AJUSTES = {
   "contracts.series": { esquema: z.string().regex(/^[A-Z]{1,5}$/), defecto: "C" },
   /** Días hasta el vencimiento de una factura de cobro manual (transferencia/efectivo). */
   "billing.due_days": { esquema: z.number().int().min(0).max(120), defecto: 7 },
-  /** Plazos del impago, en días desde el fallo del cobro (día 0). */
+  /**
+   * Flujo de deuda, en días desde el impago (día 0): aviso, recordatorio,
+   * requerimiento, bloqueo automático del acceso, aviso formal y las dos
+   * tareas de revisión humana (posible resolución y reclamación legal). Los
+   * valores guardados antes del flujo completo siguen valiendo: lo que les
+   * falta toma el valor por defecto.
+   */
   "dunning.policy": {
     esquema: z.object({
       firstNoticeDays: z.number().int().min(0).max(365),
       secondNoticeDays: z.number().int().min(0).max(365),
       suspendDays: z.number().int().min(0).max(365),
+      demandDays: z.number().int().min(0).max(365).default(10),
+      formalNoticeDays: z.number().int().min(0).max(365).default(20),
+      resolutionReviewDays: z.number().int().min(0).max(365).default(30),
+      legalReviewDays: z.number().int().min(0).max(365).default(45),
     }),
-    defecto: { firstNoticeDays: 3, secondNoticeDays: 7, suspendDays: 10 },
+    defecto: { firstNoticeDays: 1, secondNoticeDays: 5, suspendDays: 10, demandDays: 10, formalNoticeDays: 20, resolutionReviewDays: 30, legalReviewDays: 45 },
   },
   /**
    * Condiciones comerciales por defecto (duración, preaviso, fianza,
@@ -198,6 +208,12 @@ export async function guardarAjuste(db: Ejecutor, empresaId: string, centerId: s
   if (!r.success) {
     const { ErrorSelfStorage } = await import("../errors.ts");
     throw new ErrorSelfStorage("AJUSTE_NO_VALIDO", `Valor no válido para «${clave}»: ${r.error.issues[0]?.message ?? ""}`, 422);
+  }
+  // Los plazos del flujo de deuda tienen que ir en orden: se rechaza al guardar
+  // (al leer no, para que un valor antiguo no pare el motor: allí se ordena).
+  if (clave === "dunning.policy") {
+    const { validarPolitica } = await import("../domain/impagos.ts");
+    validarPolitica(r.data as Parameters<typeof validarPolitica>[0]);
   }
   await db.query(
     `INSERT INTO self_storage_settings (empresa_id, center_id, key, value, updated_by)

@@ -25,7 +25,7 @@ function Bloque({ titulo, ayuda, children }: { titulo: string; ayuda?: string; c
 const NOMBRE_TRABAJO: Record<Trabajo, string> = {
   facturacion: "Facturar periodos (cobro manual)",
   vencimientos: "Marcar facturas vencidas",
-  impagos: "Avanzar impagos (avisos y suspensión)",
+  impagos: "Avanzar el flujo de deuda (avisos, bloqueo y tareas)",
   notificaciones: "Enviar notificaciones pendientes",
   stripe_reintentos: "Reintentar eventos de Stripe fallidos",
   accesos: "Dispositivos: latido y sincronizar teléfonos",
@@ -39,7 +39,7 @@ export default function Configuracion() {
   const [emisor, setEmisor] = useState<Emisor>({ name: "", taxId: "", address: "", email: "", phone: "" });
   const [series, setSeries] = useState({ factura: "", rectificativa: "", contrato: "" });
   const [dias, setDias] = useState("");
-  const [impago, setImpago] = useState({ firstNoticeDays: "", secondNoticeDays: "", suspendDays: "" });
+  const [impago, setImpago] = useState({ firstNoticeDays: "", secondNoticeDays: "", suspendDays: "", demandDays: "", formalNoticeDays: "", resolutionReviewDays: "", legalReviewDays: "" });
   const [sepa, setSepa] = useState<FirstSepaPolicy>("wait_for_success");
   const [iva, setIva] = useState("");
   const [limite, setLimite] = useState("");
@@ -55,7 +55,15 @@ export default function Configuracion() {
       setSeries({ factura: r["billing.invoice_series"].value, rectificativa: r["billing.rectifying_series"].value, contrato: r["contracts.series"].value });
       setDias(String(r["billing.due_days"].value));
       const p = r["dunning.policy"].value;
-      setImpago({ firstNoticeDays: String(p.firstNoticeDays), secondNoticeDays: String(p.secondNoticeDays), suspendDays: String(p.suspendDays) });
+      setImpago({
+        firstNoticeDays: String(p.firstNoticeDays),
+        secondNoticeDays: String(p.secondNoticeDays),
+        suspendDays: String(p.suspendDays),
+        demandDays: String(p.demandDays ?? 10),
+        formalNoticeDays: String(p.formalNoticeDays ?? 20),
+        resolutionReviewDays: String(p.resolutionReviewDays ?? 30),
+        legalReviewDays: String(p.legalReviewDays ?? 45),
+      });
       setSepa(r["billing.first_sepa_payment_access_policy"].value);
       setIva(r.default_vat_rate.value.toFixed(2).replace(".", ","));
       setLimite(String(r["access.rate_limit_per_minute"].value));
@@ -181,17 +189,34 @@ export default function Configuracion() {
             </button>
           </Bloque>
 
-          <Bloque titulo="Impagos" ayuda="Días desde el cobro fallido (día 0). Tras la suspensión se bloquea el acceso; al cobrar se levanta sólo ese bloqueo.">
-            <div className="grid grid-cols-3 gap-2">
-              <TextField label="Primer aviso (días)" value={impago.firstNoticeDays} onChange={(v) => setImpago((p) => ({ ...p, firstNoticeDays: v }))} />
-              <TextField label="Segundo aviso (días)" value={impago.secondNoticeDays} onChange={(v) => setImpago((p) => ({ ...p, secondNoticeDays: v }))} />
-              <TextField label="Suspensión (días)" value={impago.suspendDays} onChange={(v) => setImpago((p) => ({ ...p, suspendDays: v }))} />
+          <Bloque
+            titulo="Flujo de deuda"
+            ayuda="Días desde el impago (día 0). Los cuatro primeros pasos son correos al cliente; el bloqueo del acceso es automático y se levanta solo al cobrar. Los dos últimos NO hacen nada por sí mismos: crean una tarea para que lo decida una persona."
+          >
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <TextField label="Aviso de impago" value={impago.firstNoticeDays} onChange={(v) => setImpago((p) => ({ ...p, firstNoticeDays: v }))} />
+              <TextField label="Recordatorio" value={impago.secondNoticeDays} onChange={(v) => setImpago((p) => ({ ...p, secondNoticeDays: v }))} />
+              <TextField label="Requerimiento de pago" value={impago.demandDays} onChange={(v) => setImpago((p) => ({ ...p, demandDays: v }))} />
+              <TextField label="Aviso formal" value={impago.formalNoticeDays} onChange={(v) => setImpago((p) => ({ ...p, formalNoticeDays: v }))} />
+              <TextField label="Bloqueo del acceso" value={impago.suspendDays} onChange={(v) => setImpago((p) => ({ ...p, suspendDays: v }))} />
+              <TextField label="Tarea: revisar resolución" value={impago.resolutionReviewDays} onChange={(v) => setImpago((p) => ({ ...p, resolutionReviewDays: v }))} />
+              <TextField label="Tarea: valorar reclamación" value={impago.legalReviewDays} onChange={(v) => setImpago((p) => ({ ...p, legalReviewDays: v }))} />
             </div>
             <button
               className={btnPrimary}
               onClick={() =>
                 void guardar(
-                  { "dunning.policy": { firstNoticeDays: n(impago.firstNoticeDays), secondNoticeDays: n(impago.secondNoticeDays), suspendDays: n(impago.suspendDays) } },
+                  {
+                    "dunning.policy": {
+                      firstNoticeDays: n(impago.firstNoticeDays),
+                      secondNoticeDays: n(impago.secondNoticeDays),
+                      suspendDays: n(impago.suspendDays),
+                      demandDays: n(impago.demandDays),
+                      formalNoticeDays: n(impago.formalNoticeDays),
+                      resolutionReviewDays: n(impago.resolutionReviewDays),
+                      legalReviewDays: n(impago.legalReviewDays),
+                    },
+                  },
                   "Impagos"
                 )
               }

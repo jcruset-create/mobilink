@@ -760,3 +760,22 @@ export const devolucionFianza = z.strictObject({
   reference: textoOpcional(120),
   refundedOn: fecha.nullable().optional(),
 });
+
+// ── Tareas y comunicaciones (flujo de deuda) ────────────────────────────────
+export const filtroTareas = z.object({
+  status: z.enum(["open", "closed"]).optional(),
+  kind: z.enum(["dunning_resolution_review", "dunning_legal_review", "unit_return_pending"]).optional(),
+  contractId: uuid.optional(),
+  centerId: uuid.optional(),
+});
+export const cierreTarea = z.strictObject({
+  outcome: z.enum(["done", "dismissed"]),
+  // Qué se ha decidido: una tarea no se cierra en blanco.
+  notes: z.string().trim().min(5, "explica qué se ha decidido").max(500),
+});
+export const comunicacionManual = z.strictObject({
+  channel: z.enum(["phone", "email", "letter", "registered_letter", "in_person", "sms", "other"]),
+  direction: z.enum(["outbound", "inbound"]).default("outbound"),
+  summary: z.string().trim().min(5, "resume la comunicación").max(1000),
+  occurredAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});

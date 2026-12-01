@@ -1678,3 +1678,50 @@ modifica ni se borra.
 al pedir la baja (un contrato «pendiente de devolución» sigue con ella activa
 hasta que una persona lo cierre); la facturación manual sí se detiene en la
 fecha de fin.
+
+## 27. Flujo de deuda, tareas y comunicaciones
+
+El motor de impagos (`modules/impagos`, trabajo `impagos`) sigue un flujo con
+días configurables (`dunning.policy`), contados desde el impago (día 0):
+
+| Día | Paso | Qué hace |
+|---|---|---|
+| 1 | Aviso de impago | Correo al cliente (`dunning.first_notice`) |
+| 5 | Recordatorio | Correo (`dunning.second_notice`) |
+| 10 | Requerimiento de pago | Correo (`dunning.payment_demand`) |
+| 10 | Bloqueo del acceso | Automático: bloqueo `payment` y contrato suspendido. Se levanta solo al cobrar |
+| 20 | Aviso formal | Correo (`dunning.formal_notice`) |
+| 30 | Revisión para posible resolución | **Tarea** para administración |
+| 45 | Valoración de reclamación legal | **Tarea** para administración |
+
+**Lo que no se automatiza.** Resolver el contrato y reclamar la deuda los
+decide siempre una persona: el motor sólo crea la tarea. Nada del flujo abre
+un trastero, retira pertenencias ni dispone de los bienes.
+
+**Reglas del motor**
+- Cada paso se da una vez (el caso guarda cuándo) y el motor es reentrante: si
+  lleva días sin pasar, se pone al día en orden.
+- Los plazos se validan al guardar (tienen que ir en orden). Al leer, el motor
+  los ordena sin rechazar nada (`ordenarPolitica`): un valor guardado antes del
+  flujo completo no puede parar los impagos de la empresa.
+- Una factura suelta (sin contrato) no genera la tarea de resolución.
+
+**Tareas** (`self_storage_tasks`, `modules/tareas`, migración 0017)
+- Tipos: `dunning_resolution_review`, `dunning_legal_review` y
+  `unit_return_pending` (baja vencida sin devolución del trastero).
+- Una sola por asunto. El personal recibe un correo al crearse.
+- Se cierran solas («ya no procede») si el asunto se resuelve: deuda cobrada,
+  factura anulada, contrato finalizado o baja retirada.
+- Cerrarlas a mano exige decir qué se ha decidido. Las dos de impago, sólo
+  `ss.billing.admin`. Cerrar una tarea no ejecuta nada: resolver el contrato o
+  confirmar la devolución se hace en la ficha del contrato.
+
+**Comunicaciones** (`modules/impagos/comunicaciones.ts`)
+- El historial de un impago junta los correos automáticos
+  (`self_storage_notifications`, con su texto y si salieron) y lo que el
+  personal apunta a mano (`self_storage_communications`: teléfono, carta,
+  burofax, en persona…). Lo apuntado a mano sólo se añade.
+
+**Pendiente**: los correos son el único canal automático (sin SMS ni carta
+certificada); la clave `firstNoticeDays`/`secondNoticeDays` conserva su nombre
+antiguo por compatibilidad con los valores ya guardados.
