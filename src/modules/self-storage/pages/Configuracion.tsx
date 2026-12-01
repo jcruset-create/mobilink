@@ -205,6 +205,11 @@ export default function Configuracion() {
           <Bloque titulo="Condiciones generales del contrato" ayuda="Se imprimen en cada contrato con su versión. Cambia la versión al cambiar el texto: los contratos firmados conservan la suya.">
             <TextField label="Versión" value={terminos.version} onChange={(v) => setTerminos((t) => ({ ...t, version: v }))} />
             <TextAreaField label="Texto" value={terminos.texto} onChange={(v) => setTerminos((t) => ({ ...t, texto: v }))} rows={12} />
+            <p className="text-[12px] text-slate-400">
+              Puedes usar estos campos y se rellenan solos con los datos del emisor al generar cada contrato: <code>{"{{empresa}}"}</code>, <code>{"{{nif}}"}</code>,{" "}
+              <code>{"{{domicilio}}"}</code>, <code>{"{{email}}"}</code>, <code>{"{{telefono}}"}</code> y <code>{"{{centro}}"}</code>. Si falta un dato, el contrato
+              muestra «[falta: …]».
+            </p>
             <button
               className={btnPrimary}
               onClick={() => void guardar({ "contracts.terms_version": terminos.version, "contracts.terms_text": terminos.texto }, "Condiciones")}
