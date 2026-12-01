@@ -24,6 +24,7 @@ import { createSelfStorageAdminRouter } from "./router.ts";
 import { createPortalRouter } from "./modules/portal/router.ts";
 import { createPublicRouter } from "./modules/plano/publico.ts";
 import { routerVueltaStripe } from "./modules/stripe/router.ts";
+import { routerFirmaPublico } from "./modules/firma/router.ts";
 import { procesarWebhook } from "./integrations/stripe/webhook.ts";
 import { ErrorSelfStorage } from "./errors.ts";
 import { startSelfStorageJobs, stopSelfStorageJobs } from "./jobs/scheduler.ts";
@@ -53,5 +54,7 @@ export function mountSelfStorage(app: Express): void {
   app.use("/api/self-storage/public", createPublicRouter());
   // Vuelta de Stripe Connect (OAuth): sin sesión, la identifica el `state`.
   app.use("/api/self-storage", routerVueltaStripe());
+  // Firma por enlace: sin sesión, la identifica el token del enlace.
+  app.use("/api/self-storage/sign", routerFirmaPublico());
   console.log("Módulo Self Storage: API montada en /api/self-storage/{admin,portal,public,webhooks}");
 }

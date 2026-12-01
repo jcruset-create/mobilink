@@ -165,6 +165,21 @@ export type Plano = {
   orphanUnits: { id: string; code: string; shapeId: string }[];
 };
 
+/** Solicitud de firma por enlace. */
+export type SolicitudFirma = {
+  id: string;
+  email: string;
+  provider: string;
+  status: "pending" | "signed" | "expired" | "revoked";
+  createdAt: string;
+  expiresAt: string;
+  openedAt: string | null;
+  signedAt: string | null;
+  revokedAt: string | null;
+  codesSent: number;
+  failedCodes: number;
+};
+
 /** Plantilla de contrato versionada. */
 export type EstadoPlantilla = "draft" | "published" | "archived";
 export type PlantillaContrato = {

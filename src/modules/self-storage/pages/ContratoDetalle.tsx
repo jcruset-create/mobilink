@@ -14,6 +14,7 @@ import * as api from "../services/api";
 import type { ContratoDetalle as Detalle, EntradaHistorial } from "../types";
 import FormContrato from "../components/FormContrato";
 import AccesosContrato from "../components/AccesosContrato";
+import FirmaPorEnlace from "../components/FirmaPorEnlace";
 import { ModalFirma, ModalMotivo } from "../components/Dialogos";
 import {
   Aviso,
@@ -213,6 +214,14 @@ export default function ContratoDetalle() {
         </Aviso>
       )}
       {k.activationOverrideReason && <Aviso tono="aviso">Activado por excepción: {k.activationOverrideReason}</Aviso>}
+      <FirmaPorEnlace
+        key={k.status}
+        contractId={id}
+        puedeEnviar={gestiona && k.status === "pending_signature"}
+        onFirmado={() => {
+          if (k.status === "pending_signature") void cargar();
+        }}
+      />
       {bloqueosAbiertos.length > 0 && (
         <Aviso tono="mal">Acceso bloqueado: {bloqueosAbiertos.map((b) => etqBloqueo(b.reason)).join(", ")}.</Aviso>
       )}

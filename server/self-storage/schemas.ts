@@ -702,3 +702,16 @@ export const plantillaCambio = z
   .partial();
 
 export const plantillaPublicacion = z.strictObject({ effectiveFrom: fecha });
+
+// ── Firma por enlace ────────────────────────────────────────────────────────
+
+export const solicitudFirma = z.strictObject({ email: z.email().max(200).nullable().optional() });
+
+export const firmaPorEnlace = z.strictObject({
+  signerName: texto(200),
+  code: z.string().trim().regex(/^\d{6}$/, "el código son 6 cifras"),
+  // Confirmación explícita: la aceptación no se deduce de un clic accidental.
+  accepted: z.literal(true, { message: "hay que aceptar las condiciones" }),
+  // Consentimientos: cada uno por separado; si no se marca, es «no».
+  consents: z.strictObject({ informative: z.boolean(), commercial: z.boolean() }),
+});

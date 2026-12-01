@@ -1561,3 +1561,35 @@ de su renta ordinaria sin IVA. Ejemplo: renta 100 € + IVA 21 € → fianza 10
 partir del contrato modelo facilitado por el usuario (14 cláusulas, la 4 de
 fianza con su redacción), sin datos de ninguna empresa: lo propio sale de los
 campos. Se crea siempre como borrador; hay que revisarlo y publicarlo.
+
+## 24. Firma del contrato por enlace seguro
+
+Migración `0014_firma_enlace.sql`; `modules/firma/`.
+
+1. **Pedir la firma** (ficha del contrato → «Firma por enlace», contrato
+   emitido): se crea una solicitud con un token aleatorio de 32 bytes (sólo se
+   guarda su hash), de un solo uso y que caduca a los
+   `contracts.signature_link_days` días (7). Se envía al correo del cliente
+   (o al indicado) y anula las anteriores sin firmar. El enlace se enseña una
+   vez al personal por si hay que mandarlo por otro medio; no se guarda.
+2. **El cliente abre** `/trasteros/firmar/:token` sin iniciar sesión: ve el
+   resumen, abre el PDF, marca que acepta las condiciones (obligatorio) y,
+   por separado y sin nada premarcado, si quiere comunicaciones
+   informativas y comerciales.
+3. **Código**: 6 cifras al MISMO correo, caduca a los 10 minutos; sólo se
+   guarda su hash. Como mucho 5 envíos y 5 fallos por código.
+4. **Firma**: el documento pasa a `final` (inmutable) con
+   `signature_method = 'enlace_email_codigo'` y `signature_evidence`: fecha
+   y hora, nombre, IP, navegador, correo, solicitud, apertura del enlace,
+   verificación del código, versión de condiciones, plantilla, huella SHA-256
+   del documento y consentimientos. Los consentimientos van además al
+   historial `self_storage_customer_consents` (sólo inserción). Se envía la
+   copia firmada en PDF por correo y se puede descargar desde el enlace; si
+   el primer cobro es por Stripe, se puede pagar desde allí.
+
+Es una **firma electrónica simple** con verificación del correo del
+firmante; no es avanzada ni cualificada y la aplicación no lo presenta así.
+`provider` (hoy `interno`) deja sitio para un proveedor externo de firma.
+
+La API pública (`/api/self-storage/sign/:token`) se limita por IP, no se
+guarda en cachés (`Cache-Control: no-store`) y no manda el `Referer`.
