@@ -103,10 +103,12 @@ export async function procesarEvento(evento: Stripe.Event): Promise<{ status: nu
   } catch (e) {
     await c.query("ROLLBACK").catch(() => {});
     const mensaje = String(e instanceof Error ? e.message : e).slice(0, 1000);
-    await pool
-      .query(`UPDATE self_storage_stripe_events SET processing_status = 'failed', attempts = attempts + 1, error_message = $2 WHERE event_id = $1`, [evento.id, mensaje])
-      .catch(() => {});
-    console.error(`[Self Storage] webhook ${evento.type} ${evento.id} falló:`, e);
+    const intentos = await pool
+      .query(`UPDATE self_storage_stripe_events SET processing_status = 'failed', attempts = attempts + 1, error_message = $2 WHERE event_id = $1 RETURNING attempts`, [evento.id, mensaje])
+      .then((r) => Number(r.rows[0]?.attempts ?? 0))
+      .catch(() => 0);
+    console.error(`[Self Storage] webhook ${evento.type} ${evento.id} falló (intento ${intentos}):`, e);
+    if (intentos === MAX_INTENTOS) await avisarAgotado(evento).catch((x) => console.error("[Self Storage] no se ha podido avisar del evento agotado:", x));
     return { status: 500, body: { received: true, error: "processing_failed" } };
   } finally {
     c.release();
@@ -119,6 +121,9 @@ async function despachar(c: PoolClient, e: Stripe.Event): Promise<Resultado> {
     case "checkout.session.completed":
     case "checkout.session.async_payment_succeeded":
     case "checkout.session.async_payment_failed":
+      // Ojo: el de «setup» llama a Stripe DENTRO de esta transacción (método por
+      // defecto). Es a propósito: si Stripe falla, se deshace todo y el evento se
+      // reintenta; fuera de la transacción, ese cambio se perdería.
       return checkoutCompletado(c, o, e.type);
     case "invoice.finalized":
       return (await asegurarFactura(c, o)) ? { estado: "processed" } : { estado: "ignored", nota: "Factura ajena al módulo" };
@@ -470,10 +475,43 @@ async function cargoReembolsado(c: PoolClient, ch: Obj): Promise<Resultado> {
 
 // ── Reintento de fallidos (trabajo programado) ──────────────────────────────
 
+/** Intentos (el de Stripe más los del trabajo programado) antes de rendirse. */
+export const MAX_INTENTOS = 8;
+
+/** La empresa de un evento, por los metadatos que pone el módulo (`ss_empresa_id`). */
+function empresaDeEvento(e: Stripe.Event): string | null {
+  const o = e.data.object as Obj;
+  const m = { ...metadataDeFactura(o), ...((o.metadata ?? {}) as Record<string, string>) };
+  return typeof m.ss_empresa_id === "string" && m.ss_empresa_id ? m.ss_empresa_id : null;
+}
+
+/**
+ * Un evento que ya no se va a reintentar más no puede quedarse en silencio:
+ * se audita y se avisa por correo a la empresa (al email del emisor). Si no se
+ * sabe de qué empresa es, queda en el log de errores.
+ */
+async function avisarAgotado(e: Stripe.Event): Promise<void> {
+  const empresaId = empresaDeEvento(e);
+  if (!empresaId) {
+    console.error(`[Self Storage] evento de Stripe ${e.id} (${e.type}) agotó ${MAX_INTENTOS} intentos y no se sabe de qué empresa es.`);
+    return;
+  }
+  const actor = actorStripe(empresaId);
+  await auditar(pool, actor, { action: "stripe.event_failed_permanently", entityType: "stripe_event", entityId: null, after: { eventId: e.id, type: e.type, attempts: MAX_INTENTOS } });
+  const em = await leerAjuste(pool, empresaId, null, "billing.issuer");
+  await encolar(pool, {
+    empresaId,
+    plantilla: "staff.stripe_event_failed",
+    dedupeKey: e.id,
+    destinatario: em?.email ?? null,
+    datos: { motivo: e.type, evento: e.id },
+  });
+}
+
 export async function reintentarFallidos(limite = 20): Promise<number> {
   const { rows } = await pool.query(
-    `SELECT payload FROM self_storage_stripe_events WHERE processing_status = 'failed' AND attempts < 8 ORDER BY received_at LIMIT $1`,
-    [limite]
+    `SELECT payload FROM self_storage_stripe_events WHERE processing_status = 'failed' AND attempts < $2 ORDER BY received_at LIMIT $1`,
+    [limite, MAX_INTENTOS]
   );
   let n = 0;
   for (const r of rows) {
