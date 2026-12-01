@@ -78,3 +78,15 @@ TestFlight: el workflow de la APK etiqueta el commit con la versión nueva
 (`<app>-ios-<versión>-<build>`) y Codemagic compila al verla. No hay que
 lanzarlo a mano. El bump lleva `[skip actions]` y no `[skip ci]` porque
 Codemagic también obedece a `[skip ci]` y no compilaría.
+
+## 6. Consultar producción: solo lectura
+
+Para comprobar una migración o mirar datos de producción:
+
+```bash
+bash scripts/consulta-prod.sh consulta.sql
+```
+
+Está permitido sin preguntar (`.claude/settings.json`) y es de solo lectura
+de verdad: la base rechaza cualquier escritura. Los cambios en producción
+siguen yendo SIEMPRE por migración versionada que el usuario pega a mano.
