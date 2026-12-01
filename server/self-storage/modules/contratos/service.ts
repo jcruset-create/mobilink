@@ -577,6 +577,9 @@ export async function finalizar(actor: Actor, id: string, d: { endDate?: string 
     validarCambioEstado(k.unit_status, "available", { origen: "sistema", tieneContratoVivo: false, tieneReservaActiva: false });
     await c.query(`UPDATE self_storage_units SET status = 'available' WHERE id = $1`, [k.storage_unit_id]);
     await bloquear(c, actor, { empresaId: actor.empresaId, customerId: k.customer_id, contractId: id, reason: "terminated", source: "system", notes: motivo });
+    // La fianza cobrada pasa a pendiente de devolución, con su fecha límite.
+    const { alAcabarContrato } = await import("../fianzas/service.ts");
+    await alAcabarContrato(c, actor, actor.empresaId, id, fin, false);
     await auditar(c, actor, { action: "contract.terminated", entityType: "contract", entityId: id, before: { status: k.status }, after: { status: nuevo, endDate: fin, reason: motivo } });
     await cambioDeAccesoEnTx(c, actor.empresaId, { contractIds: [id] });
     if (k.stripe_subscription_id) {
@@ -613,6 +616,10 @@ export async function cancelar(actor: Actor, id: string, reason: string) {
         await rectificarEnTx(c, actor, f.id, `Contrato ${k.contract_number} cancelado antes de activarse`, "cancelled");
         await resolverImpagoDeFactura(c, actor, f.id, "cancelled");
       }
+    }
+    {
+      const { alAcabarContrato } = await import("../fianzas/service.ts");
+      await alAcabarContrato(c, actor, actor.empresaId, id, hoyMadrid(), true);
     }
     await auditar(c, actor, { action: "contract.cancelled", entityType: "contract", entityId: id, before: { status: k.status }, after: { status: nuevo, reason: motivo } });
     await cambioDeAccesoEnTx(c, actor.empresaId, { contractIds: [id] });
