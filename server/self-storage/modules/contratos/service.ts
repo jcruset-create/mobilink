@@ -421,7 +421,18 @@ export function emitir(actor: Actor, id: string) {
   });
 }
 
-export type Aceptacion = { nombre: string; ip: string | null; userAgent: string | null; por: "staff" | "customer"; porId: string | null; documentoId?: string | null };
+export type Aceptacion = {
+  nombre: string;
+  ip: string | null;
+  userAgent: string | null;
+  por: "staff" | "customer";
+  porId: string | null;
+  documentoId?: string | null;
+  /** Cómo se ha firmado: `presencial`, `portal` o `enlace_email_codigo`. */
+  metodo?: string;
+  /** Evidencias que se guardan con el documento firmado. */
+  evidencias?: Record<string, unknown>;
+};
 
 /**
  * Firma/aceptación simple del documento vigente. El documento pasa a `final`
@@ -445,9 +456,13 @@ export function firmar(actor: Actor, id: string, a: Aceptacion) {
     await c.query(
       `UPDATE self_storage_contract_documents
           SET status = 'final', accepted_at = now(), accepted_by_type = $2, accepted_by_id = $3, accepted_name = $4,
-              accepted_ip = $5, accepted_user_agent = $6
+              accepted_ip = $5, accepted_user_agent = $6, signature_method = $7,
+              signature_evidence = $8::jsonb || jsonb_build_object('signedAt', now(), 'documentSha256', sha256, 'termsVersion', terms_version, 'templateId', template_id)
         WHERE id = $1`,
-      [doc.id, a.por, a.porId, nombre, a.ip, a.userAgent?.slice(0, 500) ?? null]
+      [
+        doc.id, a.por, a.porId, nombre, a.ip, a.userAgent?.slice(0, 500) ?? null, a.metodo ?? (a.por === "staff" ? "presencial" : "portal"),
+        JSON.stringify({ signerName: nombre, ip: a.ip, userAgent: a.userAgent?.slice(0, 500) ?? null, by: a.por, ...(a.evidencias ?? {}) }),
+      ]
     );
     if (esContrato) {
       // Si había versiones anteriores sin firmar, quedan sustituidas.

@@ -12,19 +12,27 @@ import type { Ejecutor } from "../../shared/db.ts";
 import { pool } from "../../shared/db.ts";
 import { componer, type DatosPlantilla, type Plantilla } from "./plantillas.ts";
 
+export type Adjunto = { nombre: string; contenido: Buffer; tipo: string };
+
 /** El canal de envío. Por defecto, el SMTP común de Mobilink. */
 export interface CanalCorreo {
   disponible(): boolean;
-  enviar(para: string, asunto: string, texto: string): Promise<void>;
+  enviar(para: string, asunto: string, texto: string, adjuntos?: Adjunto[]): Promise<void>;
 }
 
 const canalSmtp: CanalCorreo = {
   disponible: () => Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
-  async enviar(para, asunto, texto) {
+  async enviar(para, asunto, texto, adjuntos) {
     const { getMailTransport } = await import("../../../mail.ts");
     const t = getMailTransport();
     if (!t) throw new Error("SMTP no configurado");
-    await t.sendMail({ from: process.env.SMTP_FROM || process.env.SMTP_USER, to: para, subject: asunto, text: texto });
+    await t.sendMail({
+      from: process.env.SMTP_FROM || process.env.SMTP_USER,
+      to: para,
+      subject: asunto,
+      text: texto,
+      ...(adjuntos?.length ? { attachments: adjuntos.map((a) => ({ filename: a.nombre, content: a.contenido, contentType: a.tipo })) } : {}),
+    });
   },
 };
 
@@ -32,6 +40,18 @@ let canal: CanalCorreo = canalSmtp;
 /** Sólo pruebas. */
 export function fijarCanal(c: CanalCorreo | null) {
   canal = c ?? canalSmtp;
+}
+
+/**
+ * Envío INMEDIATO, sin pasar por la bandeja de salida: para lo que no puede
+ * esperar al trabajo programado (un código de verificación) o no debe quedar
+ * guardado en la base (un enlace o un código, que son credenciales).
+ * Devuelve si se ha enviado.
+ */
+export async function enviarAhora(para: string, asunto: string, texto: string, adjuntos?: Adjunto[]): Promise<boolean> {
+  if (!para || !canal.disponible()) return false;
+  await canal.enviar(para, asunto, texto, adjuntos);
+  return true;
 }
 
 export type Aviso = {

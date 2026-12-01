@@ -62,6 +62,7 @@ import type {
   ResultadoAutoVinculo,
   CuentaStripe,
   ListaPlantillas,
+  SolicitudFirma,
   PlantillaDetalle,
   DiffPlantillas,
   Telefono,
@@ -262,6 +263,12 @@ export const impagos = (status?: string) => pedir<CasoImpago[]>(`/dunning${query
 export const conceptos = () => pedir<Concepto[]>("/billing-items");
 export const crearConcepto = (d: Record<string, unknown>) => pedir<Concepto>("/billing-items", json(d));
 export const editarConcepto = (id: string, d: Record<string, unknown>) => pedir<Concepto>(`/billing-items/${id}`, json(d, "PATCH"));
+
+// Firma por enlace
+export const solicitudesFirma = (contractId: string) => pedir<SolicitudFirma[]>(`/contracts/${contractId}/signature-requests`);
+export const pedirFirma = (contractId: string, email?: string | null) =>
+  pedir<{ id: string; url: string; expiresAt: string; email: string; emailed: boolean }>(`/contracts/${contractId}/signature-requests`, json({ email: email || null }));
+export const anularFirma = (contractId: string, requestId: string) => pedir<{ revoked: boolean }>(`/contracts/${contractId}/signature-requests/${requestId}/revoke`, json({}));
 
 // Plantillas de contrato
 export const plantillas = () => pedir<ListaPlantillas>("/contract-templates");

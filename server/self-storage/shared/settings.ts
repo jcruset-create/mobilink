@@ -154,6 +154,8 @@ export const AJUSTES = {
     }),
     defecto: CONDICIONES_COMERCIALES_DEFECTO as CondicionesComerciales,
   },
+  /** Días que vale el enlace de firma que se envía al cliente. */
+  "contracts.signature_link_days": { esquema: z.number().int().min(1).max(60), defecto: 7 },
   /** Condiciones generales que se imprimen en el contrato, con su versión. */
   "contracts.terms_version": { esquema: z.string().trim().min(1).max(40), defecto: "v1" },
   "contracts.terms_text": {

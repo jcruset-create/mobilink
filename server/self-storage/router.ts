@@ -24,6 +24,7 @@ import { routerTrasteros } from "./modules/trasteros/router.ts";
 import { routerPlano } from "./modules/plano/router.ts";
 import { routerStripe } from "./modules/stripe/router.ts";
 import { routerPlantillas } from "./modules/plantillas/router.ts";
+import { routerFirmaPanel } from "./modules/firma/router.ts";
 import { routerClientes } from "./modules/clientes/router.ts";
 import { routerImportacion } from "./modules/importacion/router.ts";
 import { routerDashboard } from "./modules/dashboard/router.ts";
@@ -121,6 +122,7 @@ export function createSelfStorageAdminRouter(): Router {
   r.use(routerAsistente());
   r.use(routerStripe());
   r.use(routerPlantillas());
+  r.use(routerFirmaPanel());
 
   r.get(
     "/audit",
