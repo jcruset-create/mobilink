@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { Pill } from "../../administracion/components/ui";
 import { useSelfStorage } from "../contexts/SelfStorageContext";
 import { ETIQUETA_ESTADO_FIANZA } from "./fianzaEtiquetas";
-import { COLOR_PLANO, type ContractStatus, type CustomerStatus, type EstadoCobros, type InvoiceStatus, type PaymentStatus, type UnitStatus, type EstadoFianza } from "../types";
+import { COLOR_PLANO, type ContractStatus, type CustomerStatus, type EstadoCobros, type InvoiceStatus, type PaymentStatus, type UnitStatus, type EstadoFianza, type ContractStage, ETIQUETA_CONTRACT_STAGE } from "../types";
 
 export {
   Field,
@@ -169,3 +169,23 @@ export function ChipFianza({ estado }: { estado: EstadoFianza }) {
   return <Pill className={COLOR_FIANZA[estado]}>{ETIQUETA_ESTADO_FIANZA[estado]}</Pill>;
 }
 
+
+const COLOR_SITUACION: Record<ContractStage | "signed", string> = {
+  draft: "bg-slate-600/40 text-slate-300",
+  pending_signature: "bg-sky-500/20 text-sky-300",
+  signed: "bg-sky-500/20 text-sky-300",
+  pending_payment: "bg-amber-500/20 text-amber-300",
+  active: "bg-emerald-500/20 text-emerald-300",
+  ending: "bg-violet-500/20 text-violet-300",
+  in_arrears: "bg-rose-500/20 text-rose-300",
+  pending_return: "bg-orange-500/20 text-orange-300",
+  suspended: "bg-rose-500/20 text-rose-300",
+  terminated: "bg-slate-700/60 text-slate-400",
+  resolved: "bg-slate-700/60 text-rose-300",
+  cancelled: "bg-slate-700/60 text-slate-500",
+};
+
+/** La situación del contrato (lo que ve la gente), no el estado operativo. */
+export function ChipSituacion({ estado }: { estado: ContractStage | "signed" }) {
+  return <Pill className={COLOR_SITUACION[estado] ?? COLOR_SITUACION.draft}>{ETIQUETA_CONTRACT_STAGE[estado] ?? estado}</Pill>;
+}

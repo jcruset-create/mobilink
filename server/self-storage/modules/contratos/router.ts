@@ -1,7 +1,10 @@
 import { Router, type Request } from "express";
 import { exigirPermiso } from "../../auth/permissions.ts";
 import { actorDe, idDe, ruta, validar } from "../../http.ts";
-import { anexo, conMotivo, contratoAlta, contratoCambio, filtroContratos, finalizacion, firmaContrato, suspension } from "../../schemas.ts";
+import { anexo, bajaPanel, conMotivo, contratoAlta, contratoCambio, devolucionTrastero, filtroContratos, finalizacion, firmaContrato, suspension } from "../../schemas.ts";
+import { ErrorSelfStorage } from "../../errors.ts";
+import { hoyMadrid } from "../../shared/numeracion.ts";
+import * as bajas from "../bajas/service.ts";
 import { urlsRetorno } from "../../shared/urls.ts";
 import * as servicio from "./service.ts";
 
@@ -59,6 +62,36 @@ export function routerContratos(): Router {
   }));
   r.post("/contracts/:id/terminate", exigirPermiso("ss.contracts.admin"), ruta(async (req, res) => {
     res.json(await servicio.finalizar(actorDe(req), id(req), validar(finalizacion, req.body)));
+  }));
+  // Resolución por incumplimiento: la decide siempre una persona de administración, con motivo.
+  r.post("/contracts/:id/resolve", exigirPermiso("ss.contracts.admin"), ruta(async (req, res) => {
+    res.json(await servicio.finalizar(actorDe(req), id(req), { ...validar(finalizacion, req.body), kind: "resolved" }));
+  }));
+
+  // ── Bajas e historial de estados ──
+  r.get("/contracts/:id/status-history", exigirPermiso("ss.contracts.view"), ruta(async (req, res) => {
+    res.json(await bajas.historialDeEstados(actorDe(req).empresaId, id(req)));
+  }));
+  r.get("/contracts/:id/cancellation", exigirPermiso("ss.contracts.view"), ruta(async (req, res) => {
+    const empresa = actorDe(req).empresaId;
+    res.json({ terms: await bajas.condiciones(empresa, id(req)), requests: await bajas.listar(empresa, id(req)) });
+  }));
+  r.post("/contracts/:id/cancellation", exigirPermiso("ss.contracts.manage"), ruta(async (req, res) => {
+    const d = validar(bajaPanel, req.body ?? {});
+    if (d.waiveNotice && !esAdmin(req)) throw new ErrorSelfStorage("PERMISO_DENEGADO", "Acortar el preaviso sólo lo puede hacer un administrador.", 403);
+    res.status(201).json(await bajas.solicitar(actorDe(req), id(req), d, "staff"));
+  }));
+  r.post("/contracts/:id/cancellation/withdraw", exigirPermiso("ss.contracts.manage"), ruta(async (req, res) => {
+    await bajas.retirar(actorDe(req), id(req), validar(conMotivo, req.body).reason, "staff");
+    res.json(await servicio.obtener(actorDe(req).empresaId, id(req)));
+  }));
+  // El cliente entrega el trastero: lo confirma el mostrador y el contrato queda finalizado.
+  r.post("/contracts/:id/confirm-return", exigirPermiso("ss.contracts.manage"), ruta(async (req, res) => {
+    const d = validar(devolucionTrastero, req.body ?? {});
+    const k = await servicio.obtener(actorDe(req).empresaId, id(req));
+    if (!k.cancellation) throw new ErrorSelfStorage("SIN_BAJA_EN_CURSO", "Este contrato no tiene una baja en curso: pide primero la baja (o finalízalo un administrador).", 409);
+    if (d.returnedOn && d.returnedOn > hoyMadrid()) throw new ErrorSelfStorage("FECHA_FUTURA", "La devolución no puede tener fecha futura: se confirma cuando se ha hecho.", 422);
+    res.json(await servicio.finalizar(actorDe(req), id(req), { endDate: d.returnedOn ?? null, reason: d.notes ? `Devolución del trastero confirmada: ${d.notes}` : "Devolución del trastero confirmada", kind: "ended" }));
   }));
   r.post("/contracts/:id/cancel", exigirPermiso("ss.contracts.manage"), ruta(async (req, res) => {
     res.json(await servicio.cancelar(actorDe(req), id(req), validar(conMotivo, req.body).reason));

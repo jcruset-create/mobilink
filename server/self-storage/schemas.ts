@@ -18,6 +18,7 @@ import {
   PRIORITIES,
   CONNECTION_TYPES,
   DOOR_TYPES,
+  CONTRACT_STAGES,
   CONTRACT_STATUSES,
   CUSTOMER_STATUSES,
   CUSTOMER_TYPES,
@@ -305,6 +306,7 @@ export const contratoCambio = z.strictObject(camposContrato).partial();
 
 export const filtroContratos = z.object({
   status: z.enum(CONTRACT_STATUSES).optional(),
+  stage: z.enum(CONTRACT_STAGES).optional(),
   customerId: uuid.optional(),
   unitId: uuid.optional(),
   centerId: uuid.optional(),
@@ -321,6 +323,21 @@ export const conMotivo = z.strictObject({ reason: motivo });
 export const suspension = z.strictObject({ reason: z.enum(["security", "incident", "manual"]), notes: motivo });
 export const finalizacion = z.strictObject({ endDate: fecha.nullable().optional(), reason: motivo });
 export const anexo = z.strictObject({ text: z.string().trim().min(1).max(5000) });
+
+// ── Bajas ───────────────────────────────────────────────────────────────────
+/** Desde el panel: el personal puede acortar el preaviso (sólo administración, con motivo). */
+export const bajaPanel = z
+  .strictObject({
+    desiredEndDate: fecha.nullable().optional(),
+    reason: textoOpcional(500),
+    waiveNotice: z.boolean().optional(),
+    waiverReason: textoOpcional(500),
+  })
+  .refine((d) => !d.waiveNotice || !!d.waiverReason, { message: "acortar el preaviso necesita un motivo", path: ["waiverReason"] });
+/** Desde el portal: el cliente sólo elige fecha y, si quiere, dice por qué. */
+export const bajaPortal = z.strictObject({ desiredEndDate: fecha.nullable().optional(), reason: textoOpcional(500) });
+/** Confirmar que el trastero se ha devuelto (vacío): cierra el contrato en baja. */
+export const devolucionTrastero = z.strictObject({ returnedOn: fecha.nullable().optional(), notes: textoOpcional(500) });
 
 export const facturaBorrador = z.strictObject({
   customerId: uuid,

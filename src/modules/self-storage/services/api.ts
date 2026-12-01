@@ -49,6 +49,9 @@ import type {
   Concepto,
   Contrato,
   ContratoDetalle,
+  CondicionesBaja,
+  EntradaEstado,
+  ResultadoBaja,
   Dashboard,
   FacturaAplicable,
   FianzaDetalle,
@@ -221,7 +224,7 @@ export async function abrirPdf(ruta: string): Promise<void> {
 }
 
 // ── Fase 2 · Contratos ──
-export type FiltroContratos = { status?: string; customerId?: string; unitId?: string; centerId?: string; q?: string };
+export type FiltroContratos = { status?: string; stage?: string; customerId?: string; unitId?: string; centerId?: string; q?: string };
 export const contratos = (f: FiltroContratos) => pedir<Contrato[]>(`/contracts${query(f)}`);
 export const contrato = (id: string) => pedir<ContratoDetalle>(`/contracts/${id}`);
 export const crearContrato = (d: Record<string, unknown>) => pedir<ContratoDetalle>("/contracts", json(d));
@@ -416,3 +419,14 @@ export const adjuntarFianza = (id: string, fichero: File, d: { movementId?: stri
   return pedir<{ id: string }>(`/deposits/${id}/attachments`, { method: "POST", body: fichero, headers: cab });
 };
 export const abrirAdjuntoFianza = (id: string, adjuntoId: string) => abrirPdf(`/deposits/${id}/attachments/${adjuntoId}`);
+
+// ── Bajas e historial de estados ──
+export const historialEstados = (contractId: string) => pedir<EntradaEstado[]>(`/contracts/${contractId}/status-history`);
+export const condicionesBaja = (contractId: string) => pedir<{ terms: CondicionesBaja }>(`/contracts/${contractId}/cancellation`);
+export const pedirBaja = (contractId: string, d: { desiredEndDate?: string | null; reason?: string | null; waiveNotice?: boolean; waiverReason?: string | null }) =>
+  pedir<ResultadoBaja>(`/contracts/${contractId}/cancellation`, json(d));
+export const retirarBaja = (contractId: string, reason: string) => pedir<ContratoDetalle>(`/contracts/${contractId}/cancellation/withdraw`, json({ reason }));
+export const confirmarDevolucion = (contractId: string, d: { returnedOn?: string | null; notes?: string | null }) =>
+  pedir<ContratoDetalle & { warning?: string | null }>(`/contracts/${contractId}/confirm-return`, json(d));
+export const resolverContrato = (contractId: string, reason: string) =>
+  pedir<ContratoDetalle & { warning?: string | null }>(`/contracts/${contractId}/resolve`, json({ reason }));

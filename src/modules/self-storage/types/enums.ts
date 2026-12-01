@@ -33,6 +33,40 @@ export const CONTRACT_STATUSES = [
 ] as const;
 export type ContractStatus = (typeof CONTRACT_STATUSES)[number];
 
+/**
+ * SITUACIÓN del contrato: lo que ve la gente. La calcula la base a partir del
+ * estado operativo (`status`) y de si hay una baja, un impago o una
+ * devolución pendientes. `signed` es un paso que sólo aparece en el historial.
+ */
+export const CONTRACT_STAGES = [
+  "draft",
+  "pending_signature",
+  "pending_payment",
+  "active",
+  "ending",
+  "in_arrears",
+  "pending_return",
+  "suspended",
+  "terminated",
+  "resolved",
+  "cancelled",
+] as const;
+export type ContractStage = (typeof CONTRACT_STAGES)[number];
+export const ETIQUETA_CONTRACT_STAGE: Record<ContractStage | "signed", string> = {
+  draft: "Borrador",
+  pending_signature: "Pendiente de firma",
+  signed: "Firmado",
+  pending_payment: "Pendiente de pago",
+  active: "Activo",
+  ending: "En proceso de baja",
+  in_arrears: "En situación de impago",
+  pending_return: "Pendiente de devolución del trastero",
+  suspended: "Suspendido",
+  terminated: "Finalizado",
+  resolved: "Resuelto",
+  cancelled: "Cancelado",
+};
+
 /** Estados de contrato que OCUPAN el trastero (índice único parcial en la base). */
 export const LIVE_CONTRACT_STATUSES: readonly ContractStatus[] = ["pending_signature", "pending_payment", "active", "suspended"];
 

@@ -7,13 +7,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import * as api from "../services/api";
-import { CONTRACT_STATUSES, type Contrato } from "../types";
+import { CONTRACT_STAGES, ETIQUETA_CONTRACT_STAGE, type Contrato } from "../types";
 import FormContrato from "../components/FormContrato";
-import { Cabecera, ChipContrato, EmptyRow, ErrorBox, SelectField, TableWrap, TextField, btnPrimary, euros, fecha, msgError, tdCls, thCls } from "../components/ui";
+import { Cabecera, ChipSituacion, EmptyRow, ErrorBox, SelectField, TableWrap, TextField, btnPrimary, euros, fecha, msgError, tdCls, thCls } from "../components/ui";
 import { useSelfStorage } from "../contexts/SelfStorageContext";
 
 export default function Contratos() {
-  const { centroId, puede, etqContrato, etqMetodo } = useSelfStorage();
+  const { centroId, puede, etqMetodo } = useSelfStorage();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const [lista, setLista] = useState<Contrato[] | null>(null);
@@ -24,7 +24,7 @@ export default function Contratos() {
 
   const cargar = useCallback(async () => {
     try {
-      setLista(await api.contratos({ centerId: centroId ?? undefined, status: status || undefined, q: q || undefined }));
+      setLista(await api.contratos({ centerId: centroId ?? undefined, stage: status || undefined, q: q || undefined }));
       setError(null);
     } catch (e) {
       setError(msgError(e));
@@ -49,9 +49,9 @@ export default function Contratos() {
         <TextField label="Buscar" value={q} onChange={setQ} placeholder="Número, trastero, cliente…" />
         <SelectField label="Estado" value={status} onChange={setStatus}>
           <option value="">Todos</option>
-          {CONTRACT_STATUSES.map((s) => (
+          {CONTRACT_STAGES.map((s) => (
             <option key={s} value={s}>
-              {etqContrato(s)}
+              {ETIQUETA_CONTRACT_STAGE[s]}
             </option>
           ))}
         </SelectField>
@@ -90,7 +90,7 @@ export default function Contratos() {
                 {k.inDunning && <span className="ml-1 text-[10px] font-bold text-rose-300">IMPAGO</span>}
               </td>
               <td className={tdCls}>
-                <ChipContrato estado={k.status} />
+                <ChipSituacion estado={k.stage ?? k.status} />
               </td>
             </tr>
           ))}
