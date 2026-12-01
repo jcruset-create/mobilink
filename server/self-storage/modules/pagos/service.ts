@@ -16,6 +16,7 @@ import { ErrorSelfStorage, noExiste } from "../../errors.ts";
 import { resolverImpagoDeFactura } from "../impagos/service.ts";
 import { activarContrato } from "../contratos/activacion.ts";
 import { encolar } from "../notificaciones/service.ts";
+import { alCobrarFactura } from "../fianzas/service.ts";
 import type { pagoManual } from "../../schemas.ts";
 
 const eur = (v: number) => `${Number(v).toLocaleString("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -46,6 +47,8 @@ export async function aplicarCobro(c: Ejecutor, actor: Actor, invoiceId: string)
   await c.query(`UPDATE self_storage_invoices SET status = 'paid', paid_at = now() WHERE id = $1`, [invoiceId]);
   await auditar(c, actor, { action: "invoice.paid", entityType: "invoice", entityId: invoiceId, before: { status: f.status }, after: { status: "paid" } });
   await resolverImpagoDeFactura(c, actor, invoiceId, "paid");
+  // Si la factura llevaba la fianza, queda cobrada (aparte de la renta).
+  await alCobrarFactura(c, actor, invoiceId);
   if (f.contract_id && f.contract_status === "pending_payment") {
     await c.query(`UPDATE self_storage_contracts SET first_payment_status = 'succeeded' WHERE id = $1`, [f.contract_id]);
     await activarContrato(c, actor, f.contract_id, { tipo: "pago" });

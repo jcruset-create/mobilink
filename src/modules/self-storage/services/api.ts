@@ -50,6 +50,9 @@ import type {
   Contrato,
   ContratoDetalle,
   Dashboard,
+  FacturaAplicable,
+  FianzaDetalle,
+  ListaFianzas,
   EntradaHistorial,
   Factura,
   FacturaDetalle,
@@ -391,3 +394,25 @@ export const finalizarSesionIA = (id: string) => pedir<SesionIADetalle>(`/ai-ass
 export const escalarSesionIA = (id: string, reason: string) => pedir<SesionIADetalle>(`/ai-assistant/sessions/${id}/escalate`, json({ reason }));
 export const revisarSesionIA = (id: string, d: { reviewStatus: string; notes?: string | null }) => pedir<SesionIADetalle>(`/ai-assistant/sessions/${id}/review`, json(d));
 export const logsHerramientasIA = (f: { outcome?: string; tool?: string; sessionId?: string; limit?: number }) => pedir<LlamadaHerramienta[]>(`/ai-assistant/tool-calls${query(f)}`);
+
+// ── Fianzas ──
+export const fianzas = (f: { status?: string; centerId?: string | null; overdue?: boolean; q?: string }) =>
+  pedir<ListaFianzas>(`/deposits${query({ status: f.status, centerId: f.centerId, overdue: f.overdue ? "1" : undefined, q: f.q })}`);
+export const fianzaDeContrato = (contractId: string) => pedir<FianzaDetalle | null>(`/contracts/${contractId}/deposit`);
+export const facturasAplicables = (id: string) => pedir<FacturaAplicable[]>(`/deposits/${id}/applicable-invoices`);
+export const retenerFianza = (id: string, reason: string) => pedir<FianzaDetalle>(`/deposits/${id}/hold`, json({ reason }));
+export const liberarFianza = (id: string, reason: string) => pedir<FianzaDetalle>(`/deposits/${id}/release`, json({ reason }));
+export const deducirFianza = (id: string, d: { category: string; amount: number; description: string }) =>
+  pedir<FianzaDetalle & { movementId: string }>(`/deposits/${id}/deductions`, json(d));
+export const aplicarFianza = (id: string, invoiceId: string) => pedir<FianzaDetalle>(`/deposits/${id}/apply`, json({ invoiceId }));
+export const devolverFianza = (id: string, d: { amount: number; method: string; reference?: string | null; refundedOn?: string | null }) =>
+  pedir<FianzaDetalle>(`/deposits/${id}/refunds`, json(d));
+export const enviarLiquidacionFianza = (id: string) => pedir<FianzaDetalle>(`/deposits/${id}/statement`, json({}));
+/** Justificante (foto o PDF): el fichero va tal cual en el cuerpo. */
+export const adjuntarFianza = (id: string, fichero: File, d: { movementId?: string | null; description?: string | null } = {}) => {
+  const cab: Record<string, string> = { "Content-Type": fichero.type || "application/octet-stream", "X-File-Name": encodeURIComponent(fichero.name) };
+  if (d.movementId) cab["X-Movement-Id"] = d.movementId;
+  if (d.description) cab["X-Description"] = encodeURIComponent(d.description);
+  return pedir<{ id: string }>(`/deposits/${id}/attachments`, { method: "POST", body: fichero, headers: cab });
+};
+export const abrirAdjuntoFianza = (id: string, adjuntoId: string) => abrirPdf(`/deposits/${id}/attachments/${adjuntoId}`);

@@ -15,6 +15,7 @@ import type { ContratoDetalle as Detalle, EntradaHistorial } from "../types";
 import FormContrato from "../components/FormContrato";
 import AccesosContrato from "../components/AccesosContrato";
 import FirmaPorEnlace from "../components/FirmaPorEnlace";
+import FianzaContrato from "../components/FianzaContrato";
 import { ModalFirma, ModalMotivo } from "../components/Dialogos";
 import {
   Aviso,
@@ -222,6 +223,7 @@ export default function ContratoDetalle() {
           if (k.status === "pending_signature") void cargar();
         }}
       />
+      <FianzaContrato key={`fianza-${k.status}`} contractId={id} puede={puede} />
       {bloqueosAbiertos.length > 0 && (
         <Aviso tono="mal">Acceso bloqueado: {bloqueosAbiertos.map((b) => etqBloqueo(b.reason)).join(", ")}.</Aviso>
       )}

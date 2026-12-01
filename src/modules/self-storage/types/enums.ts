@@ -81,11 +81,14 @@ export const ETIQUETA_ITEM_TYPE: Record<InvoiceItemType, string> = {
   other: "Otros",
 };
 
-export const ETIQUETA_PAYMENT_METHOD: Record<PaymentMethod, string> = {
+// «deposit»: un pago hecho con el saldo de la fianza (lo registra el servidor
+// al liquidarla). No es una forma de pago que se pueda elegir en un contrato.
+export const ETIQUETA_PAYMENT_METHOD: Record<PaymentMethod | "deposit", string> = {
   card: "Tarjeta",
   sepa: "Domiciliación SEPA",
   bank_transfer: "Transferencia",
   cash: "Efectivo",
+  deposit: "Fianza",
 };
 
 export const ETIQUETA_PAYMENT_STATUS: Record<PaymentStatus, string> = {

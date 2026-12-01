@@ -715,3 +715,31 @@ export const firmaPorEnlace = z.strictObject({
   // Consentimientos: cada uno por separado; si no se marca, es «no».
   consents: z.strictObject({ informative: z.boolean(), commercial: z.boolean() }),
 });
+
+// ── Fianzas ─────────────────────────────────────────────────────────────────
+const importeFianza = z.number().positive("el importe tiene que ser mayor que cero").max(100000).multipleOf(0.01, "como mucho dos decimales");
+
+export const filtroFianzas = z.object({
+  status: z.enum(["pending_collection", "collected", "held", "pending_refund", "partially_refunded", "refunded", "applied_to_debt"]).optional(),
+  centerId: uuid.optional(),
+  overdue: z.enum(["1", "true"]).optional(),
+  q: z.string().trim().max(100).optional(),
+});
+
+export const motivoFianza = z.strictObject({ reason: texto(500) });
+
+export const deduccionFianza = z.strictObject({
+  category: z.enum(["damage", "cleaning", "access_device", "legal_costs", "other"]),
+  amount: importeFianza,
+  // La justificación es obligatoria: se le comunica al cliente.
+  description: z.string().trim().min(10, "explica la deducción (al menos 10 caracteres)").max(500),
+});
+
+export const aplicacionFianza = z.strictObject({ invoiceId: uuid });
+
+export const devolucionFianza = z.strictObject({
+  amount: importeFianza,
+  method: z.enum(["bank_transfer", "cash", "card"]),
+  reference: textoOpcional(120),
+  refundedOn: fecha.nullable().optional(),
+});
