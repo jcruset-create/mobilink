@@ -22,6 +22,7 @@ import { Container, LogOut } from "lucide-react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "../../administracion/services/supabase";
 import * as api from "./api";
+import FianzaPortal from "./FianzaPortal";
 import { ModalFirma } from "../components/Dialogos";
 import {
   ETIQUETA_ACCESS_REASON,
@@ -302,6 +303,7 @@ function Contrato({ yo }: { yo: api.Yo }) {
         </div>
       ))}
 
+      <FianzaPortal contractId={k.id} version={k.stage} />
       <BajaPortal k={k} onCambio={setK} />
 
       {firmando && (

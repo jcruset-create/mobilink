@@ -650,6 +650,36 @@ export type CasoImpago = {
   contractStatus: ContractStatus | null;
 };
 
+/** Panel de indicadores (lo calcula el servidor). */
+export type MesIndicadores = { month: string; starts: number; ends: number; liveAtStart: number; churnRate: number | null };
+export type IndicadoresContratos = {
+  asOf: string;
+  contracts: {
+    activeContracts: number;
+    liveContracts: number;
+    pendingSignature: number;
+    pendingPayment: number;
+    inArrears: number;
+    scheduledCancellations: number;
+    pendingReturn: number;
+    suspended: number;
+    newThisMonth: number;
+    endedThisMonth: number;
+    mrrNet: number;
+    mrrGross: number;
+    churnRateMonth: number | null;
+    churnRateAvg12: number | null;
+    avgDurationMonths: number | null;
+    avgTenureMonths: number | null;
+    endedContracts: number;
+    series: MesIndicadores[];
+  };
+  deposits: { heldTotal: number; heldCount: number; pendingRefundTotal: number; pendingRefundCount: number; overdueRefundCount: number; pendingCollectionTotal: number };
+  debt: { openCases: number; openAmount: number; oldestDays: number };
+  signatures: { linksPending: number; linksExpired: number };
+  tasks: { openTasks: number };
+};
+
 /** Una línea del historial de comunicaciones de un impago. */
 export type Comunicacion = {
   id: string;
