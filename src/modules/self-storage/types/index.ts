@@ -180,6 +180,56 @@ export type SolicitudFirma = {
   failedCodes: number;
 };
 
+/** Fianza de un contrato: estado, importes e historial (lo decide el servidor). */
+export type EstadoFianza = "pending_collection" | "collected" | "held" | "pending_refund" | "partially_refunded" | "refunded" | "applied_to_debt";
+export type CategoriaDeduccion = "damage" | "cleaning" | "access_device" | "legal_costs" | "other";
+export type MovimientoFianza = {
+  id: string;
+  kind: "collected" | "contract_ended" | "held" | "released" | "deduction" | "applied_to_debt" | "refund" | "statement_sent";
+  amount: number | null;
+  statusBefore: EstadoFianza | null;
+  statusAfter: EstadoFianza | null;
+  category: CategoriaDeduccion | null;
+  description: string | null;
+  invoiceId: string | null;
+  invoiceNumber: string | null;
+  refundMethod: "bank_transfer" | "cash" | "card" | null;
+  refundReference: string | null;
+  actorType: string;
+  createdAt: string;
+};
+export type AdjuntoFianza = { id: string; movementId: string | null; fileName: string; contentType: string; sizeBytes: number; description: string | null; createdAt: string };
+export type Fianza = {
+  id: string;
+  contractId: string;
+  customerId: string;
+  status: EstadoFianza;
+  amount: number;
+  collectedAmount: number;
+  deductedAmount: number;
+  appliedAmount: number;
+  refundedAmount: number;
+  balance: number;
+  collectedAt: string | null;
+  returnedUnitAt: string | null;
+  refundDueDate: string | null;
+  holdReason: string | null;
+  settledAt: string | null;
+  statementSentAt: string | null;
+  overdue: boolean;
+  contractNumber: string;
+  contractStatus: string;
+  unitCode: string;
+  centerName: string;
+  customerName: string;
+};
+export type FianzaDetalle = Fianza & { movements: MovimientoFianza[]; attachments: AdjuntoFianza[]; statementPending: boolean };
+export type ListaFianzas = {
+  items: Fianza[];
+  totals: { heldTotal: number; pendingCollectionTotal: number; toRefundTotal: number; overdueCount: number };
+};
+export type FacturaAplicable = { id: string; invoiceNumber: string; status: string; total: number; dueDate: string | null; byStripe: boolean; coverable: boolean };
+
 /** Plantilla de contrato versionada. */
 export type EstadoPlantilla = "draft" | "published" | "archived";
 export type PlantillaContrato = {

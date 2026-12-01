@@ -7,6 +7,7 @@
 
 import {
   AlertTriangle,
+  PiggyBank,
   BadgeEuro,
   Bot,
   BookOpen,
@@ -50,6 +51,7 @@ export const NAV: NavItem[] = [
   { key: "facturas", path: "facturas", label: "Facturas", icon: FileText, permiso: "ss.billing.view" },
   { key: "pagos", path: "pagos", label: "Pagos", icon: CreditCard, permiso: "ss.billing.view" },
   { key: "impagos", path: "impagos", label: "Impagos", icon: BadgeEuro, permiso: "ss.billing.view" },
+  { key: "fianzas", path: "fianzas", label: "Fianzas", icon: PiggyBank, permiso: "ss.billing.view" },
   { key: "accesos", path: "accesos", label: "Accesos", icon: KeyRound, permiso: "ss.access.view" },
   { key: "puertas", path: "puertas", label: "Puertas", icon: DoorOpen, permiso: "ss.doors.view" },
   { key: "centros", path: "centros", label: "Centros y zonas", icon: Building2, permiso: "ss.view" },

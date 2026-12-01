@@ -1593,3 +1593,40 @@ firmante; no es avanzada ni cualificada y la aplicación no lo presenta así.
 
 La API pública (`/api/self-storage/sign/:token`) se limita por IP, no se
 guarda en cachés (`Cache-Control: no-store`) y no manda el `Referer`.
+
+## 25. Fianzas
+
+La fianza se cobra en la primera factura, en una línea `deposit` aparte de la
+renta, y se lleva separada de los ingresos. Cada contrato con fianza tiene su
+ficha (`self_storage_deposits`, migración 0015). La crea un disparador al dar
+de alta el contrato, y sigue el importe pactado mientras no se haya cobrado.
+
+| Estado | Cuándo |
+|---|---|
+| `pending_collection` · pendiente de cobro | Contrato creado; primera factura sin pagar. |
+| `collected` · cobrada | Al pagarse la factura que la incluye (`aplicarCobro`: Stripe o pago registrado). |
+| `held` · retenida | Una persona la retiene con motivo (revisión, daños, discrepancia). |
+| `pending_refund` · pendiente de devolución | Al finalizar el contrato, con fecha límite = entrega + `depositRefundDays`. |
+| `partially_refunded` · devuelta parcialmente | Se ha devuelto una parte; el resto, deducido o aplicado, o aún pendiente. |
+| `refunded` · devuelta totalmente | Se ha devuelto todo lo cobrado. |
+| `applied_to_debt` · aplicada a cantidades adeudadas | Todo se ha deducido o aplicado a facturas, sin devolución. |
+
+**Reglas**
+- **Saldo:** es lo cobrado menos lo deducido, lo aplicado y lo devuelto. Nunca sale más de lo que entró; lo impone `self_storage_deposits_saldo_chk` en la base.
+- **Contrato vivo:** la fianza no se toca. No paga mensualidades sin autorización expresa y escrita (cláusula 4). Solo se puede retener.
+- **Contrato acabado:**
+  - Deducciones justificadas por concepto: daños, limpieza, dispositivo de acceso, gastos por incumplimiento u otros. Cada una lleva su motivo y, si se quiere, justificantes.
+  - Aplicación a facturas pendientes del cliente: solo facturas enteras que el saldo cubra y que no cobre Stripe. Queda un pago con forma «Fianza».
+  - Devoluciones: se registran cuando ya se han hecho.
+- **Detalle al cliente:** al quedar liquidada se le envía por correo, con lo cobrado, cada deducción con su motivo, lo aplicado y lo devuelto. También se puede enviar a mano en cualquier momento.
+
+**Historial y permisos**
+- **Historial:** `self_storage_deposit_movements` y `self_storage_deposit_attachments` son de solo inserción. Los justificantes (JPG, PNG, WebP o PDF, hasta 10 MB) se comprueban por su contenido, no por la extensión, y se guardan en el almacenamiento privado.
+- **Ver:** `ss.billing.view`.
+- **Retener, adjuntar y enviar el detalle:** `ss.billing.manage`.
+- **Deducir, aplicar y devolver:** `ss.billing.admin`, porque sale dinero del cliente.
+
+**Pendiente**
+- Aplicar la fianza a una parte de una factura: hoy los pagos son siempre de la factura entera.
+- Devolver por Stripe: la devolución se hace fuera y aquí se registra.
+- La fecha de entrega del trastero será la del acta de salida de la fase 4.

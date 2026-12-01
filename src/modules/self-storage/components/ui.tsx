@@ -6,7 +6,8 @@
 import type { ReactNode } from "react";
 import { Pill } from "../../administracion/components/ui";
 import { useSelfStorage } from "../contexts/SelfStorageContext";
-import { COLOR_PLANO, type ContractStatus, type CustomerStatus, type EstadoCobros, type InvoiceStatus, type PaymentStatus, type UnitStatus } from "../types";
+import { ETIQUETA_ESTADO_FIANZA } from "./fianzaEtiquetas";
+import { COLOR_PLANO, type ContractStatus, type CustomerStatus, type EstadoCobros, type InvoiceStatus, type PaymentStatus, type UnitStatus, type EstadoFianza } from "../types";
 
 export {
   Field,
@@ -154,3 +155,17 @@ export const fecha = (d: string | null | undefined) => (d ? d.split("-").reverse
 
 /** Mensaje de un error para enseñarlo tal cual. */
 export const msgError = (e: unknown, defecto = "Error") => (e instanceof Error ? e.message : defecto);
+
+const COLOR_FIANZA: Record<EstadoFianza, string> = {
+  pending_collection: "bg-amber-500/20 text-amber-300",
+  collected: "bg-emerald-500/20 text-emerald-300",
+  held: "bg-rose-500/20 text-rose-300",
+  pending_refund: "bg-sky-500/20 text-sky-300",
+  partially_refunded: "bg-violet-500/20 text-violet-300",
+  refunded: "bg-slate-600/40 text-slate-300",
+  applied_to_debt: "bg-slate-600/40 text-slate-300",
+};
+export function ChipFianza({ estado }: { estado: EstadoFianza }) {
+  return <Pill className={COLOR_FIANZA[estado]}>{ETIQUETA_ESTADO_FIANZA[estado]}</Pill>;
+}
+
