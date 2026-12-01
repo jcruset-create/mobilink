@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import CeldaProfundidad from "../components/CeldaProfundidad";
 import { umbralDesgasteIrregular } from "../services/data";
@@ -236,6 +236,27 @@ export default function VehiculoDetalle() {
     estadoSeguimientoRendimiento(id).then((e) => { if (vivo) setRendActivo(!!e?.activo); }).catch(() => undefined);
     return () => { vivo = false; };
   }, [id]);
+
+  /*
+   * Quien enlaza puede pedir llegar al bloque de rendimiento (`irA`): es lo
+   * que hace la estrella de «Kilómetros por vehículo». Se baja UNA vez,
+   * cuando la ficha ya está pintada —antes el bloque no existe—, y con un
+   * respiro para que lo de arriba coja su altura. Si después se recarga el
+   * vehículo no se vuelve a mover la pantalla: quitarle el sitio a quien ya
+   * está leyendo es peor que no haber bajado.
+   */
+  const yaBajado = useRef(false);
+  const fichaLista = v !== null;
+  useEffect(() => {
+    if (origen.irA !== "rendimiento" || !fichaLista || yaBajado.current) return;
+    // Se apunta al bajar, no al programarlo: en desarrollo React monta dos
+    // veces, y apuntarlo antes cancelaba la bajada y ya no la repetía.
+    const t = window.setTimeout(() => {
+      yaBajado.current = true;
+      document.getElementById("rendimiento-neumaticos")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [fichaLista, origen.irA]);
 
   const dato = (l: string, val?: string | null) => (
     <div><div className="text-[10px] text-slate-400">{l}</div><div className="text-sm text-slate-200">{val || "—"}</div></div>

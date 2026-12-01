@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Download, Gauge, RefreshCw, Search, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Download, Gauge, RefreshCw, ScanLine, Search, ShieldCheck, Star, TriangleAlert } from "lucide-react";
 import {
   rankingKilometraje, rehacerHuecosVehiculo, revisarCoherencia,
   type Ranking, type VehiculoDelRanking,
@@ -8,6 +8,12 @@ import {
 import { detalleDeMeses, listaDeMeses } from "../services/mesesEtiqueta";
 import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import { rutaConFiltros } from "../services/navegacionVolver";
+import { vehiculosEnSeguimientoRendimiento } from "../services/rendimiento";
+import { FaltaMigracion, frecuenciaCheckpoint } from "../services/data";
+import {
+  contarMarcas, descripcionDelFiltro, detalleCheckpoint, esHabitualDelCheckpoint, filtrarPorMarcas,
+  SEMANAS_CHECKPOINT, textoCheckpoint, type Marcas, type PasoCheckpoint,
+} from "../services/marcasDelRanking";
 import ProbarMovertis from "../components/ProbarMovertis";
 import ProbarRecorrido from "../components/ProbarRecorrido";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
@@ -45,12 +51,28 @@ import { CabeceraOrden } from "../components/OrdenColumnas";
  * empresas: una pantalla que la resuelva por su cuenta vuelve a ser otra
  * elección que se puede quedar atrás.
  *
- * ── La búsqueda vive en la URL ──────────────────────────────────────────────
+ * ── La estrella y el CheckPoint: dos marcas que no son kilómetros ──────────
+ *
+ * La ESTRELLA dorada dice que el vehículo tiene activo el seguimiento de
+ * rendimiento (km por mm), el de la ficha. La columna CHECKPOINT dice en
+ * cuántas de las últimas semanas pasó por el arco. Las dos se pueden filtrar,
+ * solas o juntas, y qué significa cada una está en `marcasDelRanking.ts`.
+ *
+ * Se piden APARTE del ranking y cada una por su lado: si una falla, la lista
+ * de kilómetros sale igual, sin esa marca y diciendo por qué. Un filtro cuya
+ * marca no se ha podido leer no se aplica: enseñar la lista entera bajo un
+ * botón encendido sería decir «estos son los que sigues» de todos.
+ *
+ * Aquí la estrella solo se ENSEÑA. Activar el seguimiento pide datos —desde
+ * qué km, con qué mínimo— y eso vive en la ficha; tocar la estrella lleva
+ * allí, al bloque de rendimiento.
+ *
+ * ── Los filtros viven en la URL ─────────────────────────────────────────────
  *
  * Porque desde aquí se entra a la ficha de un vehículo, y de la ficha se
- * vuelve. Si viviera solo en memoria, «volver» traería la lista sin la
- * búsqueda, o sea otra lista. Con ella en la URL, el botón de volver devuelve
- * exactamente lo que había. La empresa ya no hace falta que viaje: la lleva
+ * vuelve. Si vivieran solo en memoria, «volver» traería la lista sin la
+ * búsqueda ni los filtros, o sea otra lista. Con ellos en la URL, el botón de
+ * volver devuelve exactamente lo que había. La empresa ya no hace falta que viaje: la lleva
  * la sesión, y un `?empresa=` de otra en un enlace pregunta antes de cambiar
  * (`ConEmpresaActiva`).
  *
@@ -88,6 +110,51 @@ export default function RankingKilometraje() {
     }, { replace: true });
 
   const busqueda = params.get("q") ?? "";
+  const quiereSeguimiento = params.get("seg") === "1";
+  const quiereCheckpoint = params.get("chk") === "1";
+
+  /*
+   * Las marcas. `null` es «todavía cargando», que no es lo mismo que «no hay
+   * ninguna»: con el filtro puesto, lo primero enseña «Cargando…» y lo
+   * segundo «ningún vehículo en seguimiento». Confundirlos hacía que la lista
+   * dijera que no sigues a nadie durante el segundo que tarda en llegar.
+   */
+  const [seguidos, setSeguidos] = useState<Set<string> | null>(null);
+  const [checkpoint, setCheckpoint] = useState<Map<string, PasoCheckpoint> | null>(null);
+  const [falloSeguimiento, setFalloSeguimiento] = useState("");
+  const [falloCheckpoint, setFalloCheckpoint] = useState<{ texto: string; migracion: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!empresaId) return;
+    let vivo = true;
+    setSeguidos(null); setCheckpoint(null); setFalloSeguimiento(""); setFalloCheckpoint(null);
+    vehiculosEnSeguimientoRendimiento(empresaId)
+      .then((s) => { if (vivo) setSeguidos(s); })
+      .catch((e) => { if (vivo) { setSeguidos(new Set()); setFalloSeguimiento(e?.message ?? "error desconocido"); } });
+    frecuenciaCheckpoint(empresaId)
+      .then((m) => { if (vivo) setCheckpoint(m); })
+      .catch((e) => {
+        if (!vivo) return;
+        setCheckpoint(new Map());
+        setFalloCheckpoint({ texto: e?.message ?? "error desconocido", migracion: e instanceof FaltaMigracion });
+      });
+    return () => { vivo = false; };
+  }, [empresaId]);
+
+  const marcas = useMemo<Marcas>(
+    () => ({ seguidos: seguidos ?? new Set(), checkpoint: checkpoint ?? new Map() }),
+    [seguidos, checkpoint],
+  );
+  // Un filtro solo se aplica si su marca se ha podido leer. Ver la cabecera.
+  const soloSeguimiento = quiereSeguimiento && !falloSeguimiento;
+  // El del arco, además, solo si la empresa tiene arco: sin ninguna pasada no
+  // hay columna ni botón, y un `?chk=1` heredado dejaría la lista en blanco.
+  const hayCheckpoint = (checkpoint?.size ?? 0) > 0;
+  const soloCheckpoint = quiereCheckpoint && (checkpoint === null || hayCheckpoint);
+  /** Hay un filtro puesto cuya marca aún no ha llegado: no se sabe qué enseñar. */
+  const esperandoMarcas = (soloSeguimiento && seguidos === null) || (soloCheckpoint && checkpoint === null);
+  const filtroDeMarcas = descripcionDelFiltro({ soloSeguimiento, soloCheckpoint });
+
   const [revisando, setRevisando] = useState(false);
   const [avisoRevision, setAvisoRevision] = useState("");
 
@@ -110,16 +177,28 @@ export default function RankingKilometraje() {
     return () => { vivo = false; };
   }, [empresaId, recarga]);
 
-  const filtrados = useMemo(() => {
-    const q = busqueda.trim().toLowerCase();
-    if (!datos) return [];
-    if (!q) return datos.vehiculos;
-    return datos.vehiculos.filter(
-      (v) =>
-        (v.matricula ?? "").toLowerCase().includes(q) ||
-        (v.numeroUnidad ?? "").toLowerCase().includes(q),
-    );
-  }, [datos, busqueda]);
+  const filtrados = useMemo(
+    () => (datos ? filtrarPorMarcas(datos.vehiculos, { q: busqueda, soloSeguimiento, soloCheckpoint }, marcas) : []),
+    [datos, busqueda, soloSeguimiento, soloCheckpoint, marcas],
+  );
+
+  /*
+   * Los que no tienen ningún kilómetro pasan por los MISMOS filtros (menos la
+   * búsqueda, que esa caja nunca ha obedecido). Con «en seguimiento» puesto,
+   * lo que queda abajo son los que sigues y no tienen km: sin kilómetros no
+   * hay rendimiento que calcular, así que son justo los que hay que ver.
+   */
+  const sinDatosVisibles = useMemo(
+    () => (datos ? filtrarPorMarcas(datos.sinDatos, { q: "", soloSeguimiento, soloCheckpoint }, marcas) : []),
+    [datos, soloSeguimiento, soloCheckpoint, marcas],
+  );
+
+  // Los números de los botones: sobre TODO lo que enseña la pantalla, con
+  // kilómetros o sin ellos, para que el botón no diga 6 y luego salgan 5.
+  const cuenta = useMemo(
+    () => contarMarcas(datos ? [...datos.vehiculos, ...datos.sinDatos] : [], marcas),
+    [datos, marcas],
+  );
 
   // Tocar «Matrícula» o «Unidad» reordena lo que se ve; el puesto no cambia.
   const orden = useOrdenColumnas(filtrados, { matricula: (v) => v.matricula, unidad: (v) => v.numeroUnidad });
@@ -134,7 +213,9 @@ export default function RankingKilometraje() {
    * con la antigua en la dirección saltaría con el aviso de «este enlace es
    * de otra empresa» por un enlace que hemos fabricado nosotros.
    */
-  const volverAqui = rutaConFiltros("/tyrecontrol/ranking-kilometraje", { q: busqueda });
+  const volverAqui = rutaConFiltros("/tyrecontrol/ranking-kilometraje", {
+    q: busqueda, seg: quiereSeguimiento ? "1" : "", chk: quiereCheckpoint ? "1" : "",
+  });
 
   /**
    * Revisar coherencia: primero se cuenta, se enseña el número y solo entonces
@@ -180,14 +261,29 @@ export default function RankingKilometraje() {
     // volver a la pantalla para saber de qué dos meses habla.
     const mesesCsv = (ms: Array<{ year: number; month: number }>) =>
       ms.map((m) => `${m.year}-${String(m.month).padStart(2, "0")}`).join(" ");
+    // Las marcas van al final, para no mover las columnas de quien ya tenga
+    // una hoja hecha sobre este fichero. El CSV lleva SIEMPRE la flota entera,
+    // con filtros o sin ellos: con estas columnas se filtra en la hoja.
     const cab = "puesto;matricula;unidad;km_anual;meses;km_anio_actual;meses_del_anio;"
-      + "meses_sin_dato;cuales_sin_dato;meses_con_error;cuales_con_error";
-    const filas = datos.vehiculos.map((v, i) =>
-      [i + 1, v.matricula ?? "", v.numeroUnidad ?? "", v.kmAnual ?? "", v.meses,
+      + "meses_sin_dato;cuales_sin_dato;meses_con_error;cuales_con_error;"
+      + "en_seguimiento;checkpoint_semanas;checkpoint_semanas_con_informe;checkpoint_habitual;checkpoint_ultima";
+    // En cuántas semanas midió el arco es un dato de la EMPRESA, el mismo en
+    // todas las filas: va también en las del que no ha pasado, para que «0»
+    // se lea «0 de 12» y no «0 de no se sabe».
+    const semanasInforme = [...marcas.checkpoint.values()][0]?.semanasInforme ?? "";
+    const filas = datos.vehiculos.map((v, i) => {
+      const paso = marcas.checkpoint.get(v.vehiculoId);
+      return [i + 1, v.matricula ?? "", v.numeroUnidad ?? "", v.kmAnual ?? "", v.meses,
        v.kmAnioActual, v.mesesDelAnio,
        v.mesesSinDato, mesesCsv(v.mesesSinDatoDetalle ?? []),
-       v.mesesConError, mesesCsv(v.mesesConErrorDetalle ?? [])].join(";"),
-    );
+       v.mesesConError, mesesCsv(v.mesesConErrorDetalle ?? []),
+       // Vacío, y no «no», cuando la marca no se ha podido leer: un «no» que
+       // en realidad es «no lo sé» acaba en una decisión.
+       falloSeguimiento ? "" : (marcas.seguidos.has(v.vehiculoId) ? "si" : "no"),
+       paso?.semanas ?? (falloCheckpoint ? "" : 0), paso?.semanasInforme ?? semanasInforme,
+       falloCheckpoint ? "" : (esHabitualDelCheckpoint(paso) ? "si" : "no"),
+       paso?.ultima ? paso.ultima.slice(0, 10) : ""].join(";");
+    });
     const csv = [cab, ...filas].join("\n");
     const url = URL.createObjectURL(new Blob([`﻿${csv}`], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
@@ -203,6 +299,9 @@ export default function RankingKilometraje() {
   const num = (n: number | null | undefined) =>
     n == null ? "—" : `${Math.round(n).toLocaleString("es-ES")}`;
 
+  // Diez columnas, y once cuando la empresa tiene arco.
+  const columnas = hayCheckpoint ? 11 : 10;
+
   return (
     <div className="p-4 text-slate-200">
       <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -211,11 +310,71 @@ export default function RankingKilometraje() {
         </h1>
         {datos && !cargando && (
           <span className="text-xs text-slate-400">
-            {datos.totales.vehiculosConDato} vehículos con dato
-            {datos.totales.kmAnualMedio != null && <> · media {num(datos.totales.kmAnualMedio)} km/año</>}
+            {filtroDeMarcas && !esperandoMarcas
+              ? (
+                <>
+                  <b className="text-amber-300">{filtrados.length} de {datos.totales.vehiculosConDato} vehículos con dato</b>
+                  {" "}· solo {filtroDeMarcas}
+                </>
+              )
+              : (
+                <>
+                  {datos.totales.vehiculosConDato} vehículos con dato
+                  {datos.totales.kmAnualMedio != null && <> · media {num(datos.totales.kmAnualMedio)} km/año</>}
+                  {cuenta.seguidos > 0 && (
+                    <span className="whitespace-nowrap font-bold text-amber-300">
+                      {" "}· <Star aria-hidden className="inline h-3 w-3 -translate-y-px fill-amber-400 text-amber-400" /> {cuenta.seguidos} en seguimiento
+                    </span>
+                  )}
+                </>
+              )}
           </span>
         )}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {/*
+            Los dos filtros de marcas. Son botones de dos estados y no un
+            desplegable: se pueden poner los dos a la vez, y cada uno dice
+            cuántos hay antes de pulsarlo.
+          */}
+          <button
+            type="button"
+            aria-pressed={soloSeguimiento}
+            onClick={() => ponerFiltro("seg", quiereSeguimiento ? "" : "1")}
+            disabled={!!falloSeguimiento}
+            title={falloSeguimiento
+              ? `No se ha podido leer el seguimiento: ${falloSeguimiento}`
+              : "Solo los vehículos con el seguimiento de rendimiento activo. Se activa en la ficha del vehículo"}
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold disabled:opacity-40 ${
+              soloSeguimiento
+                ? "border-amber-500 bg-amber-500/15 text-amber-200"
+                : "border-amber-700 text-amber-300 hover:bg-amber-500/10"
+            }`}
+          >
+            <Star aria-hidden className={`h-3.5 w-3.5 text-amber-400 ${soloSeguimiento ? "fill-amber-400" : ""}`} />
+            En seguimiento
+            <span className={`rounded-full px-1.5 text-[11px] ${soloSeguimiento ? "bg-amber-400 text-amber-950" : "bg-amber-500/15 text-amber-200"}`}>
+              {seguidos === null ? "…" : cuenta.seguidos}
+            </span>
+          </button>
+          {hayCheckpoint && (
+            <button
+              type="button"
+              aria-pressed={soloCheckpoint}
+              onClick={() => ponerFiltro("chk", quiereCheckpoint ? "" : "1")}
+              title={`Solo los que pasaron por el arco en al menos la mitad de las semanas en que midió (últimas ${SEMANAS_CHECKPOINT})`}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
+                soloCheckpoint
+                  ? "border-sky-500 bg-sky-500/15 text-sky-200"
+                  : "border-sky-700 text-sky-300 hover:bg-sky-500/10"
+              }`}
+            >
+              <ScanLine aria-hidden className="h-3.5 w-3.5" />
+              CheckPoint habitual
+              <span className={`rounded-full px-1.5 text-[11px] ${soloCheckpoint ? "bg-sky-400 text-sky-950" : "bg-sky-500/15 text-sky-200"}`}>
+                {cuenta.habituales}
+              </span>
+            </button>
+          )}
           <div className="relative">
             <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <input
@@ -245,6 +404,19 @@ export default function RankingKilometraje() {
 
       {error && <div className="mb-3 rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{error}</div>}
       {avisoRevision && <div className="mb-3 rounded-lg bg-emerald-500/10 p-3 text-sm text-emerald-300">{avisoRevision}</div>}
+      {/* Una marca que no se ha podido leer se dice, y la lista sigue. */}
+      {falloSeguimiento && (
+        <div className="mb-3 rounded-lg border border-amber-700/50 bg-amber-500/5 p-2.5 text-xs text-amber-200">
+          No se ha podido leer qué vehículos están en seguimiento, así que no se enseña la estrella: {falloSeguimiento}
+        </div>
+      )}
+      {falloCheckpoint && (
+        <div className="mb-3 rounded-lg border border-amber-700/50 bg-amber-500/5 p-2.5 text-xs text-amber-200">
+          {falloCheckpoint.migracion
+            ? <>El paso por el CheckPoint no se puede enseñar todavía: {falloCheckpoint.texto}.</>
+            : <>No se ha podido leer el paso por el CheckPoint, así que no se enseña esa columna: {falloCheckpoint.texto}</>}
+        </div>
+      )}
       {cargando && <div className="text-sm text-slate-400">Cargando…</div>}
 
       {datos && !cargando && (
@@ -254,6 +426,9 @@ export default function RankingKilometraje() {
               <thead className="bg-slate-800 text-slate-400">
                 <tr>
                   <th className="px-3 py-2 text-right">#</th>
+                  <th className="px-1 py-2 text-center" title="En seguimiento de rendimiento">
+                    <Star role="img" aria-label="En seguimiento" className={`inline h-3.5 w-3.5 ${soloSeguimiento ? "fill-amber-400 text-amber-400" : "fill-slate-500 text-slate-500"}`} />
+                  </th>
                   <th className="px-3 py-2 text-left"><CabeceraOrden col="matricula" orden={orden}>Matrícula</CabeceraOrden></th>
                   <th className="px-3 py-2 text-left"><CabeceraOrden col="unidad" orden={orden}>Unidad</CabeceraOrden></th>
                   <th className="px-3 py-2 text-right">km / año</th>
@@ -261,6 +436,12 @@ export default function RankingKilometraje() {
                   <th className="px-3 py-2 text-right">sobre</th>
                   <th className="px-3 py-2 text-right">Año en curso</th>
                   <th className="px-3 py-2 text-right">Mes actual</th>
+                  {hayCheckpoint && (
+                    <th className="px-3 py-2 text-left"
+                        title={`En cuántas semanas pasó por el arco, de las que el arco midió a alguien (últimas ${SEMANAS_CHECKPOINT})`}>
+                      CheckPoint
+                    </th>
+                  )}
                   <th className="px-3 py-2 text-left">Huecos</th>
                   <th className="px-3 py-2 text-right"></th>
                 </tr>
@@ -269,35 +450,49 @@ export default function RankingKilometraje() {
                 {/* El puesto es el del ranking completo, no el de la lista
                     filtrada: buscar una matrícula no puede cambiar en qué
                     posición va ese autobús. */}
-                {orden.filas.map((v) => (
+                {!esperandoMarcas && orden.filas.map((v) => (
                   <Fila key={v.vehiculoId} v={v} puesto={datos.vehiculos.indexOf(v) + 1} num={num}
                         empresaId={empresaId} volverAqui={volverAqui}
+                        seguido={marcas.seguidos.has(v.vehiculoId)}
+                        paso={hayCheckpoint ? (marcas.checkpoint.get(v.vehiculoId) ?? null) : undefined}
                         onRehecho={() => setRecarga((n) => n + 1)} />
                 ))}
-                {filtrados.length === 0 && (
-                  <tr><td colSpan={9} className="px-3 py-6 text-center text-slate-500">
-                    {busqueda
-                      ? "Ningún vehículo con esa matrícula o unidad."
-                      : `Todavía no hay kilómetros sincronizados${nombreEmpresa ? ` en ${nombreEmpresa}` : ""}.`}
+                {esperandoMarcas && (
+                  <tr><td colSpan={columnas} className="px-3 py-6 text-center text-slate-400">Cargando…</td></tr>
+                )}
+                {!esperandoMarcas && filtrados.length === 0 && (
+                  <tr><td colSpan={columnas} className="px-3 py-6 text-center text-slate-400">
+                    {vacio({
+                      filtroDeMarcas: descripcionDelFiltro({ soloSeguimiento, soloCheckpoint }, 1),
+                      soloSeguimiento, busqueda, nombreEmpresa,
+                    })}
                   </td></tr>
                 )}
               </tbody>
             </table>
           </div>
 
-          {datos.sinDatos.length > 0 && (
+          {!esperandoMarcas && sinDatosVisibles.length > 0 && (
             <div className="mt-4 rounded-2xl border border-amber-700/50 bg-amber-500/5 p-3 text-xs">
               <div className="mb-2 flex items-center gap-2 font-bold text-amber-300">
                 <TriangleAlert className="h-4 w-4" />
-                {datos.sinDatos.length} vehículos activos sin ningún kilómetro
+                {filtroDeMarcas
+                  ? `${sinDatosVisibles.length} ${descripcionDelFiltro({ soloSeguimiento, soloCheckpoint }, sinDatosVisibles.length)} sin ningún kilómetro`
+                  : `${sinDatosVisibles.length} vehículos activos sin ningún kilómetro`}
               </div>
               <p className="mb-2 text-slate-400">
+                {soloSeguimiento && <>Sin kilómetros no se puede calcular su rendimiento. </>}
                 No es que no rueden: casi siempre es que no están enlazados con la telemática, o que su
                 mes todavía no se ha sincronizado. Se enlazan desde Conciliación telemática.
               </p>
               <div className="flex flex-wrap gap-x-3 gap-y-1 text-slate-300">
-                {datos.sinDatos.map((v) => (
-                  <span key={v.vehiculoId}>{v.matricula ?? v.numeroUnidad ?? v.vehiculoId}</span>
+                {sinDatosVisibles.map((v) => (
+                  <span key={v.vehiculoId} className="whitespace-nowrap">
+                    {marcas.seguidos.has(v.vehiculoId) && (
+                      <Star role="img" aria-label="En seguimiento" className="mr-1 inline h-3 w-3 -translate-y-px fill-amber-400 text-amber-400" />
+                    )}
+                    {v.matricula ?? v.numeroUnidad ?? v.vehiculoId}
+                  </span>
                 ))}
               </div>
             </div>
@@ -308,13 +503,36 @@ export default function RankingKilometraje() {
   );
 }
 
-function Fila({ v, puesto, num, empresaId, volverAqui, onRehecho }: {
+/**
+ * Qué decir cuando la lista sale vacía. Con un filtro de marcas puesto, la
+ * frase explica cómo se llega a tener alguno: «ninguno» a secas deja sin
+ * saber si es que no hay o que el filtro no va.
+ */
+function vacio({ filtroDeMarcas, soloSeguimiento, busqueda, nombreEmpresa }: {
+  /** En singular: va detrás de «Ningún vehículo». */
+  filtroDeMarcas: string; soloSeguimiento: boolean; busqueda: string; nombreEmpresa: string;
+}): string {
+  const donde = nombreEmpresa ? ` en ${nombreEmpresa}` : "";
+  if (filtroDeMarcas) {
+    const conBusqueda = busqueda.trim() ? " con esa matrícula o unidad" : "";
+    return `Ningún vehículo ${filtroDeMarcas}${conBusqueda}${donde}.`
+      + (soloSeguimiento ? " El seguimiento se activa en la ficha del vehículo, con «★ Seguir rendimiento»." : "");
+  }
+  if (busqueda) return "Ningún vehículo con esa matrícula o unidad.";
+  return `Todavía no hay kilómetros sincronizados${donde}.`;
+}
+
+function Fila({ v, puesto, num, empresaId, volverAqui, seguido, paso, onRehecho }: {
   v: VehiculoDelRanking;
   puesto: number;
   num: (n: number | null | undefined) => string;
   empresaId: string;
   /** Dónde vuelve la ficha del vehículo. Ver la cabecera del fichero. */
   volverAqui: string;
+  /** Tiene activo el seguimiento de rendimiento: lleva la estrella. */
+  seguido: boolean;
+  /** Su paso por el arco. `null` = no ha pasado; `undefined` = la empresa no tiene arco y no hay columna. */
+  paso: PasoCheckpoint | null | undefined;
   onRehecho: () => void;
 }) {
   const [rehaciendo, setRehaciendo] = useState(false);
@@ -357,8 +575,25 @@ function Fila({ v, puesto, num, empresaId, volverAqui, onRehecho }: {
   // dejar que un 96.000 sobre dos meses parezca lo mismo que sobre doce.
   const flojo = v.meses < 3;
   return (
-    <tr className="border-t border-slate-800 hover:bg-slate-800/40">
+    <tr className={`border-t border-slate-800 hover:bg-slate-800/40 ${seguido ? "bg-amber-500/[0.04]" : ""}`}>
       <td className="px-3 py-1.5 text-right text-slate-500">{puesto}</td>
+      {/*
+        La estrella lleva al bloque de rendimiento de la ficha, que es donde
+        se ve —y se quita— el seguimiento. Aquí solo se enseña.
+      */}
+      <td className="px-1 py-1.5 text-center">
+        {seguido && (
+          <Link
+            to={`/tyrecontrol/vehiculos/${v.vehiculoId}`}
+            state={{ volverA: volverAqui, volverEtiqueta: "Kilómetros por vehículo", irA: "rendimiento" }}
+            title="En seguimiento de rendimiento. Abrir sus km por mm"
+            aria-label={`${v.matricula ?? "Vehículo"} en seguimiento: ver su rendimiento`}
+            className="inline-flex rounded p-0.5 hover:bg-amber-500/15"
+          >
+            <Star aria-hidden className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+          </Link>
+        )}
+      </td>
       {/*
         La matrícula abre la ficha del vehículo, y se lleva de dónde viene:
         así el botón de volver de la ficha devuelve a ESTA lista y no al
@@ -387,6 +622,20 @@ function Fila({ v, puesto, num, empresaId, volverAqui, onRehecho }: {
         {num(v.kmAnioActual)} <span className="text-slate-500">({v.mesesDelAnio})</span>
       </td>
       <td className="px-3 py-1.5 text-right text-slate-400">{num(v.kmMesActual)}</td>
+      {/*
+        El número va siempre; el color solo dice si eso es «habitual». Un
+        autobús con «2 de 12» ha pasado, y esconderlo tras un guion lo
+        igualaría al que no ha pasado nunca.
+      */}
+      {paso !== undefined && (
+        <td className="whitespace-nowrap px-3 py-1.5" title={detalleCheckpoint(paso)}>
+          {textoCheckpoint(paso) == null
+            ? <span className="text-slate-500">—</span>
+            : esHabitualDelCheckpoint(paso)
+              ? <span className="rounded-full bg-sky-500/15 px-2 py-0.5 font-bold text-sky-300">{textoCheckpoint(paso)}</span>
+              : <span className="text-slate-400">{textoCheckpoint(paso)}</span>}
+        </td>
+      )}
       {/*
         Qué meses, no solo cuántos.
 

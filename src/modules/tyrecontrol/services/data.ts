@@ -3,6 +3,7 @@ import { codigoDeUso } from "../catalogo/usos";
 import { hasRealValue, normalizarValor, type TipoDatoItv } from "./itvValores";
 import { medidaCanonica, sufijoComercial } from "./medidas";
 import { recorrerPaginas } from "./paginacion";
+import { pasosDesdeFilas, SEMANAS_CHECKPOINT, type PasoCheckpoint } from "./marcasDelRanking";
 import type { CombinacionCat, ReferenciaCat } from "./catalogoVinculado";
 import { claveModelo, kgDeIndice, kmhDeCodigo, medidaDeCatalogo, partesDeMedida, type PlanImportacion } from "./importarCatalogo";
 import { claveDeMedida, minimoDeLaGoma, SIN_MINIMOS, type MinimosDeEmpresa } from "./umbralProfundidad";
@@ -2988,6 +2989,49 @@ export async function listarRevisionEstado(): Promise<RevisionEstado[]> {
   const { data, error } = await supabase.rpc("tc_revision_estado");
   if (error) throw new Error(error.message);
   return (data ?? []) as RevisionEstado[];
+}
+
+/**
+ * La base todavía no tiene una función que el panel ya usa: falta aplicar su
+ * migración en Supabase. Va como error con nombre para que la pantalla pueda
+ * decir QUÉ falta, en vez de enseñar el mensaje de PostgREST.
+ */
+export class FaltaMigracion extends Error {
+  readonly migracion: string;
+  constructor(migracion: string) {
+    super(`Falta aplicar la migración ${migracion} en Supabase`);
+    this.name = "FaltaMigracion";
+    this.migracion = migracion;
+  }
+}
+
+/**
+ * En cuántas semanas pasó cada vehículo de la empresa por el CheckPoint
+ * (`tc_checkpoint_frecuencia`). Solo trae los que han pasado alguna vez en la
+ * ventana: una empresa sin arco devuelve un mapa vacío.
+ */
+export async function frecuenciaCheckpoint(empresaId: string): Promise<Map<string, PasoCheckpoint>> {
+  // A páginas de mil, que es donde corta el servidor: una flota con más de
+  // mil vehículos pasando por el arco llegaría recortada SIN error, y los que
+  // faltaran saldrían como «no ha pasado». El tope de páginas es solo para no
+  // dar vueltas si el servidor dejara de respetar el rango.
+  const filas: unknown[] = [];
+  for (let desde = 0; desde < 20_000; desde += 1000) {
+    const { data, error } = await supabase.rpc("tc_checkpoint_frecuencia", {
+      p_empresa: empresaId, p_semanas: SEMANAS_CHECKPOINT,
+    }).order("vehiculo_id").range(desde, desde + 999);
+    if (error) {
+      // PGRST202: PostgREST no encuentra la función. 42883: Postgres tampoco.
+      if (error.code === "PGRST202" || error.code === "42883") {
+        throw new FaltaMigracion("tyrecontrol_checkpoint_frecuencia.sql");
+      }
+      throw new Error(error.message);
+    }
+    const pagina = (data ?? []) as unknown[];
+    filas.push(...pagina);
+    if (pagina.length < 1000) break;
+  }
+  return pasosDesdeFilas(filas);
 }
 
 export async function listarRevisionFlags(): Promise<RevisionFlag[]> {

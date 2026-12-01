@@ -308,6 +308,29 @@ export async function estadoSeguimientoRendimiento(vehiculoId: string): Promise<
   return data as never;
 }
 
+/**
+ * Los vehículos de una empresa con el seguimiento de rendimiento ACTIVO.
+ *
+ * Es lo mismo que mira `estadoSeguimientoRendimiento` vehículo a vehículo,
+ * de una vez: para pintar la estrella en una lista de setecientos no se
+ * pueden hacer setecientas preguntas. Solo lee; la RLS acota lo que se ve.
+ */
+export async function vehiculosEnSeguimientoRendimiento(empresaId: string): Promise<Set<string>> {
+  const ids = new Set<string>();
+  // A páginas de mil, el límite del servidor: sin esto, a partir del milésimo
+  // vehículo seguido la estrella dejaría de salir sin ningún error.
+  for (let desde = 0; desde < 20_000; desde += 1000) {
+    const { data, error } = await supabase.from("tc_seguimiento_rendimiento")
+      .select("vehiculo_id").eq("empresa_id", empresaId).eq("activo", true)
+      .order("vehiculo_id").range(desde, desde + 999);
+    if (error) throw new Error(error.message);
+    const pagina = (data ?? []) as Array<{ vehiculo_id: string }>;
+    for (const r of pagina) ids.add(String(r.vehiculo_id));
+    if (pagina.length < 1000) break;
+  }
+  return ids;
+}
+
 export async function activarSeguimientoRendimiento(p: {
   vehiculoId: string; desdeOrigen: boolean; kmInicio?: number | null; fechaInicio?: string | null;
   minimoMm?: number | null; profundidadOrigen?: number | null;
