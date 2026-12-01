@@ -27,6 +27,7 @@ import {
   ETIQUETA_ACCESS_REASON,
   ETIQUETA_CONTRACT_STATUS,
   ETIQUETA_INVOICE_STATUS,
+  ETIQUETA_CONTRACT_STAGE,
   ETIQUETA_PAYMENT_METHOD,
   ETIQUETA_PAYMENT_STATUS,
   type InvoiceStatus,
@@ -190,7 +191,10 @@ function Inicio({ yo }: { yo: Extract<api.Yo, { kind: "customer" }> }) {
               </div>
               <div className="text-right text-sm">
                 <div>{euros(k.monthlyPriceGross)}/mes</div>
-                <div className="text-[12px] text-slate-400">{ETIQUETA_CONTRACT_STATUS[k.status]}</div>
+                <div className="text-[12px] text-slate-400">
+                  {ETIQUETA_CONTRACT_STAGE[k.stage] ?? ETIQUETA_CONTRACT_STATUS[k.status]}
+                  {k.stage === "ending" && k.endDate ? ` · hasta el ${fecha(k.endDate)}` : ""}
+                </div>
               </div>
             </div>
           </Caja>
@@ -220,7 +224,7 @@ function Contrato({ yo }: { yo: api.Yo }) {
     <div className="space-y-3">
       <h1 className="text-xl font-black">Trastero {k.unitCode}</h1>
       <p className="text-sm text-slate-400">
-        {k.centerName} · {k.zoneName} · contrato {k.contractNumber} · {ETIQUETA_CONTRACT_STATUS[k.status]}
+        {k.centerName} · {k.zoneName} · contrato {k.contractNumber} · {ETIQUETA_CONTRACT_STAGE[k.stage] ?? ETIQUETA_CONTRACT_STATUS[k.status]}
       </p>
       <VueltaStripe />
       {error && <Fallo>{error}</Fallo>}
@@ -298,6 +302,8 @@ function Contrato({ yo }: { yo: api.Yo }) {
         </div>
       ))}
 
+      <BajaPortal k={k} onCambio={setK} />
+
       {firmando && (
         <ModalFirma
           titulo={firmando.documentType === "annex" ? "Aceptar el anexo" : "Aceptar el contrato"}
@@ -313,6 +319,113 @@ function Contrato({ yo }: { yo: api.Yo }) {
         />
       )}
     </div>
+  );
+}
+
+/** El cliente pide la baja de su trastero (con el preaviso del contrato) o la retira. */
+function BajaPortal({ k, onCambio }: { k: api.ContratoPortalDetalle; onCambio: (k: api.ContratoPortalDetalle) => void }) {
+  const [abierto, setAbierto] = useState(false);
+  const [condiciones, setCondiciones] = useState<api.CondicionesBajaPortal | null>(null);
+  const [dia, setDia] = useState("");
+  const [motivo, setMotivo] = useState("");
+  const [seguro, setSeguro] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [hecho, setHecho] = useState<string | null>(null);
+  const [ocupado, setOcupado] = useState(false);
+
+  const hacer = async (fn: () => Promise<void>) => {
+    setOcupado(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(msg(e));
+    } finally {
+      setOcupado(false);
+    }
+  };
+  const abrir = () =>
+    hacer(async () => {
+      setCondiciones(await api.condicionesBaja(k.id));
+      setAbierto(true);
+    });
+  const pedir = () =>
+    hacer(async () => {
+      const r = await api.pedirBaja(k.id, { desiredEndDate: dia || null, reason: motivo.trim() || null });
+      setAbierto(false);
+      setHecho(
+        r.adjusted
+          ? `Baja registrada. El contrato pide avisar con ${r.noticeDays} días, así que tu último día es el ${fecha(r.effectiveEndDate)}.`
+          : `Baja registrada. Tu último día es el ${fecha(r.effectiveEndDate)}.`
+      );
+      onCambio(r.contract);
+    });
+  const retirar = () =>
+    hacer(async () => {
+      onCambio(await api.retirarBaja(k.id, "Retirada por el cliente desde el portal"));
+      setHecho("Hemos retirado la baja: tu contrato sigue como hasta ahora.");
+    });
+
+  if (!k.cancellation && !k.canRequestCancellation && !hecho) return null;
+  return (
+    <Caja>
+      <div className="mb-2 font-bold">Baja del trastero</div>
+      <div className="space-y-2 text-sm">
+        {hecho && <Info>{hecho}</Info>}
+        {error && <Fallo>{error}</Fallo>}
+        {k.cancellation && (
+          <>
+            <p>
+              Tienes una baja en curso. Tu último día es el <b>{fecha(k.cancellation.effectiveEndDate)}</b>: ese día el trastero tiene que quedar vacío y limpio.
+            </p>
+            {k.stage === "pending_return" && <Fallo>La fecha de fin ya ha pasado. Ponte en contacto con el centro para entregar el trastero.</Fallo>}
+            {k.canWithdrawCancellation && (
+              <button className={btnSec} disabled={ocupado} onClick={() => void retirar()}>
+                He cambiado de idea: retirar la baja
+              </button>
+            )}
+          </>
+        )}
+        {k.canRequestCancellation && !abierto && (
+          <button className={btnSec} disabled={ocupado} onClick={() => void abrir()}>
+            Quiero dejar el trastero
+          </button>
+        )}
+        {k.canRequestCancellation && abierto && condiciones && (
+          <div className="space-y-3">
+            <p className="text-slate-300">
+              El contrato pide avisar con <b>{condiciones.noticeDays} días</b>. El primer día en que puedes dejarlo es el <b>{fecha(condiciones.earliestEndDate)}</b>.
+            </p>
+            <label className="block">
+              <span className="text-[12px] text-slate-400">Último día (si lo dejas vacío, el primero posible)</span>
+              <input
+                type="date"
+                min={condiciones.earliestEndDate}
+                value={dia}
+                onChange={(e) => setDia(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-600 bg-slate-900 px-3 py-2"
+              />
+            </label>
+            <label className="block">
+              <span className="text-[12px] text-slate-400">¿Por qué lo dejas? (opcional)</span>
+              <input value={motivo} onChange={(e) => setMotivo(e.target.value)} maxLength={500} className="mt-1 w-full rounded-xl border border-slate-600 bg-slate-900 px-3 py-2" />
+            </label>
+            <label className="flex items-start gap-2">
+              <input type="checkbox" className="mt-1 h-4 w-4" checked={seguro} onChange={(e) => setSeguro(e.target.checked)} />
+              <span>Entiendo que ese día tengo que dejar el trastero vacío y que mi acceso termina.</span>
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button className={btn} disabled={!seguro || ocupado} onClick={() => void pedir()}>
+                Pedir la baja
+              </button>
+              <button className={btnSec} onClick={() => setAbierto(false)}>
+                Cancelar
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </Caja>
   );
 }
 

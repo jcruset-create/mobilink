@@ -1630,3 +1630,51 @@ de alta el contrato, y sigue el importe pactado mientras no se haya cobrado.
 - Aplicar la fianza a una parte de una factura: hoy los pagos son siempre de la factura entera.
 - Devolver por Stripe: la devolución se hace fuera y aquí se registra.
 - La fecha de entrega del trastero será la del acta de salida de la fase 4.
+
+## 26. Situación del contrato, bajas e historial de estados
+
+El ciclo operativo del contrato (`status`: borrador → pendiente de firma →
+pendiente de pago → activo ⇄ suspendido → finalizado / cancelado) no cambia:
+de él dependen la facturación, los accesos y la ocupación del trastero. Encima
+va la **situación** (`stage`, migración 0016), que es lo que se enseña:
+
+| Situación | Cuándo |
+|---|---|
+| Borrador, pendiente de firma, pendiente de pago, cancelado | Igual que el estado operativo. |
+| Firmado | Paso instantáneo al firmar: queda en el historial. |
+| Activo | En vigor, sin nada pendiente. |
+| En proceso de baja | Hay una baja pedida, con fecha de fin. |
+| En situación de impago | Hay un impago abierto (`self_storage_dunning_cases`). |
+| Pendiente de devolución del trastero | Pasó la fecha de fin de la baja y no consta la entrega. |
+| Suspendido | Bloqueo por seguridad, incidencia o manual, sin impago. |
+| Finalizado | Fin normal (baja, devolución confirmada). |
+| Resuelto | Lo resuelve la empresa por incumplimiento (`termination_kind = 'resolved'`). |
+
+**La situación la calcula la base** (`self_storage_contract_stage`, disparador
+`BEFORE`), a partir de columnas del propio contrato: no se puede escribir a
+mano ni descuadrar. Prioridad cuando coinciden varias: pendiente de devolución
+> impago > baja > suspendido.
+
+**Historial** (`self_storage_contract_status_history`): un disparador apunta
+cada cambio de situación; quién y por qué lo completa `auditar()` en la misma
+transacción (por eso ningún flujo puede olvidarse de registrarlo). No se
+modifica ni se borra.
+
+**Bajas** (`self_storage_cancellation_requests`, `modules/bajas`):
+- La pide el personal o el propio cliente desde el portal. Fecha de fin = la
+  pedida, respetando el preaviso (`contracts.commercial_terms.noticeDays`, 7
+  días). Una fecha anterior se lleva a la primera posible y se avisa.
+- Acortar el preaviso: sólo `ss.contracts.admin`, con motivo. El portal no puede.
+- Se puede retirar mientras no se finalice (el cliente, sólo antes de la fecha).
+- Trabajo diario `vencimientos`: pasada la fecha de fin sin finalizar →
+  «pendiente de devolución» y aviso al personal. **No finaliza nada.**
+- «Confirmar la devolución» (`ss.contracts.manage`) finaliza el contrato:
+  trastero libre, acceso retirado y fianza pendiente de devolución desde la
+  fecha de entrega.
+- «Resolver por incumplimiento»: sólo `ss.contracts.admin`, con motivo, nunca
+  automático. No abre el trastero ni dispone de los bienes.
+
+**Pendiente**: con cobro por Stripe, la suscripción se cancela al finalizar, no
+al pedir la baja (un contrato «pendiente de devolución» sigue con ella activa
+hasta que una persona lo cierre); la facturación manual sí se detiene en la
+fecha de fin.

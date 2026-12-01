@@ -16,6 +16,10 @@ export const PLANTILLAS = [
   "dunning.suspended",
   "staff.subscription_cancelled",
   "staff.stripe_event_failed",
+  "contract.cancellation_scheduled",
+  "contract.cancellation_withdrawn",
+  "staff.cancellation_requested",
+  "staff.return_pending",
 ] as const;
 export type Plantilla = (typeof PLANTILLAS)[number];
 
@@ -28,6 +32,8 @@ export type DatosPlantilla = {
   vencimiento?: string;
   motivo?: string;
   empresa?: string;
+  /** Una fecha ya escrita para leer (dd/mm/aaaa). */
+  fecha?: string;
   /** Id de un evento de Stripe (avisos internos). */
   evento?: string;
 };
@@ -56,6 +62,23 @@ export function componer(p: Plantilla, d: DatosPlantilla): { subject: string; bo
       return { subject: `Acceso suspendido · contrato ${d.contrato}`, body: `${hola}\n\nPor el impago de la factura ${d.factura}, el contrato ${d.contrato} ha quedado suspendido. En cuanto se pague, se restablecerá.${firma}` };
     case "staff.subscription_cancelled":
       return { subject: `Stripe ha cancelado la suscripción del contrato ${d.contrato}`, body: `La suscripción de Stripe del contrato ${d.contrato} se ha cancelado sin que Mobilink lo pidiera. El contrato NO se ha finalizado: revísalo y decide qué hacer.` };
+    case "contract.cancellation_scheduled":
+      return {
+        subject: `Baja del contrato ${d.contrato} registrada`,
+        body: `${hola}\n\nHemos registrado la baja del contrato ${d.contrato} (trastero ${d.trastero}). El último día del contrato es el ${d.fecha}: ese día el trastero tiene que quedar vacío y limpio. Si cambias de idea antes de esa fecha, dínoslo y la retiramos.${firma}`,
+      };
+    case "contract.cancellation_withdrawn":
+      return { subject: `Baja del contrato ${d.contrato} retirada`, body: `${hola}\n\nHemos retirado la baja del contrato ${d.contrato} (trastero ${d.trastero}): el contrato sigue en vigor como hasta ahora.${firma}` };
+    case "staff.cancellation_requested":
+      return {
+        subject: `Baja pedida desde el portal · contrato ${d.contrato}`,
+        body: `${d.cliente ?? "El cliente"} ha pedido desde el portal la baja del contrato ${d.contrato} (trastero ${d.trastero}). Último día: ${d.fecha}.${d.motivo ? ` Motivo: ${d.motivo}.` : ""}`,
+      };
+    case "staff.return_pending":
+      return {
+        subject: `Trastero ${d.trastero} pendiente de devolución · contrato ${d.contrato}`,
+        body: `El contrato ${d.contrato} de ${d.cliente ?? "un cliente"} terminó el ${d.fecha} y no consta la devolución del trastero ${d.trastero}. Comprueba el trastero y confirma la devolución en la ficha del contrato, o retira la baja si el cliente sigue.`,
+      };
     case "staff.stripe_event_failed":
       return {
         subject: `Un aviso de Stripe no se ha podido procesar (${d.motivo})`,

@@ -12,7 +12,8 @@
 import { Router, type Request } from "express";
 import { autenticarCliente, actorCliente, soloTitular } from "../../auth/customer.ts";
 import { idDe, ruta, validar } from "../../http.ts";
-import { aperturaEnlace, aperturaPortal, firmaContrato } from "../../schemas.ts";
+import { aperturaEnlace, aperturaPortal, bajaPortal, conMotivo, firmaContrato } from "../../schemas.ts";
+import * as bajas from "../bajas/service.ts";
 import { pool } from "../../shared/db.ts";
 import { evaluateAccess } from "../../domain/accesos.ts";
 import { abrirPuerta } from "../accesos/apertura.ts";
@@ -47,6 +48,10 @@ function vistaContrato(k: Awaited<ReturnType<typeof contratos.obtener>>) {
     id: k.id,
     contractNumber: k.contractNumber,
     status: k.status,
+    stage: k.stage,
+    cancellation: k.cancellation ? { requestedAt: k.cancellation.requestedAt, effectiveEndDate: k.cancellation.effectiveEndDate } : null,
+    canRequestCancellation: ["active", "suspended"].includes(k.status) && !k.cancellation,
+    canWithdrawCancellation: !!k.cancellation && k.stage !== "pending_return",
     centerName: k.centerName,
     unitCode: k.unitCode,
     zoneName: k.zoneName,
@@ -179,7 +184,7 @@ export function createPortalRouter(): Router {
     res.json(
       lista
         .filter(visibleParaCliente)
-        .map((k: Record<string, unknown>) => ({ id: k.id, contractNumber: k.contractNumber, status: k.status, unitCode: k.unitCode, centerName: k.centerName, startDate: k.startDate, monthlyPriceGross: k.monthlyPriceGross, pendingAmount: k.pendingAmount }))
+        .map((k: Record<string, unknown>) => ({ id: k.id, contractNumber: k.contractNumber, status: k.status, stage: k.stage, endDate: k.endDate, unitCode: k.unitCode, centerName: k.centerName, startDate: k.startDate, monthlyPriceGross: k.monthlyPriceGross, pendingAmount: k.pendingAmount }))
     );
   }));
 
@@ -208,6 +213,25 @@ export function createPortalRouter(): Router {
       porId: c.authUserId,
     });
     res.json(vistaContrato(hecho));
+  }));
+
+  // ── Baja pedida por el propio cliente ──
+  r.get("/contracts/:id/cancellation", ruta(async (req, res) => {
+    const k = await contratoPropio(req);
+    res.json(await bajas.condiciones(cliente(req).empresaId, k.id));
+  }));
+  r.post("/contracts/:id/cancellation", ruta(async (req, res) => {
+    const k = await contratoPropio(req);
+    const c = cliente(req);
+    const d = validar(bajaPortal, req.body ?? {});
+    const hecho = await bajas.solicitar(actorCliente(c, req.ip ?? null), k.id, d, "portal");
+    res.status(201).json({ ...hecho, contract: vistaContrato(await contratos.obtener(c.empresaId, k.id)) });
+  }));
+  r.post("/contracts/:id/cancellation/withdraw", ruta(async (req, res) => {
+    const k = await contratoPropio(req);
+    const c = cliente(req);
+    await bajas.retirar(actorCliente(c, req.ip ?? null), k.id, validar(conMotivo, req.body).reason, "portal");
+    res.json(vistaContrato(await contratos.obtener(c.empresaId, k.id)));
   }));
 
   r.post("/contracts/:id/checkout", ruta(async (req, res) => {

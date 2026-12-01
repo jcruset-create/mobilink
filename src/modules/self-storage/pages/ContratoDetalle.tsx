@@ -16,12 +16,13 @@ import FormContrato from "../components/FormContrato";
 import AccesosContrato from "../components/AccesosContrato";
 import FirmaPorEnlace from "../components/FirmaPorEnlace";
 import FianzaContrato from "../components/FianzaContrato";
+import BajaContrato from "../components/BajaContrato";
 import { ModalFirma, ModalMotivo } from "../components/Dialogos";
 import {
   Aviso,
   Cabecera,
   Cargando,
-  ChipContrato,
+  ChipSituacion,
   ChipFactura,
   Dato,
   EmptyRow,
@@ -133,7 +134,7 @@ export default function ContratoDetalle() {
   return (
     <div className="space-y-4">
       <Cabecera titulo={`Contrato ${k.contractNumber}`} descripcion={`${k.customerName} · trastero ${k.unitCode} · ${k.centerName}`}>
-        <ChipContrato estado={k.status} />
+        <ChipSituacion estado={k.stage ?? k.status} />
         {gestiona && puedeAccion("issue") && (
           <>
             <button className={btnSecondary} onClick={() => setDialogo("editar")}>
@@ -223,6 +224,7 @@ export default function ContratoDetalle() {
           if (k.status === "pending_signature") void cargar();
         }}
       />
+      {k.status !== "draft" && <BajaContrato k={k} gestiona={gestiona} admin={admin} onCambio={() => void cargar()} />}
       <FianzaContrato key={`fianza-${k.status}`} contractId={id} puede={puede} />
       {bloqueosAbiertos.length > 0 && (
         <Aviso tono="mal">Acceso bloqueado: {bloqueosAbiertos.map((b) => etqBloqueo(b.reason)).join(", ")}.</Aviso>

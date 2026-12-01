@@ -18,6 +18,7 @@ import type {
   DoorType,
   ExecutionStatus,
   SyncStatus,
+  ContractStage,
   ContractStatus,
   CustomerStatus,
   CustomerType,
@@ -406,6 +407,12 @@ export type Contrato = {
   id: string;
   contractNumber: string;
   status: ContractStatus;
+  /** Situación: lo que se enseña (la calcula la base). */
+  stage: ContractStage;
+  terminationKind: "ended" | "resolved" | null;
+  cancellationRequestedAt: string | null;
+  returnPendingSince: string | null;
+  inArrearsSince: string | null;
   centerId: string;
   centerName: string;
   customerId: string;
@@ -494,7 +501,34 @@ export type FacturaResumen = {
   kind: "rent" | "one_off" | "rectifying";
 };
 
+/** Baja en curso de un contrato. */
+export type BajaEnCurso = {
+  id: string;
+  source: "staff" | "portal";
+  requestedAt: string;
+  requestedByName: string | null;
+  desiredEndDate: string | null;
+  noticeDays: number;
+  effectiveEndDate: string;
+  noticeWaived: boolean;
+  waiverReason: string | null;
+  reason: string | null;
+};
+export type CondicionesBaja = { noticeDays: number; earliestEndDate: string };
+export type ResultadoBaja = { id: string; effectiveEndDate: string; earliestEndDate: string; adjusted: boolean; noticeDays: number };
+/** Una línea del historial de estados. */
+export type EntradaEstado = {
+  id: string;
+  fromStage: ContractStage | "signed" | null;
+  toStage: ContractStage | "signed";
+  changedAt: string;
+  actorType: string | null;
+  actorName: string | null;
+  reason: string | null;
+};
+
 export type ContratoDetalle = Contrato & {
+  cancellation: BajaEnCurso | null;
   actions: AccionContrato[];
   items: LineaContrato[];
   documents: DocumentoContrato[];

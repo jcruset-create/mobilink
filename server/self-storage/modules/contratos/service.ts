@@ -45,7 +45,9 @@ const metodoCobro = (m: PaymentMethod | null | undefined) => (m === "card" || m 
 // ── Lectura ─────────────────────────────────────────────────────────────────
 
 const COLUMNAS = `
-  k.id, k.contract_number AS "contractNumber", k.status, k.center_id AS "centerId", ce.name AS "centerName",
+  k.id, k.contract_number AS "contractNumber", k.status, k.stage, k.termination_kind AS "terminationKind",
+  k.cancellation_requested_at AS "cancellationRequestedAt", to_char(k.return_pending_since,'YYYY-MM-DD') AS "returnPendingSince",
+  k.in_arrears_since AS "inArrearsSince", k.center_id AS "centerId", ce.name AS "centerName",
   k.customer_id AS "customerId",
   CASE WHEN cu.customer_type = 'company' THEN cu.company_name ELSE btrim(coalesce(cu.first_name,'') || ' ' || coalesce(cu.last_name,'')) END AS "customerName",
   k.storage_unit_id AS "unitId", u.code AS "unitCode", z.name AS "zoneName",
@@ -70,7 +72,7 @@ const FROM = `FROM self_storage_contracts k
   JOIN self_storage_zones z ON z.id = u.zone_id
   JOIN self_storage_centers ce ON ce.id = k.center_id`;
 
-export async function listar(empresaId: string, f: { status?: string; customerId?: string; unitId?: string; centerId?: string; q?: string }) {
+export async function listar(empresaId: string, f: { status?: string; stage?: string; customerId?: string; unitId?: string; centerId?: string; q?: string }) {
   const cond = ["k.empresa_id = $1"];
   const v: unknown[] = [empresaId];
   const add = (sql: string, val: unknown) => {
@@ -78,6 +80,7 @@ export async function listar(empresaId: string, f: { status?: string; customerId
     cond.push(sql.replaceAll("?", `$${v.length}`));
   };
   if (f.status) add("k.status = ?", f.status);
+  if (f.stage) add("k.stage = ?", f.stage);
   if (f.customerId) add("k.customer_id = ?", f.customerId);
   if (f.unitId) add("k.storage_unit_id = ?", f.unitId);
   if (f.centerId) add("k.center_id = ?", f.centerId);
@@ -121,8 +124,15 @@ export async function obtener(empresaId: string, id: string, db: Ejecutor = pool
       [id]
     ),
   ]);
+  const { rows: baja } = await db.query(
+    `SELECT id, source, requested_at AS "requestedAt", requested_by_name AS "requestedByName",
+            to_char(desired_end_date,'YYYY-MM-DD') AS "desiredEndDate", notice_days AS "noticeDays",
+            to_char(effective_end_date,'YYYY-MM-DD') AS "effectiveEndDate", notice_waived AS "noticeWaived", waiver_reason AS "waiverReason", reason
+       FROM self_storage_cancellation_requests WHERE contract_id = $1 AND status = 'scheduled'`,
+    [id]
+  );
   // Lo que se puede hacer con él lo dice el servidor; la pantalla sólo pinta botones.
-  return { ...rows[0], actions: accionesPosibles(rows[0].status), items: items.rows, documents: docs.rows, blocks: bloqueos.rows, invoices: facturas.rows };
+  return { ...rows[0], cancellation: baja[0] ?? null, actions: accionesPosibles(rows[0].status), items: items.rows, documents: docs.rows, blocks: bloqueos.rows, invoices: facturas.rows };
 }
 
 /** Historial: todo lo auditado del contrato y de sus facturas. */
@@ -560,7 +570,12 @@ async function cancelarEnStripe(t: TrasCommit) {
   }
 }
 
-export async function finalizar(actor: Actor, id: string, d: { endDate?: string | null; reason: string }) {
+/**
+ * Finalizar: el trastero queda libre. `kind` distingue el fin normal (baja del
+ * cliente, devolución confirmada) de la RESOLUCIÓN por incumplimiento, que
+ * decide siempre una persona con permiso de administración.
+ */
+export async function finalizar(actor: Actor, id: string, d: { endDate?: string | null; reason: string; kind?: "ended" | "resolved" }) {
   const t: TrasCommit = {};
   const r = await enTx(async (c) => {
     const k = await bloquearContrato(c, actor.empresaId, id);
@@ -568,19 +583,22 @@ export async function finalizar(actor: Actor, id: string, d: { endDate?: string 
     const motivo = exigirMotivo(d.reason);
     const fin = d.endDate ?? hoyMadrid();
     await c.query(
-      `UPDATE self_storage_contracts SET status = $2, terminated_at = now(), end_date = $3, termination_reason = $4,
+      `UPDATE self_storage_contracts SET status = $2, terminated_at = now(), end_date = $3, termination_reason = $4, termination_kind = $5,
               subscription_cancel_requested_at = CASE WHEN stripe_subscription_id IS NOT NULL THEN now() ELSE subscription_cancel_requested_at END,
               next_invoice_date = NULL
         WHERE id = $1`,
-      [id, nuevo, fin, motivo]
+      [id, nuevo, fin, motivo, d.kind ?? "ended"]
     );
+    // Si había una baja en curso, queda cumplida.
+    const { alFinalizarContrato } = await import("../bajas/service.ts");
+    await alFinalizarContrato(c, id);
     validarCambioEstado(k.unit_status, "available", { origen: "sistema", tieneContratoVivo: false, tieneReservaActiva: false });
     await c.query(`UPDATE self_storage_units SET status = 'available' WHERE id = $1`, [k.storage_unit_id]);
     await bloquear(c, actor, { empresaId: actor.empresaId, customerId: k.customer_id, contractId: id, reason: "terminated", source: "system", notes: motivo });
     // La fianza cobrada pasa a pendiente de devolución, con su fecha límite.
     const { alAcabarContrato } = await import("../fianzas/service.ts");
     await alAcabarContrato(c, actor, actor.empresaId, id, fin, false);
-    await auditar(c, actor, { action: "contract.terminated", entityType: "contract", entityId: id, before: { status: k.status }, after: { status: nuevo, endDate: fin, reason: motivo } });
+    await auditar(c, actor, { action: "contract.terminated", entityType: "contract", entityId: id, before: { status: k.status }, after: { status: nuevo, endDate: fin, reason: motivo, kind: d.kind ?? "ended" } });
     await cambioDeAccesoEnTx(c, actor.empresaId, { contractIds: [id] });
     if (k.stripe_subscription_id) {
       t.cancelarSuscripcion = k.stripe_subscription_id;

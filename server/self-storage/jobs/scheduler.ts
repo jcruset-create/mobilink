@@ -36,7 +36,10 @@ async function cuerpo(t: Trabajo): Promise<unknown> {
     case "facturacion":
       return facturarPeriodosManuales();
     case "vencimientos":
-      return { vencidas: await marcarVencidas() };
+    {
+      const { marcarPendientesDeDevolucion } = await import("../modules/bajas/service.ts");
+      return { vencidas: await marcarVencidas(), pendientesDeDevolucion: await marcarPendientesDeDevolucion() };
+    }
     case "impagos":
       return ejecutarImpagos();
     case "notificaciones":

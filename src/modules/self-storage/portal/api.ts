@@ -5,7 +5,7 @@
  */
 
 import { sessionHeaders } from "../../sessionHeaders";
-import type { AccessMethod, AccessReason, ContractStatus, DoorType, ExecutionStatus, InvoiceStatus, PaymentMethod, PaymentStatus } from "../types/enums";
+import type { AccessMethod, AccessReason, ContractStage, ContractStatus, DoorType, ExecutionStatus, InvoiceStatus, PaymentMethod, PaymentStatus } from "../types/enums";
 
 const BASE = "/api/self-storage/portal";
 
@@ -48,6 +48,8 @@ export type ContratoPortal = {
   id: string;
   contractNumber: string;
   status: ContractStatus;
+  stage: ContractStage;
+  endDate: string | null;
   unitCode: string;
   centerName: string;
   startDate: string;
@@ -72,6 +74,11 @@ export type ContratoPortalDetalle = {
   id: string;
   contractNumber: string;
   status: ContractStatus;
+  stage: ContractStage;
+  /** Baja en curso (si la hay) y lo que el cliente puede hacer con ella. */
+  cancellation: { requestedAt: string; effectiveEndDate: string } | null;
+  canRequestCancellation: boolean;
+  canWithdrawCancellation: boolean;
   centerName: string;
   unitCode: string;
   zoneName: string;
@@ -108,6 +115,11 @@ export const contratos = () => pedir<ContratoPortal[]>("/contracts");
 export const contrato = (id: string) => pedir<ContratoPortalDetalle>(`/contracts/${id}`);
 export const aceptar = (id: string, d: { signerName: string; documentId?: string; accepted: true }) => pedir<ContratoPortalDetalle>(`/contracts/${id}/accept`, post(d));
 export const pagarPrimero = (id: string) => pedir<{ url: string }>(`/contracts/${id}/checkout`, post());
+export type CondicionesBajaPortal = { noticeDays: number; earliestEndDate: string };
+export const condicionesBaja = (id: string) => pedir<CondicionesBajaPortal>(`/contracts/${id}/cancellation`);
+export const pedirBaja = (id: string, d: { desiredEndDate: string | null; reason: string | null }) =>
+  pedir<{ effectiveEndDate: string; adjusted: boolean; noticeDays: number; contract: ContratoPortalDetalle }>(`/contracts/${id}/cancellation`, post(d));
+export const retirarBaja = (id: string, reason: string) => pedir<ContratoPortalDetalle>(`/contracts/${id}/cancellation/withdraw`, post({ reason }));
 export const facturas = () => pedir<FacturaPortal[]>("/invoices");
 export const pagarFactura = (id: string) => pedir<{ url: string }>(`/invoices/${id}/pay`, post());
 export const pagos = () => pedir<PagoPortal[]>("/payments");
