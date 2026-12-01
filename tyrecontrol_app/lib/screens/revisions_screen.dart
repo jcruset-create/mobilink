@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import '../models/models.dart';
+import '../services/impresion_service.dart';
 import '../services/supabase_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/imprimir_en_base.dart';
 import 'review_screen.dart';
 
 class RevisionsScreen extends StatefulWidget {
@@ -74,6 +76,25 @@ class _RevisionsScreenState extends State<RevisionsScreen> {
       appBar: AppBar(title: Text(widget.initialTab == 1 ? 'Histórico de revisiones' : 'Revisiones')),
       body: content,
     );
+  }
+
+  /// Tocar una revisión del historial: su informe, impreso en la base.
+  Future<void> _imprimirUna(RevisionVehiculo r, String matricula) async {
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(title: Text('Revisión de $matricula', style: const TextStyle(fontWeight: FontWeight.w700))),
+          ListTile(
+            leading: const Icon(Icons.print),
+            title: const Text('Imprimir el informe en la base'),
+            onTap: () => Navigator.pop(ctx, true),
+          ),
+        ]),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await imprimirEnLaBase(context, (id) => ImpresionService.imprimirRevision(id, r.id));
   }
 
   /// Cancela una revisión pendiente, con confirmación. Queda en el
@@ -191,9 +212,20 @@ class _RevisionsScreenState extends State<RevisionsScreen> {
           ? _vacio(Icons.history, 'Aún no hay revisiones completadas')
           : ListView.builder(
               padding: const EdgeInsets.all(12),
-              itemCount: _completadas.length,
-              itemBuilder: (_, i) {
-                final r = _completadas[i];
+              itemCount: _completadas.length + 1,
+              itemBuilder: (_, n) {
+                if (n == 0) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: OutlinedButton.icon(
+                      onPressed: () => imprimirEnLaBase(
+                          context, (id) => ImpresionService.imprimirDia(id, DateTime.now())),
+                      icon: const Icon(Icons.print),
+                      label: const Text('Imprimir todos mis informes de hoy'),
+                    ),
+                  );
+                }
+                final r = _completadas[n - 1];
                 final matricula = r.matricula ?? _vehiculos[r.vehiculoId]?.matricula ?? '—';
                 final (etiqueta, color, icono) = switch (r.estadoRevision) {
                   'anulada' => ('Cancelada', AppColors.danger, Icons.cancel),
@@ -203,6 +235,7 @@ class _RevisionsScreenState extends State<RevisionsScreen> {
                 };
                 return Card(
                   child: ListTile(
+                    onTap: r.estadoRevision == 'anulada' ? null : () => _imprimirUna(r, matricula),
                     leading: Icon(icono, color: color),
                     title: Text(matricula, style: const TextStyle(fontWeight: FontWeight.w700)),
                     subtitle: Text('${_fechaHora(r)} · ${r.kmVehiculo ?? '—'} km'),

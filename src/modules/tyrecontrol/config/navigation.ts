@@ -1,4 +1,4 @@
-import { Home, LayoutDashboard, Users, Building2, MapPin, Truck, CircleDot, Wrench, Settings, User, ClipboardList, ClipboardCheck, ShieldCheck, Link2, Ruler, BookOpen, Bluetooth, BarChart3, Upload, Archive, CalendarCheck, AlertTriangle, History, HelpCircle, QrCode, Gauge, FileScan, Route, type LucideIcon } from "lucide-react";
+import { Home, LayoutDashboard, Users, Building2, MapPin, Truck, CircleDot, Wrench, Settings, User, ClipboardList, ClipboardCheck, ShieldCheck, Link2, Ruler, BookOpen, Bluetooth, BarChart3, Upload, Archive, CalendarCheck, AlertTriangle, History, HelpCircle, QrCode, Gauge, FileScan, Route, Printer, type LucideIcon } from "lucide-react";
 import type { Rol } from "../types";
 
 /**
@@ -53,6 +53,7 @@ export const NAV: NavItem[] = [
   { key: "planificacion", path: "planificacion", label: "Planificación de revisiones", icon: ClipboardList, grupo: "revisiones", roles: ["administrador", "operador"] },
   { key: "incidencias", path: "incidencias", label: "Incidencias", icon: AlertTriangle, grupo: "revisiones", roles: ["administrador", "operador"] },
   { key: "historico-revisiones", path: "historico-revisiones", label: "Histórico de revisiones", icon: History, grupo: "revisiones", roles: ["administrador", "operador"] },
+  { key: "puesto-impresion", path: "puesto-impresion", label: "Puesto de impresión", icon: Printer, grupo: "revisiones", roles: ["administrador", "operador"] },
   { key: "lotes-revision", path: "lotes-revision", label: "Lotes de revisión", icon: ClipboardList, grupo: "revisiones", roles: ["administrador"] },
   { key: "etiquetas", path: "etiquetas", label: "Etiquetas de neumáticos", icon: QrCode, grupo: "neumaticos", roles: ["administrador", "operador"] },
   { key: "plantillas-mantenimiento", path: "plantillas-mantenimiento", label: "Plantillas de mantenimiento", icon: ClipboardCheck, grupo: "neumaticos", roles: ["administrador"] },
