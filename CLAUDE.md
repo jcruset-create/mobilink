@@ -1,5 +1,13 @@
 # Notas para Claude Code
 
+## 0. Idioma: SIEMPRE en español
+
+Todo lo que se le escriba al usuario va en **español**: las respuestas, los
+mensajes intermedios mientras se trabaja, las preguntas, los resúmenes y los
+informes. También los títulos y descripciones de PR, los commits y los
+comentarios en GitHub. Sin excepciones, aunque el usuario pegue un texto en
+inglés o una herramienta conteste en inglés.
+
 Se trabaja con **disco virtual y varias sesiones a la vez** sobre el mismo
 repositorio, así que el estado local se queda obsoleto enseguida.
 
