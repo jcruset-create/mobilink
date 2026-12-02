@@ -23,6 +23,7 @@ import { HORA_FIN, HORA_INICIO, ultimaVuelta } from "./worker.ts";
 import { estadoCarga, iniciarCarga, REGIONES } from "./cargaRegion.ts";
 import { consumoPeriodoPorVehiculo, consumoPorDias, type FilaLectura } from "./consumo.ts";
 import { armarInformeConsumos, type VehiculoMeta } from "./informeConsumos.ts";
+import { analizarPresionConsumo, DIAS_VALIDEZ_PRESION, type ObjetivoConfig, type RevisionPresion, type VehiculoPresion } from "./presionConsumo.ts";
 
 const PAGINA = 1000;
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
@@ -157,6 +158,100 @@ export function createPorDondeRuedaRouter(): Router {
         .select("id", { count: "exact", head: true }).eq("empresa_id", empresaId).eq("activo", true);
 
       res.json({ empresaId, vehiculosActivos: activos ?? null, ...armarInformeConsumos(filas, meta, desde, hasta) });
+    } catch (e) {
+      fallo(res, e);
+    }
+  });
+
+  // Informes → Consumos → «Presión y consumo»: ¿gasta más un vehículo los
+  // días que rueda con los neumáticos bajos? Solo administradores. Ver
+  // presionConsumo.ts.
+  router.get("/presion-consumo", async (req, res) => {
+    try {
+      const s = await resolverSolicitante(req, { exigirAdmin: true });
+      if (!s) return res.status(403).json({ error: "Solo para administradores" });
+      const empresaId = s.esSuperadmin ? String(req.query.empresaId ?? s.empresaPropia) : s.empresaPropia;
+      if (!(await puedeVerEmpresa({ userId: s.usuarioId, esSuperadmin: s.esSuperadmin }, empresaId))) {
+        return res.status(404).json({ error: "Empresa no encontrada" });
+      }
+      const desde = FECHA.test(String(req.query.desde)) ? String(req.query.desde) : hoyMenos(90);
+      const hasta = FECHA.test(String(req.query.hasta)) ? String(req.query.hasta) : hoyMenos(0);
+      if (desde > hasta) return res.status(400).json({ error: "La fecha de inicio va después de la de fin" });
+      const dia = (f: string, n: number) => new Date(Date.parse(`${f}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+      // Las fotos del contador.
+      const filas: FilaLectura[] = [];
+      for (let pag = 0; ; pag += PAGINA) {
+        const { data, error } = await supabase.from("tc_lecturas_aparato")
+          .select("vehiculo_id, fecha, leido_en, horas_motor, consumido_l, odometro_km")
+          .eq("empresa_id", empresaId).gte("fecha", desde).lte("fecha", dia(hasta, 1))
+          .order("vehiculo_id").order("fecha").range(pag, pag + PAGINA - 1);
+        if (error) throw new Error(error.message);
+        filas.push(...((data ?? []) as FilaLectura[]));
+        if ((data ?? []).length < PAGINA) break;
+      }
+      const ids = [...new Set(filas.map((f) => String(f.vehiculo_id)))];
+
+      // Los vehículos, con su tipo (para la presión objetivo).
+      const vehiculos = new Map<string, VehiculoPresion>();
+      const nombres = new Map<string, { matricula: string | null; unidad: string | null; base: string | null }>();
+      for (let i = 0; i < ids.length; i += 150) {
+        const { data } = await supabase.from("tc_vehiculos")
+          .select("id, matricula, numero_unidad, tipo_vehiculo_id, tipo:tc_tipos_vehiculo(nombre), delegacion:tc_delegaciones(nombre)")
+          .in("id", ids.slice(i, i + 150));
+        type Fila = { id: string; matricula: string | null; numero_unidad: string | null; tipo_vehiculo_id: string | null; tipo: { nombre?: string } | null; delegacion: { nombre?: string } | null };
+        for (const v of (data ?? []) as unknown as Fila[]) {
+          vehiculos.set(String(v.id), { id: String(v.id), tipoId: v.tipo_vehiculo_id ?? null, tipo: v.tipo?.nombre ?? null });
+          nombres.set(String(v.id), { matricula: v.matricula ?? null, unidad: v.numero_unidad ?? null, base: v.delegacion?.nombre ?? null });
+        }
+      }
+
+      // Las revisiones con presión, desde 7 días antes del periodo.
+      const revs: Array<{ id: string; vehiculo_id: string; fecha_revision: string }> = [];
+      for (let pag = 0; ; pag += PAGINA) {
+        const { data, error } = await supabase.from("revisiones_vehiculo")
+          .select("id, vehiculo_id, fecha_revision")
+          .eq("empresa_id", empresaId).gte("fecha_revision", dia(desde, -DIAS_VALIDEZ_PRESION)).lte("fecha_revision", hasta)
+          .neq("estado_revision", "anulada").order("id").range(pag, pag + PAGINA - 1);
+        if (error) throw new Error(error.message);
+        revs.push(...((data ?? []) as typeof revs));
+        if ((data ?? []).length < PAGINA) break;
+      }
+      const ruedas = new Map<string, RevisionPresion["ruedas"]>();
+      for (let i = 0; i < revs.length; i += 100) {
+        for (let pag = 0; ; pag += PAGINA) {
+          const { data, error } = await supabase.from("revisiones_neumaticos_detalle")
+            .select("revision_id, presion_bar, posicion:tc_posiciones_vehiculo!revisiones_neumaticos_detalle_posicion_id_fkey(eje)")
+            .in("revision_id", revs.slice(i, i + 100).map((r) => r.id)).not("presion_bar", "is", null)
+            .order("revision_id").range(pag, pag + PAGINA - 1);
+          if (error) throw new Error(error.message);
+          type Det = { revision_id: string; presion_bar: number | string; posicion: { eje?: number | null } | null };
+          for (const d of (data ?? []) as unknown as Det[]) {
+            const l = ruedas.get(d.revision_id) ?? [];
+            l.push({ eje: d.posicion?.eje ?? null, presion: Number(d.presion_bar) });
+            ruedas.set(d.revision_id, l);
+          }
+          if ((data ?? []).length < PAGINA) break;
+        }
+      }
+      // Varias revisiones el mismo día: vale la última que se guardó (la lista va por id, así que se junta por día).
+      const porDia = new Map<string, RevisionPresion>();
+      for (const r of revs) {
+        const rs = ruedas.get(r.id);
+        if (!rs?.length) continue;
+        porDia.set(`${r.vehiculo_id}|${r.fecha_revision}`, { vehiculoId: String(r.vehiculo_id), fecha: String(r.fecha_revision).slice(0, 10), ruedas: rs });
+      }
+
+      const { data: cfg } = await supabase.from("tc_presiones_objetivo")
+        .select("vehiculo_id, tipo_vehiculo_id, eje, presion_objetivo_bar").eq("empresa_id", empresaId);
+      const config: ObjetivoConfig[] = ((cfg ?? []) as Array<{ vehiculo_id: string | null; tipo_vehiculo_id: string | null; eje: number | null; presion_objetivo_bar: number | string }>)
+        .map((c) => ({ vehiculoId: c.vehiculo_id ?? null, tipoId: c.tipo_vehiculo_id ?? null, eje: c.eje ?? null, bar: Number(c.presion_objetivo_bar) }));
+
+      const r = analizarPresionConsumo(filas, [...porDia.values()], vehiculos, config, desde, hasta);
+      res.json({
+        empresaId, desde, hasta, ...r,
+        porVehiculo: r.porVehiculo.map((v) => ({ ...v, ...nombres.get(v.vehiculoId) })),
+      });
     } catch (e) {
       fallo(res, e);
     }
