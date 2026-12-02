@@ -18,6 +18,8 @@ type Respuesta = {
   otf: OtfSeguible & { lat?: number | null; lng?: number | null };
   vehiclePosition: { lat: number; lng: number } | null;
   eta: { minutos: number; km: string } | null;
+  ruta?: [number, number][];
+  recorrido?: [number, number][];
   workshop: { lat: number; lng: number } | null;
   vanPlate: string | null;
   actualizadoMs: number;
@@ -94,6 +96,8 @@ export default function SeguimientoOtfCard({ otfId, apiBase, otf }: Props) {
                 etaKm={data.eta?.km ?? null}
                 workshopLat={vuelta ? data.workshop?.lat ?? null : null}
                 workshopLng={vuelta ? data.workshop?.lng ?? null : null}
+                ruta={data.ruta}
+                recorrido={data.recorrido}
               />
             </Suspense>
           </div>

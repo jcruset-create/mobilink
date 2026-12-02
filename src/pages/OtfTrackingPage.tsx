@@ -23,6 +23,8 @@ type Respuesta = {
   progreso: { hechos: number; total: number };
   vehiclePosition: { lat: number; lng: number } | null;
   eta: { minutos: number; km: string } | null;
+  ruta?: [number, number][];
+  recorrido?: [number, number][];
   workshop: { lat: number; lng: number } | null;
   vanPlate: string | null;
   techPhone: string | null;
@@ -150,6 +152,8 @@ export default function OtfTrackingPage() {
                   etaKm={d.eta?.km ?? null}
                   workshopLat={vuelta ? d.workshop?.lat ?? null : null}
                   workshopLng={vuelta ? d.workshop?.lng ?? null : null}
+                  ruta={d.ruta}
+                  recorrido={d.recorrido}
                 />
               </Suspense>
             </div>

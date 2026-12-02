@@ -93,6 +93,8 @@ export default function SeguimientoAsistenciaCard({ trackingToken, status, etaMi
                 etaKm={a.etaKm}
                 workshopLat={a.status === "en_camino_base" ? data?.workshop?.lat ?? null : null}
                 workshopLng={a.status === "en_camino_base" ? data?.workshop?.lng ?? null : null}
+                ruta={data?.ruta}
+                recorrido={data?.recorrido}
               />
             </Suspense>
           </div>

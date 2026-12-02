@@ -48,6 +48,7 @@ import {
 } from "./otf/neumaticosTc.ts";
 import { catalogoTc, montarTrabajoEnTc, planoTc, vehiculoParaOtf } from "./otf/neumaticosTcServicio.ts";
 import { sustitucionPorFoto } from "./otf/matriculaFoto.ts";
+import { decodificarPolyline, reducirPuntos, type Punto } from "./rutaMapa.ts";
 import { enlaceCaducado, fasesParaInforme, hitosDeOtf, textoCorreoSalida, ventanaDeOtf } from "./otf/seguimiento.ts";
 import {
   borrarPosicionTablet,
@@ -1542,7 +1543,7 @@ async function sendRoadsideStatusWhatsApp(
 async function calcularETA(
   origen: { lat: number; lng: number },
   destino: { lat: number; lng: number }
-): Promise<{ minutos: number; kilometros: string }> {
+): Promise<{ minutos: number; kilometros: string; ruta: Punto[] }> {
   const apiKey = process.env.GOOGLE_MAPS_API_KEY;
   if (!apiKey) throw new Error("GOOGLE_MAPS_API_KEY no configurada");
 
@@ -1553,7 +1554,8 @@ async function calcularETA(
     headers: {
       "Content-Type": "application/json",
       "X-Goog-Api-Key": apiKey,
-      "X-Goog-FieldMask": "routes.duration,routes.distanceMeters",
+      // El trazado viene en la misma consulta: es la línea azul del mapa de seguimiento.
+      "X-Goog-FieldMask": "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline",
     },
     body: JSON.stringify({
       origin: { location: { latLng: { latitude: origen.lat, longitude: origen.lng } } },
@@ -1576,7 +1578,44 @@ async function calcularETA(
   const minutos = Math.round(segundos / 60);
   const kilometros = (ruta.distanceMeters / 1000).toFixed(1);
 
-  return { minutos, kilometros };
+  const trazado = reducirPuntos(decodificarPolyline(ruta0Polyline(ruta)), 400);
+
+  return { minutos, kilometros, ruta: trazado };
+}
+
+function ruta0Polyline(ruta: any): string | null {
+  return typeof ruta?.polyline?.encodedPolyline === "string" ? ruta.polyline.encodedPolyline : null;
+}
+
+/*
+ * El recorrido hecho desde que la furgoneta salió del taller (gris punteado en
+ * el mapa de seguimiento). Webfleet si hay furgoneta; si no, la tablet.
+ * Se guarda un minuto: la página del cliente se refresca cada 20 s y cada
+ * espectador pediría el rastro entero a Webfleet.
+ */
+const cacheRecorridoHecho = new Map<string, { atMs: number; puntos: Punto[] }>();
+async function recorridoHecho(
+  clave: string,
+  webfleetVehicleId: string | null | undefined,
+  desdeMs: number,
+  deLaTablet: () => Promise<{ lat: number; lng: number }[]>
+): Promise<Punto[]> {
+  const ahora = Date.now();
+  const guardado = cacheRecorridoHecho.get(clave);
+  if (guardado && ahora - guardado.atMs < 60_000) return guardado.puntos;
+  // Nunca más de un día hacia atrás.
+  const desde = Math.max(desdeMs, ahora - 24 * 3600_000);
+  let pts: { lat: number; lng: number }[] = [];
+  if (webfleetVehicleId) {
+    pts = await getWebfleetTracks(String(webfleetVehicleId), desde, ahora).catch(() => []);
+  }
+  if (pts.length < 2) pts = await deLaTablet().catch(() => []);
+  const puntos = reducirPuntos(pts.map((p) => [Number(p.lat), Number(p.lng)] as Punto), 500);
+  cacheRecorridoHecho.set(clave, { atMs: ahora, puntos });
+  if (cacheRecorridoHecho.size > 300) {
+    for (const [k, v] of cacheRecorridoHecho) if (ahora - v.atMs > 10 * 60_000) cacheRecorridoHecho.delete(k);
+  }
+  return puntos;
 }
 
 function extractLatLngFromGoogleMapsUrl(url: string): { lat: number; lng: number } | null {
@@ -7145,6 +7184,9 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
 
     // Recalcular ETA en tiempo real si la furgoneta está en camino
     let etaWarning: string | null = null;
+    // Las dos líneas del mapa: la ruta que le falta y lo ya recorrido.
+    let rutaPendiente: Punto[] = [];
+    let recorrido: Punto[] = [];
     let vehiclePosition: Awaited<ReturnType<typeof posicionDeAsistencia>> = null;
 
     // En camino al punto (en_camino) o de vuelta al taller (en_camino_base).
@@ -7172,6 +7214,7 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
         }
 
         const eta = await calcularETA(vehiclePosition, destino);
+        rutaPendiente = eta.ruta;
         const now = Date.now();
 
         await db.query(
@@ -7258,6 +7301,17 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
       } catch { /* sin teléfono */ }
     }
 
+    // Lo recorrido desde la salida del taller, mientras la asistencia sigue en marcha.
+    const enMarcha = !["llegada_taller", "cancelada", "redirigida"].includes(String(assistance.status));
+    if (assistance.departedAtMs && enMarcha) {
+      recorrido = await recorridoHecho(`a:${assistance.id}`, assistance.webfleetVehicleId, assistance.departedAtMs, async () =>
+        (await db.query(
+          `SELECT lat, lng FROM roadside_operator_track WHERE "assistanceId" = $1 AND "ts" >= $2 ORDER BY "ts"`,
+          [assistance.id, assistance.departedAtMs]
+        )).rows.map((p: any) => ({ lat: Number(p.lat), lng: Number(p.lng) }))
+      ).catch(() => []);
+    }
+
     res.json({
       assistance,
       vanPlate,
@@ -7265,6 +7319,8 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
       vanModelo,
       workshop,
       techPhone,
+      ruta: rutaPendiente,
+      recorrido,
       events: eventsResult.rows.map((e: any) => ({
         status: e.status,
         createdAtMs: Number(e.createdAtMs),
@@ -20280,6 +20336,8 @@ async function seguimientoDeOtf(row: any) {
 
   let vehiclePosition: { lat: number; lng: number; speedKmh: number | null; moving: boolean | null } | null = null;
   let eta: { minutos: number; km: string } | null = null;
+  let ruta: Punto[] = [];
+  let recorrido: Punto[] = [];
   const sigue = otfSigueEnCurso(otf);
   if (sigue && otf.webfleetVehicleId) {
     try {
@@ -20296,6 +20354,7 @@ async function seguimientoDeOtf(row: any) {
         try {
           const e = await calcularETA({ lat: pos.lat, lng: pos.lng }, destino);
           eta = { minutos: e.minutos, km: e.kilometros };
+          ruta = e.ruta;
         } catch { /* sin ETA */ }
       }
     } catch { /* sin posición */ }
@@ -20311,10 +20370,19 @@ async function seguimientoDeOtf(row: any) {
     vanPlate = vp?.rows[0]?.plate ?? null;
   } catch { /* sin furgoneta */ }
 
+  // Lo recorrido desde la salida del taller (Webfleet o, si no, la tablet).
+  if (sigue && otf.departedAtMs) {
+    recorrido = await recorridoHecho(`o:${id}`, otf.webfleetVehicleId, otf.departedAtMs, async () =>
+      otf.assignedTechName ? await rastroTablet(otf.assignedTechName, otf.departedAtMs!, Date.now()) : []
+    ).catch(() => []);
+  }
+
   return {
     otf: { ...otf, primerTrabajoMs },
     vehiclePosition,
     eta,
+    ruta,
+    recorrido,
     workshop,
     vanPlate,
     actualizadoMs: Date.now(),
@@ -20413,6 +20481,8 @@ app.get("/api/otf-tracking/:token", async (req, res) => {
       progreso: { hechos: prog.rows[0]?.hechos ?? 0, total: prog.rows[0]?.total ?? 0 },
       vehiclePosition: s.vehiclePosition ? { lat: s.vehiclePosition.lat, lng: s.vehiclePosition.lng } : null,
       eta: s.eta,
+      ruta: s.ruta,
+      recorrido: s.recorrido,
       workshop: s.workshop,
       vanPlate: s.vanPlate,
       techPhone,
