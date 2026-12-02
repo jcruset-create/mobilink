@@ -1,17 +1,17 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  guardarParteGuiado, leerParteProveedor, listarMontajesVehiculo, listarPosiciones, listarVehiculos,
+  guardarParteGuiado, leerParteProveedor, listarMontajesVehiculo, listarPosiciones, listarUsadosAlmacen, listarVehiculos,
 } from "../services/data";
 import { claveDeParte, interpretar, type ProductoParteProveedor } from "../services/parteProveedor";
 import {
-  NOMBRE_ORIGEN, acciones, casarProducto, emparejar, faltaEnCambio, gomaDeTexto, gomasVendidas, lecturaDePareja,
-  llevaReesculturado, normMatricula, numeroDeOperacion, origenDeOperacion, salidaDeAlmacen,
+  MM_REESCULTURADO, NOMBRE_ORIGEN, acciones, casarProducto, emparejar, faltaEnCambio, gomaDeTexto, gomasVendidas,
+  lecturaDePareja, llevaReesculturado, normMatricula, numeroDeOperacion, origenDeOperacion, salidaDeAlmacen, tipoDePagina,
   type CambioDecidido, type GomaDeTexto, type LineaStock, type Origen, type PaginaLeida, type Pareja,
 } from "../services/albaranesOr";
 import { cerrarOperacion, estadoImportacion, guardarDocumentos, partirPdf, stockAlmacen } from "../services/albaranesOrApi";
 import { baseMedida } from "../services/medidas";
-import type { MontajeActual, PosicionVehiculo, Vehiculo } from "../types";
+import type { MontajeActual, PosicionVehiculo, UsadoEnAlmacen, Vehiculo } from "../types";
 
 /**
  * Entrada de datos → «Albaranes y OR del taller».
@@ -21,6 +21,10 @@ import type { MontajeActual, PosicionVehiculo, Vehiculo } from "../types";
  * confirmar se guarda con `tc_guardar_parte_guiado` (las mismas funciones de
  * montaje que la tablet, con los permisos de quien confirma), se cierra la
  * operación y se le ligan los dos PDF. Reglas en services/albaranesOr.ts.
+ *
+ * Las usadas del cliente se ESCOGEN una a una del almacén de usados (dos
+ * ruedas no pueden coger la misma goma, en todo el PDF), y si el albarán
+ * factura RAYADO quedan reesculturadas a 8 mm (Jordi, 02/12/2026).
  */
 
 const PROVEEDOR = "Comercial Sea";
@@ -38,6 +42,7 @@ interface Operacion {
   posiciones: PosicionVehiculo[];
   montajes: MontajeActual[];
   stock: LineaStock[];
+  usados: UsadoEnAlmacen[];
   productos: ProductoParteProveedor[];
   mediciones: Record<string, unknown>[];
   servicios: { servicio: string; cantidad: number; observaciones: string }[];
@@ -49,8 +54,10 @@ interface Operacion {
   errores: string[];
   estado: Estado;
   resultado?: string;
-  /** La operación ya guardada. */
+  /** La operación ya guardada (en esta sesión o antes). */
   intervencionId?: string;
+  /** Documentos de esta pareja que ya están ligados a la operación. */
+  docsYa?: string[];
 }
 
 const NUEVA = (productos: ProductoParteProveedor[], usada: boolean): GomaDeTexto | null => {
@@ -64,19 +71,33 @@ function gomaPara(origen: Origen, productos: ProductoParteProveedor[], medidaVeh
   return gomasVendidas(productos)[0] ?? null;
 }
 
-function decidirCambio(o: Operacion, posicionId: string, pedido: Origen): CambioDecidido {
+/** Las usadas del almacén que valen para esa goma: misma medida, de más dibujo a menos. */
+function usadasPara(o: Operacion, goma: GomaDeTexto | null): UsadoEnAlmacen[] {
+  if (!goma?.medida) return [];
+  return o.usados.filter((u) => u.medida && baseMedida(u.medida) === baseMedida(goma.medida!))
+    .sort((a, b) => (Number(b.profundidad_actual_mm) || 0) - (Number(a.profundidad_actual_mm) || 0));
+}
+
+/** Las gomas usadas ya cogidas por otras ruedas, en todo el PDF. */
+const ocupadasEn = (ops: Operacion[], salvo?: { op: string; pos: string }) => new Set(ops.flatMap((o) =>
+  o.cambios.filter((c) => c.neumaticoId && !(salvo && o.pareja.clave === salvo.op && c.posicionId === salvo.pos))
+    .map((c) => c.neumaticoId as string)));
+
+function decidirCambio(o: Operacion, posicionId: string, pedido: Origen, ocupadas: Set<string>): CambioDecidido {
   const pos = o.posiciones.find((p) => p.id === posicionId);
   const medidaVeh = o.montajes.find((m) => m.posicion_id === posicionId)?.neumatico?.medida ?? null;
   const goma = gomaPara(pedido, o.productos, medidaVeh);
   let origen = pedido;
-  let productoId = origen === "proveedor_nuevo" || origen === "cliente_usado_sin_ficha" || !goma ? null
-    : casarProducto(goma, o.stock, origen === "cliente_usado" ? "usado" : "nuevo")?.producto_id ?? null;
-  // Una usada del cliente que no está en el almacén de usados: se monta sin ficha.
-  if (origen === "cliente_usado" && !(o.stock.find((s) => s.producto_id === productoId)?.usado)) {
-    origen = "cliente_usado_sin_ficha"; productoId = null;
+  let neumaticoId: string | null = null;
+  let productoId: string | null = null;
+  if (origen === "cliente_nuevo" && goma) productoId = casarProducto(goma, o.stock, "nuevo")?.producto_id ?? null;
+  if (origen === "cliente_usado") {
+    const libre = usadasPara(o, goma).find((u) => !ocupadas.has(u.neumatico_id));
+    // Ninguna de esa medida en el almacén de usados: se monta sin ficha.
+    if (libre) { neumaticoId = libre.neumatico_id; ocupadas.add(libre.neumatico_id); } else origen = "cliente_usado_sin_ficha";
   }
   return {
-    posicionId, codigo: pos?.codigo_posicion ?? "?", origen, goma, productoId,
+    posicionId, codigo: pos?.codigo_posicion ?? "?", origen, goma, productoId, neumaticoId,
     haySaliente: o.montajes.some((m) => m.posicion_id === posicionId),
   };
 }
@@ -87,106 +108,146 @@ function revisar(o: Operacion): Operacion {
     const f = faltaEnCambio(c);
     if (f) errores.push(`Rueda ${f}`);
   }
-  const estado: Estado = o.estado === "ya" || o.estado === "guardada" ? o.estado : errores.length ? "bloqueada" : "lista";
+  const estado: Estado = ["ya", "guardada", "guardando"].includes(o.estado) ? o.estado : errores.length ? "bloqueada" : "lista";
   return { ...o, errores, estado };
+}
+
+/** Una matrícula que se diferencia en un solo carácter (3302KWW → 3302KWV). */
+function parecida(m: string, vehiculos: Vehiculo[]): Vehiculo | null {
+  const c = vehiculos.filter((v) => {
+    const x = normMatricula(v.matricula);
+    if (x.length !== m.length || !m) return false;
+    let d = 0;
+    for (let i = 0; i < x.length; i++) if (x[i] !== m[i]) d++;
+    return d === 1;
+  });
+  return c.length === 1 ? c[0] : null;
 }
 
 export default function ImportarAlbaranesOr() {
   const [fase, setFase] = useState<"subir" | "leyendo" | "revisar">("subir");
   const [progreso, setProgreso] = useState("");
   const [error, setError] = useState("");
+  const [nombre, setNombre] = useState("");
   const [paginas, setPaginas] = useState<string[]>([]);
+  const [leidas, setLeidas] = useState<PaginaLeida[]>([]);
   const [ops, setOps] = useState<Operacion[]>([]);
-  const [sueltas, setSueltas] = useState<number[]>([]);
   const [guardandoTodas, setGuardandoTodas] = useState(false);
+  const [reintentando, setReintentando] = useState<number | null>(null);
+
+  /** De las páginas leídas, las operaciones. Las ya guardadas en esta sesión se conservan. */
+  async function construir(ls: PaginaLeida[], previas: Operacion[]) {
+    const { parejas } = emparejar(ls);
+    const vehiculos = await listarVehiculos();
+    const stockPor = new Map<string, Promise<LineaStock[]>>();
+    const usadosPor = new Map<string, Promise<UsadoEnAlmacen[]>>();
+    const ocupadas = ocupadasEn(previas.filter((p) => p.estado === "guardada"));
+    const resultado: Operacion[] = [];
+
+    for (const pareja of parejas) {
+      const hecha = previas.find((p) => p.pareja.clave === pareja.clave && (p.estado === "guardada" || p.estado === "guardando"));
+      if (hecha) { resultado.push(hecha); continue; }
+      const l = lecturaDePareja(pareja);
+      const leida = normMatricula(l.matricula);
+      let v = vehiculos.find((x) => normMatricula(x.matricula) === leida) ?? null;
+      const avisos = [...pareja.avisos];
+      if (!v && leida) {
+        v = parecida(leida, vehiculos);
+        if (v) avisos.push(`Se ha leído «${l.matricula}», que no existe: se ha tomado ${v.matricula}, que solo cambia en una letra. Compruébalo.`);
+      }
+      const base: Operacion = {
+        pareja, numero: numeroDeOperacion(l), fecha: pareja.fecha, km: l.km ?? null, vehiculo: v,
+        posiciones: [], montajes: [], stock: [], usados: [], productos: l.productos ?? [], mediciones: [], servicios: [],
+        serviciosSinCasar: [], cambios: [], reesculturado: llevaReesculturado(l.productos ?? []), salidaYaApuntada: false,
+        avisos, errores: [], estado: "lista",
+      };
+      if (!v) { resultado.push({ ...base, errores: [`El vehículo ${l.matricula ?? "(sin matrícula)"} no está dado de alta.`], estado: "bloqueada" }); continue; }
+      if (!stockPor.has(v.empresa_id)) stockPor.set(v.empresa_id, stockAlmacen(v.empresa_id).catch(() => []));
+      if (!usadosPor.has(v.empresa_id)) usadosPor.set(v.empresa_id, listarUsadosAlmacen(v.empresa_id).catch(() => []));
+      const [posiciones, montajes, stock, usados] = await Promise.all([
+        listarPosiciones(v.tipo_vehiculo_id ?? ""), listarMontajesVehiculo(v.id), stockPor.get(v.empresa_id)!, usadosPor.get(v.empresa_id)!,
+      ]);
+      const p = interpretar(l, {
+        posiciones: posiciones.map((x) => ({ id: x.id, codigo_posicion: x.codigo_posicion, nombre: x.nombre, eje: x.eje, orden_visual: x.orden_visual })),
+        kmActual: Number(v.km_actual) || null,
+        montajes: montajes.map((m) => ({ posicionId: m.posicion_id, numeroSerie: m.neumatico?.numero_serie ?? null, dot: m.neumatico?.dot ?? null })),
+      });
+      avisos.push(...p.avisos.filter((a) => !/cubierta|cubiertas|kilómetros del parte|no trae kilómetros/i.test(a)));
+      if (l.numero_unidad && v.numero_unidad && String(l.numero_unidad).trim() !== String(v.numero_unidad).trim()) {
+        avisos.push(`El albarán dice Nº de vehículo ${l.numero_unidad} y la ficha ${v.numero_unidad}.`);
+      }
+      // Sin ruedas que tocar, el plano da igual; y el nº de PT no hace falta si hay albarán.
+      const errores = p.errores.filter((e) => !(/número de PT/.test(e) && l.albaran_numero) && !(p.cambios.length === 0 && /plano/.test(e)));
+      const op: Operacion = {
+        ...base, posiciones, montajes, stock, usados, avisos, errores,
+        mediciones: p.mediciones.map((m) => ({
+          posicion_id: m.posicionId, neumatico_id: montajes.find((x) => x.posicion_id === m.posicionId)?.neumatico_id ?? null,
+          profundidad_mm: m.profundidadMm, presion_bar: m.presionBar, metodo_profundidad: "manual", metodo_presion: "manual",
+        })),
+        servicios: p.servicios.map((s) => ({ servicio: s.codigo, cantidad: s.cantidad, observaciones: s.origen })),
+        serviciosSinCasar: p.serviciosSinCasar,
+      };
+      op.cambios = p.cambios.map((c) => decidirCambio(op, c.posicionId, origenDeOperacion(c.operacion) ?? "proveedor_nuevo", ocupadas));
+      if (op.cambios.some((c) => c.origen === "cliente_usado_sin_ficha")) {
+        op.avisos.push("No hay usadas de esa medida libres en el almacén de usados: alguna rueda se monta como usada sin ficha.");
+      }
+      if (!op.numero) op.errores.push("No se ha leído el número de albarán ni de OR: es lo que evita importarla dos veces.");
+      resultado.push(op);
+    }
+
+    // Lo que ya está dentro, y los albaranes que el módulo Almacén ya descontó.
+    const porEmpresa = new Map<string, Operacion[]>();
+    for (const o of resultado) if (o.vehiculo && o.estado !== "guardada") porEmpresa.set(o.vehiculo.empresa_id, [...(porEmpresa.get(o.vehiculo.empresa_id) ?? []), o]);
+    for (const [empresaId, lista] of porEmpresa) {
+      const est = await estadoImportacion(empresaId,
+        lista.map((o) => o.pareja.albaran?.lectura?.albaran_numero ?? "").filter(Boolean),
+        lista.map((o) => o.pareja.or?.lectura?.pt_numero ?? "").filter(Boolean)).catch(() => null);
+      if (!est) continue;
+      for (const o of lista) {
+        const alb = o.pareja.albaran?.lectura?.albaran_numero ?? null;
+        const or = o.pareja.or?.lectura?.pt_numero ?? null;
+        const ya = est.importados.filter((d) => (d.tipo === "albaran" && d.numero === alb) || (d.tipo === "or" && d.numero === or));
+        if (ya.length) {
+          o.estado = "ya"; o.intervencionId = ya[0].intervencionId; o.docsYa = ya.map((d) => d.numero);
+          const faltan = [alb, or].filter((n) => n && !o.docsYa!.includes(n));
+          o.resultado = `Ya importada${ya[0].parte ? ` como ${ya[0].parte}` : ""}.${faltan.length ? ` Le falta ligar: ${faltan.join(", ")}.` : ""}`;
+          o.cambios = [];
+        }
+        if (alb && est.salidasApuntadas.includes(alb) && o.estado !== "ya") {
+          o.salidaYaApuntada = true;
+          o.avisos.push(`El albarán ${alb} ya tiene su salida apuntada en el Almacén: las nuevas del cliente se montan sin volver a descontar.`);
+        }
+      }
+    }
+    setOps(resultado.map(revisar));
+  }
+
+  async function leerPagina(dataUri: string, i: number, f = nombre): Promise<PaginaLeida> {
+    try { return { indice: i, lectura: await leerParteProveedor({ dataUri, nombre: `${f} · página ${i + 1}` }) }; }
+    catch (e) { return { indice: i, lectura: null, error: (e as Error).message }; }
+  }
 
   async function onFichero(f: File | undefined) {
     if (!f) return;
-    setError(""); setFase("leyendo");
+    setError(""); setFase("leyendo"); setNombre(f.name);
     try {
       setProgreso("Partiendo el PDF…");
       const pgs = await partirPdf(f);
       setPaginas(pgs);
-
       // Página a página, de tres en tres: una que falle no tumba las demás.
-      const leidas: PaginaLeida[] = pgs.map((_, i) => ({ indice: i, lectura: null }));
+      const ls: PaginaLeida[] = pgs.map((_, i) => ({ indice: i, lectura: null }));
       let hechas = 0;
       const cola = pgs.map((_, i) => i);
       await Promise.all([0, 1, 2].map(async () => {
         while (cola.length) {
           const i = cola.shift()!;
-          try { leidas[i].lectura = await leerParteProveedor({ dataUri: pgs[i], nombre: `${f.name} · página ${i + 1}` }); }
-          catch (e) { leidas[i].error = (e as Error).message; }
+          ls[i] = await leerPagina(pgs[i], i, f.name);
           hechas++; setProgreso(`Leyendo página ${hechas} de ${pgs.length}…`);
         }
       }));
-
+      setLeidas(ls);
       setProgreso("Emparejando albaranes con su OR…");
-      const { parejas, sueltas: otras } = emparejar(leidas);
-      setSueltas(otras.map((p) => p.indice));
-      const vehiculos = await listarVehiculos();
-      const stockPorEmpresa = new Map<string, Promise<LineaStock[]>>();
-
-      const resultado: Operacion[] = [];
-      for (const pareja of parejas) {
-        const l = lecturaDePareja(pareja);
-        const v = vehiculos.find((x) => normMatricula(x.matricula) === normMatricula(l.matricula)) ?? null;
-        const base: Operacion = {
-          pareja, numero: numeroDeOperacion(l), fecha: pareja.fecha, km: l.km ?? null, vehiculo: v,
-          posiciones: [], montajes: [], stock: [], productos: l.productos ?? [], mediciones: [], servicios: [],
-          serviciosSinCasar: [], cambios: [], reesculturado: llevaReesculturado(l.productos ?? []), salidaYaApuntada: false,
-          avisos: [...pareja.avisos], errores: [], estado: "lista",
-        };
-        if (!v) { resultado.push({ ...base, errores: [`El vehículo ${l.matricula ?? "(sin matrícula)"} no está dado de alta.`], estado: "bloqueada" }); continue; }
-        if (!stockPorEmpresa.has(v.empresa_id)) stockPorEmpresa.set(v.empresa_id, stockAlmacen(v.empresa_id).catch(() => []));
-        const [posiciones, montajes, stock] = await Promise.all([
-          listarPosiciones(v.tipo_vehiculo_id ?? ""), listarMontajesVehiculo(v.id), stockPorEmpresa.get(v.empresa_id)!,
-        ]);
-        const p = interpretar(l, {
-          posiciones: posiciones.map((x) => ({ id: x.id, codigo_posicion: x.codigo_posicion, nombre: x.nombre, eje: x.eje, orden_visual: x.orden_visual })),
-          kmActual: Number(v.km_actual) || null,
-          montajes: montajes.map((m) => ({ posicionId: m.posicion_id, numeroSerie: m.neumatico?.numero_serie ?? null, dot: m.neumatico?.dot ?? null })),
-        });
-        const avisos = [...base.avisos, ...p.avisos.filter((a) => !/cubierta|cubiertas|kilómetros del parte|no trae kilómetros/i.test(a))];
-        if (l.numero_unidad && v.numero_unidad && String(l.numero_unidad).trim() !== String(v.numero_unidad).trim()) {
-          avisos.push(`El albarán dice Nº de vehículo ${l.numero_unidad} y la ficha ${v.numero_unidad}.`);
-        }
-        // Sin ruedas que tocar, el plano da igual; y el nº de PT no hace falta si hay albarán.
-        const errores = p.errores.filter((e) => !(/número de PT/.test(e) && l.albaran_numero) && !(p.cambios.length === 0 && /plano/.test(e)));
-        let op: Operacion = {
-          ...base, posiciones, montajes, stock, avisos, errores,
-          mediciones: p.mediciones.map((m) => ({
-            posicion_id: m.posicionId, neumatico_id: montajes.find((x) => x.posicion_id === m.posicionId)?.neumatico_id ?? null,
-            profundidad_mm: m.profundidadMm, presion_bar: m.presionBar, metodo_profundidad: "manual", metodo_presion: "manual",
-          })),
-          servicios: p.servicios.map((s) => ({ servicio: s.codigo, cantidad: s.cantidad, observaciones: s.origen })),
-          serviciosSinCasar: p.serviciosSinCasar,
-        };
-        op.cambios = p.cambios.map((c) => decidirCambio(op, c.posicionId, origenDeOperacion(c.operacion) ?? "proveedor_nuevo"));
-        if (!op.numero) op.errores.push("No se ha leído el número de albarán ni de OR: es lo que evita importarla dos veces.");
-        op = revisar(op);
-        resultado.push(op);
-      }
-
-      // Lo que ya está dentro, y los albaranes que el módulo Almacén ya descontó.
-      const porEmpresa = new Map<string, Operacion[]>();
-      for (const o of resultado) if (o.vehiculo) porEmpresa.set(o.vehiculo.empresa_id, [...(porEmpresa.get(o.vehiculo.empresa_id) ?? []), o]);
-      for (const [empresaId, lista] of porEmpresa) {
-        const est = await estadoImportacion(empresaId,
-          lista.map((o) => o.pareja.albaran?.lectura?.albaran_numero ?? "").filter(Boolean),
-          lista.map((o) => o.pareja.or?.lectura?.pt_numero ?? "").filter(Boolean)).catch(() => null);
-        if (!est) continue;
-        for (const o of lista) {
-          const alb = o.pareja.albaran?.lectura?.albaran_numero ?? null;
-          const ya = est.importados.find((d) => d.numero === alb || d.numero === o.pareja.or?.lectura?.pt_numero);
-          if (ya) { o.estado = "ya"; o.resultado = `Ya importada${ya.parte ? ` como ${ya.parte}` : ""}.`; }
-          if (alb && est.salidasApuntadas.includes(alb)) {
-            o.salidaYaApuntada = true;
-            o.avisos.push(`El albarán ${alb} ya tiene su salida apuntada en el Almacén: las nuevas del cliente se montan sin volver a descontar.`);
-          }
-        }
-      }
-      setOps(resultado.map(revisar));
+      await construir(ls, []);
       setFase("revisar");
     } catch (e) {
       setError((e as Error).message);
@@ -194,8 +255,29 @@ export default function ImportarAlbaranesOr() {
     }
   }
 
+  async function reintentar(i: number) {
+    setReintentando(i);
+    const nueva = await leerPagina(paginas[i], i);
+    const ls = leidas.map((p) => (p.indice === i ? nueva : p));
+    setLeidas(ls);
+    await construir(ls, ops).catch((e) => setError((e as Error).message));
+    setReintentando(null);
+  }
+
   function cambiar(i: number, f: (o: Operacion) => Operacion) {
     setOps((xs) => xs.map((o, j) => (j === i ? revisar(f(o)) : o)));
+  }
+
+  function documentosDe(o: Operacion) {
+    const docs = [
+      o.pareja.albaran && { tipo: "albaran" as const, pagina: o.pareja.albaran, numero: o.pareja.albaran.lectura?.albaran_numero },
+      o.pareja.or && { tipo: "or" as const, pagina: o.pareja.or, numero: o.pareja.or.lectura?.pt_numero ?? o.pareja.or.lectura?.or_numero },
+    ].filter((d): d is { tipo: "albaran" | "or"; pagina: PaginaLeida; numero: string } => !!d && !!d.numero);
+    const total = o.productos.reduce((a, p) => a + (p.precio_total ?? 0), 0);
+    return docs.map((d) => ({
+      tipo: d.tipo, numero: d.numero, fecha: o.fecha, importe: d.tipo === "albaran" ? Math.round(total * 100) / 100 : null,
+      proveedor: PROVEEDOR, paginas: [paginas[d.pagina.indice]],
+    }));
   }
 
   async function confirmar(i: number) {
@@ -216,26 +298,32 @@ export default function ImportarAlbaranesOr() {
         mediciones: o.mediciones,
         acciones: acciones(o.cambios, {
           vehiculoId: v.id, km: o.km, fecha: o.fecha, destinoSaliente: DESTINO_SALIENTE, observacion: obs,
-          reesculturado: o.reesculturado, salidaYaApuntada: o.salidaYaApuntada, proveedor: PROVEEDOR,
+          reesculturado: o.reesculturado, salidaYaApuntada: o.salidaYaApuntada, proveedor: PROVEEDOR, mmReesculturado: MM_REESCULTURADO,
         }),
         servicios: o.servicios,
       });
       const cierre = r.ya_guardado ? null : await cerrarOperacion({ vehiculoId: v.id, intervencionId: r.intervencion_id, desde }).catch(() => null);
-      const docs = [
-        o.pareja.albaran && { tipo: "albaran" as const, pagina: o.pareja.albaran, numero: o.pareja.albaran.lectura?.albaran_numero },
-        o.pareja.or && { tipo: "or" as const, pagina: o.pareja.or, numero: o.pareja.or.lectura?.pt_numero ?? o.pareja.or.lectura?.or_numero },
-      ].filter((d): d is { tipo: "albaran" | "or"; pagina: PaginaLeida; numero: string } => !!d && !!d.numero);
-      const total = o.productos.reduce((a, p) => a + (p.precio_total ?? 0), 0);
-      await guardarDocumentos(r.intervencion_id, o.fecha, docs.map((d) => ({
-        tipo: d.tipo, numero: d.numero, fecha: o.fecha, importe: d.tipo === "albaran" ? Math.round(total * 100) / 100 : null,
-        proveedor: PROVEEDOR, paginas: [paginas[d.pagina.indice]],
-      })));
+      await guardarDocumentos(r.intervencion_id, o.fecha, documentosDe(o));
       const numero = cierre?.numero ?? r.numero;
       cambiar(i, (x) => ({ ...x, estado: "guardada", intervencionId: r.intervencion_id, resultado: r.ya_guardado
         ? `Ya estaba guardada${numero ? ` como ${numero}` : ""}; documentos ligados.`
         : `Guardada${numero ? ` como ${numero}` : ""}.`, avisos: [...x.avisos, ...(r.avisos ?? [])] }));
     } catch (e) {
       cambiar(i, (x) => ({ ...x, estado: "error", resultado: (e as Error).message }));
+    }
+  }
+
+  /** A una operación ya importada se le ligan los documentos que le falten (p. ej. el albarán que no se leyó). */
+  async function ligarFaltantes(i: number) {
+    const o = ops[i];
+    if (!o.intervencionId) return;
+    const faltan = documentosDe(o).filter((d) => !(o.docsYa ?? []).includes(d.numero));
+    if (!faltan.length) return;
+    try {
+      await guardarDocumentos(o.intervencionId, o.fecha, faltan);
+      cambiar(i, (x) => ({ ...x, docsYa: [...(x.docsYa ?? []), ...faltan.map((d) => d.numero)], resultado: `${x.resultado?.replace(/ Le falta ligar:.*$/, "") ?? ""} Documentos ligados.` }));
+    } catch (e) {
+      cambiar(i, (x) => ({ ...x, resultado: `No se han podido ligar: ${(e as Error).message}` }));
     }
   }
 
@@ -252,16 +340,17 @@ export default function ImportarAlbaranesOr() {
   };
 
   const listas = ops.filter((o) => o.estado === "lista").length;
+  const sinLeer = leidas.filter((p) => tipoDePagina(p.lectura) === "otra");
 
   return (
     <div className="space-y-4 p-4 text-slate-200">
       <div>
         <h1 className="text-lg font-bold">Albaranes y OR del taller</h1>
         <p className="max-w-3xl text-sm text-slate-400">
-          Sube el PDF de {PROVEEDOR} con los albaranes y sus OR. Cada albarán con su OR es <b>una operación</b>: se montan
-          las gomas (las nuevas del cliente se descuentan de su almacén, las usadas salen del almacén de usados y las
-          nuevas vendidas por el taller se dan de alta), lo que se quita va al almacén de usados, y el albarán y la OR
-          quedan ligados con su PDF. <b>No se guarda nada hasta que confirmas.</b>
+          Sube el PDF de {PROVEEDOR} con los albaranes y sus OR. Cada albarán con su OR es <b>una operación</b>: las nuevas
+          del cliente se descuentan de su almacén, las usadas se escogen del almacén de usados (y si se rayaron quedan
+          reesculturadas a {MM_REESCULTURADO} mm), las nuevas vendidas por el taller se dan de alta, lo que se quita va al almacén
+          de usados, y el albarán y la OR quedan ligados con su PDF. <b>No se guarda nada hasta que confirmas.</b>
         </p>
       </div>
 
@@ -284,14 +373,36 @@ export default function ImportarAlbaranesOr() {
             <span className="text-emerald-300">{listas} listas</span>
             <span className="text-amber-300">{ops.filter((o) => o.estado === "bloqueada").length} por revisar</span>
             <span className="text-slate-400">{ops.filter((o) => o.estado === "ya" || o.estado === "guardada").length} ya dentro</span>
-            {sueltas.length > 0 && <span className="text-slate-400">· páginas sin leer: {sueltas.map((s) => s + 1).join(", ")}</span>}
             <button onClick={() => void confirmarTodas()} disabled={!listas || guardandoTodas}
               className="ml-auto rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50">
               {guardandoTodas ? "Guardando…" : `Confirmar las ${listas} listas`}
             </button>
-            <button onClick={() => { setFase("subir"); setOps([]); setPaginas([]); }} className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs">Otro PDF</button>
+            <button onClick={() => { setFase("subir"); setOps([]); setPaginas([]); setLeidas([]); }} className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs">Otro PDF</button>
           </div>
-          {ops.map((o, i) => <Tarjeta key={o.pareja.clave} o={o} onVer={ver} onConfirmar={() => void confirmar(i)} onCambiar={(f) => cambiar(i, f)} />)}
+
+          {sinLeer.length > 0 && (
+            <div className="rounded-lg border border-amber-500/50 bg-amber-500/5 p-3 text-[12px]">
+              <div className="mb-1 font-bold text-amber-200">{sinLeer.length} página(s) sin leer — sus albaranes u OR no entran hasta que se lean</div>
+              <ul className="space-y-1">
+                {sinLeer.map((p) => (
+                  <li key={p.indice} className="flex flex-wrap items-center gap-2">
+                    <b>Página {p.indice + 1}</b>
+                    <span className="text-slate-400">{p.error ? `el lector falló: ${p.error}` : "no se ha reconocido como albarán ni OR"}</span>
+                    <button onClick={() => ver(p.indice)} className="rounded bg-slate-700 px-2 py-0.5 hover:bg-slate-600">Ver</button>
+                    <button onClick={() => void reintentar(p.indice)} disabled={reintentando !== null}
+                      className="rounded bg-sky-700 px-2 py-0.5 font-semibold text-white disabled:opacity-50">
+                      {reintentando === p.indice ? "Leyendo…" : "Reintentar"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {ops.map((o, i) => (
+            <Tarjeta key={o.pareja.clave} o={o} onVer={ver} onConfirmar={() => void confirmar(i)} onLigar={() => void ligarFaltantes(i)}
+              onCambiar={(f) => cambiar(i, f)} ocupadas={(pos) => ocupadasEn(ops, { op: o.pareja.clave, pos })} />
+          ))}
         </>
       )}
     </div>
@@ -299,18 +410,23 @@ export default function ImportarAlbaranesOr() {
 }
 
 const COLOR: Record<Estado, string> = {
-  lista: "border-emerald-600/50", bloqueada: "border-amber-500/60", ya: "border-slate-600 opacity-70",
+  lista: "border-emerald-600/50", bloqueada: "border-amber-500/60", ya: "border-slate-600",
   guardando: "border-sky-500", guardada: "border-emerald-500 bg-emerald-500/5", error: "border-rose-500",
 };
 
-function Tarjeta({ o, onVer, onConfirmar, onCambiar }: {
-  o: Operacion; onVer: (i: number) => void; onConfirmar: () => void; onCambiar: (f: (o: Operacion) => Operacion) => void;
+const mm = (v: number | string | null | undefined) => (v == null || v === "" ? "—" : `${String(v).replace(".", ",")} mm`);
+
+function Tarjeta({ o, onVer, onConfirmar, onLigar, onCambiar, ocupadas }: {
+  o: Operacion; onVer: (i: number) => void; onConfirmar: () => void; onLigar: () => void;
+  onCambiar: (f: (o: Operacion) => Operacion) => void; ocupadas: (posicionId: string) => Set<string>;
 }) {
   const alb = o.pareja.albaran?.lectura, or = o.pareja.or?.lectura;
   const editable = o.estado === "lista" || o.estado === "bloqueada" || o.estado === "error";
   const libres = o.posiciones.filter((p) => !o.cambios.some((c) => c.posicionId === p.id));
+  const faltanDocs = o.estado === "ya" && [alb?.albaran_numero, or?.pt_numero].some((n) => n && !(o.docsYa ?? []).includes(n));
   const opcionesProducto = (c: CambioDecidido) => o.stock.filter((s) =>
-    c.goma?.medida && s.medida && baseMedida(s.medida) === baseMedida(c.goma.medida) && (c.origen === "cliente_usado" ? s.usado > 0 : s.nuevo > 0));
+    c.goma?.medida && s.medida && baseMedida(s.medida) === baseMedida(c.goma.medida) && s.nuevo > 0);
+  const hayUsadas = o.cambios.some((c) => c.origen === "cliente_usado" || c.origen === "cliente_usado_sin_ficha");
 
   return (
     <div className={`rounded-lg border bg-slate-800 p-3 ${COLOR[o.estado]}`}>
@@ -322,7 +438,8 @@ function Tarjeta({ o, onVer, onConfirmar, onCambiar }: {
         {o.pareja.or && <button onClick={() => onVer(o.pareja.or!.indice)} className="rounded bg-slate-700 px-2 py-0.5 text-[11px] hover:bg-slate-600">📄 OR {or?.pt_numero ?? or?.or_numero ?? "?"}</button>}
         {or?.tecnico && <span className="text-[11px] text-slate-500">técnico {or.tecnico}</span>}
         <div className="ml-auto flex items-center gap-2">
-          {o.resultado && <span className={`text-[12px] ${o.estado === "error" ? "text-rose-300" : "text-emerald-300"}`}>{o.resultado}</span>}
+          {o.resultado && <span className={`text-[12px] ${o.estado === "error" ? "text-rose-300" : o.estado === "ya" ? "text-slate-300" : "text-emerald-300"}`}>{o.resultado}</span>}
+          {faltanDocs && <button onClick={onLigar} className="rounded-lg bg-sky-700 px-3 py-1 text-xs font-bold text-white">Ligar lo que falta</button>}
           {(o.estado === "lista" || o.estado === "guardando") && (
             <button onClick={onConfirmar} disabled={o.estado === "guardando"} className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-bold text-white disabled:opacity-50">
               {o.estado === "guardando" ? "Guardando…" : "Confirmar"}
@@ -331,66 +448,89 @@ function Tarjeta({ o, onVer, onConfirmar, onCambiar }: {
         </div>
       </div>
 
-      {o.cambios.length > 0 ? (
+      {o.estado !== "ya" && (o.cambios.length > 0 ? (
         <table className="mb-2 w-full text-xs">
           <thead className="text-[10px] uppercase text-slate-500">
             <tr><th className="py-1 text-left">Rueda</th><th className="py-1 text-left">Entra</th><th className="py-1 text-left">Neumático</th><th className="py-1 text-left">Sale</th><th /></tr>
           </thead>
           <tbody>
-            {o.cambios.map((c, k) => (
-              <tr key={c.posicionId} className="border-t border-slate-700/60">
-                <td className="py-1 font-semibold">{c.codigo.replace(/_/g, " ")}</td>
-                <td className="py-1">
-                  <select id={`origen-${o.pareja.clave}-${k}`} value={c.origen} disabled={!editable}
-                    onChange={(e) => onCambiar((x) => ({ ...x, cambios: x.cambios.map((y) => (y.posicionId === c.posicionId ? decidirCambio(x, c.posicionId, e.target.value as Origen) : y)) }))}
-                    className="rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-xs">
-                    {(Object.keys(NOMBRE_ORIGEN) as Origen[]).map((g) => <option key={g} value={g}>{NOMBRE_ORIGEN[g]}</option>)}
-                  </select>
-                </td>
-                <td className="py-1">
-                  {c.origen === "cliente_usado_sin_ficha" ? (
-                    <span className="text-amber-300">{`${c.goma?.medida ?? "medida ?"} · no hay usadas de esa medida en el almacén de usados`}</span>
-                  ) : c.origen === "proveedor_nuevo" ? (
-                    <span>{c.goma ? `${c.goma.marca ?? ""} ${c.goma.modelo ?? ""} ${c.goma.medida ?? ""}`.trim() : <span className="text-amber-300">el albarán no factura ninguna cubierta</span>}</span>
-                  ) : (
-                    <select id={`producto-${o.pareja.clave}-${k}`} value={c.productoId ?? ""} disabled={!editable}
-                      onChange={(e) => onCambiar((x) => ({ ...x, cambios: x.cambios.map((y) => (y.posicionId === c.posicionId ? { ...y, productoId: e.target.value || null } : y)) }))}
-                      className="max-w-[260px] rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-xs">
-                      <option value="">— sin stock de {c.goma?.medida ?? "esa medida"} —</option>
-                      {opcionesProducto(c).map((s) => (
-                        <option key={s.producto_id} value={s.producto_id}>{`${s.marca ?? ""} ${s.modelo ?? ""} ${s.medida ?? ""} (${c.origen === "cliente_usado" ? s.usado : s.nuevo} en stock)`}</option>
-                      ))}
+            {o.cambios.map((c, k) => {
+              const otras = ocupadas(c.posicionId);
+              const usadas = usadasPara(o, c.goma).filter((u) => u.neumatico_id === c.neumaticoId || !otras.has(u.neumatico_id));
+              return (
+                <tr key={c.posicionId} className="border-t border-slate-700/60">
+                  <td className="py-1 font-semibold">{c.codigo.replace(/_/g, " ")}</td>
+                  <td className="py-1">
+                    <select id={`origen-${o.pareja.clave}-${k}`} value={c.origen} disabled={!editable}
+                      onChange={(e) => onCambiar((x) => ({ ...x, cambios: x.cambios.map((y) => (y.posicionId === c.posicionId ? decidirCambio(x, c.posicionId, e.target.value as Origen, otras) : y)) }))}
+                      className="rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-xs">
+                      {(Object.keys(NOMBRE_ORIGEN) as Origen[]).map((g) => <option key={g} value={g}>{NOMBRE_ORIGEN[g]}</option>)}
                     </select>
-                  )}
-                </td>
-                <td className="py-1 text-slate-400">{c.haySaliente ? "al almacén de usados" : "—"}</td>
-                <td className="py-1 text-right">
-                  {editable && <button onClick={() => onCambiar((x) => ({ ...x, cambios: x.cambios.filter((y) => y.posicionId !== c.posicionId) }))} className="text-slate-500 hover:text-rose-300" title="Quitar">✕</button>}
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td className="py-1">
+                    {c.origen === "cliente_usado" ? (
+                      <select id={`usada-${o.pareja.clave}-${k}`} value={c.neumaticoId ?? ""} disabled={!editable}
+                        onChange={(e) => onCambiar((x) => ({ ...x, cambios: x.cambios.map((y) => (y.posicionId === c.posicionId ? { ...y, neumaticoId: e.target.value || null } : y)) }))}
+                        className="max-w-[340px] rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-xs">
+                        <option value="">— escoge la usada del almacén —</option>
+                        {usadas.map((u) => (
+                          <option key={u.neumatico_id} value={u.neumatico_id}>
+                            {`${u.numero_interno ?? "s/n"} · ${u.marca ?? ""} ${u.modelo ?? ""} ${u.medida ?? ""} · ${mm(u.profundidad_actual_mm)}${u.reesculturado ? " · reesculturada" : ""}`}
+                          </option>
+                        ))}
+                      </select>
+                    ) : c.origen === "cliente_usado_sin_ficha" ? (
+                      <span className="text-amber-300">{`${c.goma?.medida ?? "medida ?"} · no hay usadas libres de esa medida en el almacén de usados`}</span>
+                    ) : c.origen === "proveedor_nuevo" ? (
+                      <span>{c.goma ? `${c.goma.marca ?? ""} ${c.goma.modelo ?? ""} ${c.goma.medida ?? ""}`.trim() : <span className="text-amber-300">el albarán no factura ninguna cubierta</span>}</span>
+                    ) : (
+                      <select id={`producto-${o.pareja.clave}-${k}`} value={c.productoId ?? ""} disabled={!editable}
+                        onChange={(e) => onCambiar((x) => ({ ...x, cambios: x.cambios.map((y) => (y.posicionId === c.posicionId ? { ...y, productoId: e.target.value || null } : y)) }))}
+                        className="max-w-[300px] rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-xs">
+                        <option value="">— sin stock de {c.goma?.medida ?? "esa medida"} —</option>
+                        {opcionesProducto(c).map((s) => (
+                          <option key={s.producto_id} value={s.producto_id}>{`${s.marca ?? ""} ${s.modelo ?? ""} ${s.medida ?? ""} (${s.nuevo} en stock)`}</option>
+                        ))}
+                      </select>
+                    )}
+                  </td>
+                  <td className="py-1 text-slate-400">{c.haySaliente ? "al almacén de usados" : "—"}</td>
+                  <td className="py-1 text-right">
+                    {editable && <button onClick={() => onCambiar((x) => ({ ...x, cambios: x.cambios.filter((y) => y.posicionId !== c.posicionId) }))} className="text-slate-500 hover:text-rose-300" title="Quitar">✕</button>}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       ) : (
         <div className="mb-2 text-[12px] text-slate-400">Sin cambio de neumáticos: se guarda como operación de servicio{o.mediciones.length ? ", con sus mediciones" : ""}.</div>
+      ))}
+
+      {editable && hayUsadas && (
+        <label className="mb-2 flex items-center gap-2 text-[12px] text-slate-300">
+          <input id={`reesc-${o.pareja.clave}`} type="checkbox" checked={o.reesculturado} onChange={(e) => onCambiar((x) => ({ ...x, reesculturado: e.target.checked }))} className="h-3.5 w-3.5 accent-sky-500" />
+          Las usadas se han reesculturado (quedan marcadas como reesculturadas, con {MM_REESCULTURADO} mm)
+        </label>
       )}
       {editable && libres.length > 0 && (
-        <select id={`anadir-${o.pareja.clave}`} value="" onChange={(e) => e.target.value && onCambiar((x) => ({ ...x, cambios: [...x.cambios, decidirCambio(x, e.target.value, "proveedor_nuevo")] }))}
+        <select id={`anadir-${o.pareja.clave}`} value="" onChange={(e) => e.target.value && onCambiar((x) => ({ ...x, cambios: [...x.cambios, decidirCambio(x, e.target.value, "proveedor_nuevo", new Set())] }))}
           className="mb-2 rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-xs text-slate-300">
           <option value="">+ Añadir una rueda cambiada…</option>
           {libres.map((p) => <option key={p.id} value={p.id}>{p.codigo_posicion.replace(/_/g, " ")}</option>)}
         </select>
       )}
 
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
-        {o.servicios.length > 0 && <span>Servicios: {o.servicios.map((s) => `${s.servicio.replace(/_/g, " ")} ×${s.cantidad}`).join(", ")}</span>}
-        {o.serviciosSinCasar.length > 0 && <span>En observaciones: {o.serviciosSinCasar.join(" · ")}</span>}
-        {o.reesculturado && <span>Usadas reesculturadas</span>}
-        {o.mediciones.length > 0 && <span>{o.mediciones.length} mediciones</span>}
-      </div>
-      {o.avisos.length > 0 && <ul className="mt-1 list-disc pl-5 text-[11px] text-amber-300">{o.avisos.map((a, k) => <li key={k}>{a}</li>)}</ul>}
+      {o.estado !== "ya" && (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
+          {o.servicios.length > 0 && <span>Servicios: {o.servicios.map((s) => `${s.servicio.replace(/_/g, " ")} ×${s.cantidad}`).join(", ")}</span>}
+          {o.serviciosSinCasar.length > 0 && <span>En observaciones: {o.serviciosSinCasar.join(" · ")}</span>}
+          {o.mediciones.length > 0 && <span>{o.mediciones.length} mediciones</span>}
+        </div>
+      )}
+      {o.avisos.length > 0 && o.estado !== "ya" && <ul className="mt-1 list-disc pl-5 text-[11px] text-amber-300">{o.avisos.map((a, k) => <li key={k}>{a}</li>)}</ul>}
       {o.errores.length > 0 && <ul className="mt-1 list-disc pl-5 text-[11px] text-rose-300">{o.errores.map((a, k) => <li key={k}>{a}</li>)}</ul>}
-      {o.estado === "guardada" && o.intervencionId && (
+      {(o.estado === "guardada" || o.estado === "ya") && o.intervencionId && (
         <Link to={`/tyrecontrol/intervenciones/${o.intervencionId}`} className="mt-1 inline-block text-[12px] text-sky-300 hover:underline">Ver la operación →</Link>
       )}
     </div>

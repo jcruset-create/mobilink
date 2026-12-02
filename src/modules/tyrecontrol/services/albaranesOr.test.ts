@@ -85,14 +85,14 @@ describe("albaranes y OR", () => {
       observacion: "Albarán B2_0005887", reesculturado: true, salidaYaApuntada: false, proveedor: "Comercial Sea" };
     const a = acciones([
       { posicionId: "p1", codigo: "E1_IZQ", origen: "cliente_nuevo", productoId: "p-ah51", haySaliente: true },
-      { posicionId: "p3", codigo: "E2_IZQ_EXT", origen: "cliente_usado", productoId: "p-mich", haySaliente: false },
+      { posicionId: "p3", codigo: "E2_IZQ_EXT", origen: "cliente_usado", neumaticoId: "n-7", haySaliente: false },
       { posicionId: "p4", codigo: "E2_IZQ_INT", origen: "proveedor_nuevo", goma: gomaDeTexto("205/75X16 HANKOOK RA58"), haySaliente: true },
     ], o);
     expect(a.map((x) => x.rpc)).toEqual([
-      "tc_desmontar_neumatico", "tc_montar_desde_almacen", "tc_montar_desde_almacen", "tc_desmontar_neumatico", "tc_montar_fuera_almacen"]);
+      "tc_desmontar_neumatico", "tc_montar_desde_almacen", "tc_montar_usado_elegido", "tc_desmontar_neumatico", "tc_montar_fuera_almacen"]);
     expect(a[0]).toMatchObject({ posicion_origen: "p1", destino_codigo: "pendiente_clasificacion" });
     expect((a[1].args as Record<string, unknown>).p_condicion).toBe("nuevo");
-    expect((a[2].args as Record<string, unknown>)).toMatchObject({ p_condicion: "usado", p_obs: "Albarán B2_0005887 [REESCULTURADO]" });
+    expect((a[2].args as Record<string, unknown>)).toMatchObject({ p_neumatico: "n-7", p_reesculturar_mm: 8, p_obs: "Albarán B2_0005887 [REESCULTURADO]" });
     expect((a[4].args as Record<string, unknown>).p_datos).toMatchObject({ marca: "HANKOOK", modelo: "RA58", medida: "205/75R16" });
     // El albarán ya se descontó desde el módulo Almacén: la nueva del cliente no se vuelve a descontar.
     const b = acciones([{ posicionId: "p1", codigo: "E1_IZQ", origen: "cliente_nuevo", productoId: "p-ah51", haySaliente: false,
@@ -101,7 +101,7 @@ describe("albaranes y OR", () => {
   });
 
   it("qué impide confirmar", () => {
-    expect(faltaEnCambio({ posicionId: "p", codigo: "E1", origen: "cliente_usado", productoId: null, haySaliente: false })).toContain("usada");
+    expect(faltaEnCambio({ posicionId: "p", codigo: "E1", origen: "cliente_usado", neumaticoId: null, haySaliente: false })).toContain("usada");
     expect(faltaEnCambio({ posicionId: "p", codigo: "E1", origen: "proveedor_nuevo", goma: gomaDeTexto("205/75R16 X"), haySaliente: false })).toBeNull();
   });
 });
@@ -113,5 +113,17 @@ describe("usadas sin ficha en el almacén", () => {
     expect(a.map((x) => x.rpc)).toEqual(["tc_desmontar_neumatico", "tc_montar_fuera_almacen"]);
     expect(a[1].args).toMatchObject({ p_motivo: "Neumático usado del cliente sin ficha en el almacén de usados", p_obs: "Alb [REESCULTURADO] [USADA]" });
     expect(faltaEnCambio({ posicionId: "p", codigo: "E2", origen: "cliente_usado_sin_ficha", goma: null, haySaliente: false })).toContain("medida");
+  });
+});
+
+describe("usada escogida del almacén", () => {
+  it("se monta esa goma y, si el albarán lleva rayado, a 8 mm", () => {
+    const base = { vehiculoId: "v", km: 5, fecha: null, destinoSaliente: "almacen_flota", observacion: "Alb", salidaYaApuntada: false, proveedor: "Sea" };
+    const c = { posicionId: "p3", codigo: "E2", origen: "cliente_usado" as const, neumaticoId: "n-40", haySaliente: false };
+    expect(acciones([c], { ...base, reesculturado: true })[0]).toMatchObject({
+      rpc: "tc_montar_usado_elegido", args: { p_neumatico: "n-40", p_reesculturar_mm: 8 } });
+    expect((acciones([c], { ...base, reesculturado: false })[0].args as Record<string, unknown>).p_reesculturar_mm).toBeNull();
+    expect(faltaEnCambio({ ...c, neumaticoId: null })).toContain("escoge");
+    expect(faltaEnCambio(c)).toBeNull();
   });
 });

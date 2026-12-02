@@ -3,12 +3,13 @@ import { useParams, Link } from "react-router-dom";
 import {
   obtenerIntervencion, listarOperaciones, listarCatOperaciones, estadoIntervencion,
   listarMovimientosOperacion, listarHistorialEstados, listarAuditoriaOperacion, listarAdjuntosOperacion,
-  enlaceParteInterventionPdf, abrirInformeIntervencionPdf,
+  enlaceParteInterventionPdf, abrirInformeIntervencionPdf, corregirMontado, listarMontajesVehiculo, listarUsadosAlmacen,
 } from "../services/data";
 import type { Intervencion, EstadoHistorialEntry, AuditoriaEntry } from "../services/data";
 import { esHistoricoAlbaran, etiquetaHistorico, textoNeumaticoHistorico, textoPosicionHistorica } from "../../../../shared/historicoAlbaran";
 import { condicionDeOperacion, resumenMontajes } from "../../../../shared/condicionNeumatico";
-import type { OperacionNeumatico, OperacionMovimiento, OperacionAdjunto, CatDestino } from "../types";
+import type { OperacionNeumatico, OperacionMovimiento, OperacionAdjunto, CatDestino, MontajeActual, UsadoEnAlmacen } from "../types";
+import { baseMedida } from "../services/medidas";
 import { TIPO_OPERACION_LABELS, MOTIVO_OPERACION_LABELS, ESTADO_OPERACION_LABELS } from "../types";
 import PlanoSnapshot from "../components/PlanoSnapshot";
 import { documentosDeOperacion, type DocumentoOperacion } from "../services/albaranesOrApi";
@@ -262,6 +263,7 @@ export default function InformeIntervencion() {
         </div>
         {interv.observaciones && <div className="mt-2 whitespace-pre-line text-[12px] text-slate-400">{interv.observaciones}</div>}
         <DocumentosDelTaller intervencionId={id!} />
+        <UsadasSinFicha ops={ops} />
         {esHistoricoAlbaran(interv) && (
           <div className="mt-2 rounded border border-slate-600 bg-slate-900/60 px-2 py-1 text-[12px] text-slate-300">
             <b>{etiquetaHistorico(interv)}</b>
@@ -614,6 +616,84 @@ function DocumentosDelTaller({ intervencionId }: { intervencionId: string }) {
           {d.importe != null && d.tipo === "albaran" ? ` · ${d.importe.toLocaleString("es-ES", { minimumFractionDigits: 2 })} €` : ""}
         </a>
       ))}
+    </div>
+  );
+}
+
+/**
+ * Usadas montadas «sin ficha» (importación de albaranes, antes de poder
+ * escogerlas): se dice cuál era del almacén de usados y se corrige con
+ * tc_corregir_montado, la misma corrección que «No coincide» en la tablet.
+ * La ficha provisional queda como no localizada.
+ */
+function UsadasSinFicha({ ops }: { ops: OperacionNeumatico[] }) {
+  const candidatas = useMemo(() => ops.filter((o) => !o.is_anulada && o.neumatico_id && o.vehiculo_id
+    && (o.tipo_operacion === "montaje" || o.tipo_operacion === "sustitucion") && (o.observaciones ?? "").includes("[USADA]")), [ops]);
+  const [montajes, setMontajes] = useState<MontajeActual[]>([]);
+  const [usados, setUsados] = useState<UsadoEnAlmacen[]>([]);
+  const [eleccion, setEleccion] = useState<Record<string, string>>({});
+  const [hecho, setHecho] = useState<Record<string, string>>({});
+  const [ocupado, setOcupado] = useState<string | null>(null);
+
+  useEffect(() => {
+    const o = candidatas[0];
+    if (!o) return;
+    let vivo = true;
+    Promise.all([listarMontajesVehiculo(o.vehiculo_id!), listarUsadosAlmacen(o.empresa_id)])
+      .then(([m, u]) => { if (vivo) { setMontajes(m); setUsados(u); } }).catch(() => undefined);
+    return () => { vivo = false; };
+  }, [candidatas]);
+
+  // Solo las que siguen puestas: si ya se corrigió o se quitó, no hay nada que hacer.
+  const filas = candidatas.map((o) => ({ o, m: montajes.find((x) => x.neumatico_id === o.neumatico_id) }))
+    .filter((f): f is { o: OperacionNeumatico; m: MontajeActual } => !!f.m);
+  if (!filas.length && !Object.keys(hecho).length) return null;
+  const escogidas = new Set(Object.values(eleccion));
+
+  async function corregir(montajeId: string) {
+    const n = eleccion[montajeId];
+    if (!n) return;
+    setOcupado(montajeId);
+    try {
+      await corregirMontado({ montajeId, neumaticoCorrectoId: n, observaciones: "Usada del almacén de usados montada sin ficha al importar el albarán", metodo: "manual" });
+      const u = usados.find((x) => x.neumatico_id === n);
+      setHecho((h) => ({ ...h, [montajeId]: `Corregida: ahora figura la nº ${u?.numero_interno ?? "?"}.` }));
+      setMontajes((ms) => ms.filter((x) => x.id !== montajeId));
+      setUsados((us) => us.filter((x) => x.neumatico_id !== n));
+    } catch (e) {
+      setHecho((h) => ({ ...h, [montajeId]: `No se ha podido corregir: ${(e as Error).message}` }));
+    } finally { setOcupado(null); }
+  }
+
+  return (
+    <div className="mt-3 rounded border border-amber-500/50 bg-amber-500/5 p-2 text-[12px]">
+      <div className="mb-1 font-semibold text-amber-200">Usadas montadas sin ficha: escoge cuál era del almacén de usados</div>
+      {Object.entries(hecho).map(([k, t]) => <div key={k} className="text-emerald-300">{t}</div>)}
+      {filas.map(({ m }) => {
+        const medida = m.neumatico?.medida ?? null;
+        const opciones = usados.filter((u) => medida && u.medida && baseMedida(u.medida) === baseMedida(medida)
+          && (eleccion[m.id] === u.neumatico_id || !escogidas.has(u.neumatico_id)))
+          .sort((a, b) => (Number(b.profundidad_actual_mm) || 0) - (Number(a.profundidad_actual_mm) || 0));
+        return (
+          <div key={m.id} className="flex flex-wrap items-center gap-2 py-0.5">
+            <b className="w-16">{(m.posicion?.codigo_posicion ?? "?").replace(/_/g, " ")}</b>
+            <span className="text-slate-400">{medida ?? "medida ?"}</span>
+            <select id={`corregir-usada-${m.id}`} value={eleccion[m.id] ?? ""} onChange={(e) => setEleccion((x) => ({ ...x, [m.id]: e.target.value }))}
+              className="max-w-[340px] rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-xs">
+              <option value="">{opciones.length ? "— escoge la usada —" : "— no hay usadas de esa medida —"}</option>
+              {opciones.map((u) => (
+                <option key={u.neumatico_id} value={u.neumatico_id}>
+                  {`${u.numero_interno ?? "s/n"} · ${u.marca ?? ""} ${u.modelo ?? ""} · ${u.profundidad_actual_mm ?? "—"} mm${u.reesculturado ? " · reesculturada" : ""}`}
+                </option>
+              ))}
+            </select>
+            <button onClick={() => void corregir(m.id)} disabled={!eleccion[m.id] || ocupado !== null}
+              className="rounded bg-sky-700 px-2 py-0.5 font-semibold text-white disabled:opacity-50">
+              {ocupado === m.id ? "Corrigiendo…" : "Corregir"}
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
