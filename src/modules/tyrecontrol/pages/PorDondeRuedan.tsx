@@ -4,7 +4,7 @@ import { Route as IconoRuta } from "lucide-react";
 import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import {
   cargarMapaRegion, COLOR_TIPO, estadoMapaRegion, NOMBRE_TIPO, porDondeRuedanFlota, TIPOS_VIA, consumoVehiculo,
-  type EstadoCargaMapa, type PorTipo, type TrabajoVias, type VehiculoFlotaVias, type ConsumoVehiculo,
+  type EstadoCargaMapa, type PorTipo, type TrabajoVias, type VehiculoFlotaVias, type ConsumoVehiculo, type ConsumoPeriodo,
 } from "../services/porDondeRueda";
 import { BarraTipos, Leyenda } from "../components/PorDondeRueda";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
@@ -125,7 +125,7 @@ export default function PorDondeRuedan() {
                   <th className="px-2 py-2 text-right" style={{ color: COLOR_TIPO.urbana }}>% {NOMBRE_TIPO.urbana}</th>
                   <th className="px-2 py-2 text-right">% Autopista + autovía</th>
                   <th className="px-2 py-2 text-right">% Carretera</th>
-                  <th className="px-2 py-2 text-right" title="Litros ÷ km del contador del aparato desde que se instaló">Consumo medio</th>
+                  <th className="px-2 py-2 text-right" title="Litros ÷ km del periodo, del contador del aparato de Movertis">Consumo</th>
                 </tr>
               </thead>
               <tbody>
@@ -144,13 +144,8 @@ export default function PorDondeRuedan() {
                     <td className="px-2 py-1.5 text-right tabular-nums">{pctDe(v.porTipo, ["autopista", "autovia"]) ?? "—"}{v.porTipo ? " %" : ""}</td>
                     <td className="px-2 py-1.5 text-right tabular-nums">{pctDe(v.porTipo, ["nacional", "autonomica", "local"]) ?? "—"}{v.porTipo ? " %" : ""}</td>
                     <td className="px-2 py-1.5 text-right tabular-nums">
-                      {v.consumoMedioL100 == null ? <span className="text-slate-500" title="El aparato no da el gasóleo">—</span> : (
-                        <button onClick={() => setAbierto(abierto === v.vehiculoId ? null : v.vehiculoId)} aria-expanded={abierto === v.vehiculoId}
-                          className="border-b border-dashed border-sky-500 font-bold text-slate-100 hover:text-sky-300">
-                          {v.consumoMedioL100.toFixed(1).replace(".", ",")} <span className="font-semibold text-slate-400">L/100 km</span>
-                          <span className="ml-1 text-[9px] text-sky-400">{abierto === v.vehiculoId ? "▲" : "▼"}</span>
-                        </button>
-                      )}
+                      <CeldaConsumo c={v.consumo ?? null} abierto={abierto === v.vehiculoId}
+                        onClick={() => setAbierto(abierto === v.vehiculoId ? null : v.vehiculoId)} />
                     </td>
                   </tr>
                   {abierto === v.vehiculoId && (
@@ -168,6 +163,11 @@ export default function PorDondeRuedan() {
           <div className="text-[11px] text-slate-500">
             Calculado cada mañana con el GPS de Movertis (un punto cada ~10 s) pegado al mapa de OpenStreetMap.
             Los % son sobre los km con vía conocida; «sin vía» (cocheras, saltos del GPS) no cuenta.
+            <br />
+            Consumo: litros ÷ km del periodo según el contador del aparato de Movertis (una lectura cada madrugada, desde el 27/11/2026).{" "}
+            <span className="mr-1 inline-block h-2 w-2 rounded-full bg-emerald-400" />fiable (más de 300 km){" "}
+            <span className="ml-2 mr-1 inline-block h-2 w-2 rounded-full bg-amber-400" />orientativo (pocos km o algún día descartado){" "}
+            <span className="ml-2 mr-1 inline-block h-2 w-2 rounded-full bg-rose-500" />no fiable (contador de litros parado o cifra imposible).
           </div>
         </div>
       )}
@@ -248,6 +248,29 @@ function CargaMapaRegion() {
   );
 }
 
+
+/** La cifra del periodo con su fiabilidad. Se pulsa para ver el día a día. */
+function CeldaConsumo({ c, abierto, onClick }: { c: ConsumoPeriodo | null; abierto: boolean; onClick: () => void }) {
+  if (!c) return <span className="text-slate-500" title="El aparato no da el gasóleo">—</span>;
+  const vida = c.vida != null ? ` · toda la vida: ${coma(c.vida)} L/100 km` : "";
+  const punto = c.fiabilidad === "alta" ? "bg-emerald-400" : c.fiabilidad === "media" ? "bg-amber-400" : "bg-rose-500";
+  const titulo = c.fiabilidad === "alta" ? `Fiabilidad alta${vida}`
+    : `${c.fiabilidad === "media" ? "Fiabilidad media" : c.fiabilidad === "no_fiable" ? "No fiable" : "Sin cifra"}${c.motivo ? `: ${c.motivo}` : ""}${vida}`;
+  return (
+    <button onClick={onClick} aria-expanded={abierto} title={titulo}
+      className="inline-flex items-center gap-1.5 border-b border-dashed border-sky-500 text-right hover:text-sky-300">
+      {c.fiabilidad && <span className={`inline-block h-2 w-2 rounded-full ${punto}`} />}
+      {c.l100 != null ? (
+        <span className={`font-bold ${c.fiabilidad === "alta" ? "text-slate-100" : "text-slate-300"}`}>
+          {coma(c.l100)} <span className="font-semibold text-slate-400">L/100 km</span>
+        </span>
+      ) : (
+        <span className={`text-[11px] ${c.fiabilidad === "no_fiable" ? "text-rose-300" : "text-slate-400"}`}>{c.motivo ?? "—"}</span>
+      )}
+      <span className="text-[9px] text-sky-400">{abierto ? "▲" : "▼"}</span>
+    </button>
+  );
+}
 
 const coma = (v: number | null, dec = 1) => (v == null ? "—" : v.toFixed(dec).replace(".", ","));
 const diaMes = (iso: string) => iso.slice(0, 10).split("-").reverse().slice(0, 2).join("/");

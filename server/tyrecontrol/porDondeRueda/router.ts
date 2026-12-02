@@ -21,7 +21,7 @@ import { analizarDia } from "./servicio.ts";
 import { estadoSinDatos, resumenFlota, resumenVehiculo, type DiasDeVehiculo, type FilaGuardada } from "./resumen.ts";
 import { HORA_FIN, HORA_INICIO, ultimaVuelta } from "./worker.ts";
 import { estadoCarga, iniciarCarga, REGIONES } from "./cargaRegion.ts";
-import { consumoPorDias, mediaDeTodaLaVida, type FilaLectura } from "./consumo.ts";
+import { consumoPeriodoPorVehiculo, consumoPorDias, type FilaLectura } from "./consumo.ts";
 
 const PAGINA = 1000;
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
@@ -162,17 +162,23 @@ export function createPorDondeRuedaRouter(): Router {
       }
       const marcadosSet = new Set(marcadosIds);
 
-      // El consumo medio de toda la vida, de la última foto del contador del
-      // aparato (Movertis). Ver consumo.ts.
+      // El gasóleo del periodo (resta de las fotos diarias del contador del
+      // aparato) con su fiabilidad, y la media de toda la vida de referencia.
+      // Ver consumo.ts. La foto del día siguiente a `hasta` cierra el último día.
+      const cierre = new Date(Date.parse(`${hasta}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
       const lecturas: FilaLectura[] = [];
-      for (let i = 0; i < ids.length; i += 150) {
-        const { data } = await supabase.from("tc_lecturas_aparato")
-          .select("vehiculo_id, fecha, leido_en, consumido_l, odometro_km")
-          .in("vehiculo_id", ids.slice(i, i + 150)).gte("fecha", hoyMenos(30))
-          .not("consumido_l", "is", null).order("fecha", { ascending: false }).limit(5000);
-        lecturas.push(...((data ?? []) as FilaLectura[]));
+      for (let i = 0; i < ids.length; i += 100) {
+        for (let pag = 0; ; pag += PAGINA) {
+          const { data, error } = await supabase.from("tc_lecturas_aparato")
+            .select("vehiculo_id, fecha, leido_en, horas_motor, consumido_l, odometro_km")
+            .in("vehiculo_id", ids.slice(i, i + 100)).gte("fecha", desde).lte("fecha", cierre)
+            .order("vehiculo_id").order("fecha").range(pag, pag + PAGINA - 1);
+          if (error) throw new Error(error.message);
+          lecturas.push(...((data ?? []) as FilaLectura[]));
+          if ((data ?? []).length < PAGINA) break;
+        }
       }
-      const consumo = mediaDeTodaLaVida(lecturas);
+      const consumo = consumoPeriodoPorVehiculo(lecturas, desde, hasta);
       const porVehiculo = new Map(resumenFlota(filas).map((r) => [r.vehiculoId, r]));
 
       // Qué ha pasado con cada día analizado, para decir POR QUÉ no hay datos
@@ -204,7 +210,7 @@ export function createPorDondeRuedaRouter(): Router {
         },
         vehiculos: ids.map((id) => ({
           vehiculoId: id, ...nombres.get(id), activo: marcadosSet.has(id),
-          consumoMedioL100: consumo.get(id) ?? null,
+          consumo: consumo.get(id) ?? null,
           ...(porVehiculo.get(id) ?? { dias: 0, km: 0, porTipo: null, pctUrbana: null }),
           estado: estadoSinDatos(dias.get(id) ?? { ok: 0, sinPuntos: 0, errores: 0, ultimoError: null }, vuelta, ventana),
         })),
