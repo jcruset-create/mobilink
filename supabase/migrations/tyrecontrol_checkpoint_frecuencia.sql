@@ -10,20 +10,30 @@
 --
 -- ── Por qué semanas y no pasadas ────────────────────────────────────────────
 --
--- Porque el informe del arco es una FOTO: trae la última medición de cada
--- vehículo y nada más (ver `services/checkpoint.ts`). Un autobús que pasa
--- cinco veces en una semana deja UNA revisión, la última. Contar pasadas
--- daría un número que depende de cada cuánto se descarga el informe, no de
--- cuánto pasa el autobús. La semana es el grano que el dato de verdad tiene.
+-- Porque «habitualmente» es regularidad, no cantidad. El arco mide casi a
+-- diario y un autobús que duerme en esa base deja cuatro o cinco pasadas por
+-- semana: contando pasadas, uno que pasó veinte veces en tres semanas y
+-- desapareció quedaría por delante de otro que pasa una vez cada semana sin
+-- faltar. Para saber con quién se puede contar importa lo segundo.
+--
+-- (La primera versión de esta nota decía que el informe del arco solo deja
+-- UNA revisión por vehículo y semana. Era una suposición sacada del formato
+-- del informe, y los datos reales la desmienten: en Plana, a 2/12/2026, hay
+-- medición los siete días de casi todas las semanas, y el vehículo que pasa
+-- las doce tiene de media 44 pasadas guardadas. El recuento de pasadas se
+-- devuelve igual, en `pasadas`, y la pantalla lo enseña en el detalle.)
 --
 -- ── El denominador sale del propio arco ─────────────────────────────────────
 --
--- «Pasó en 9 de 12 semanas» engaña si en tres de esas doce el informe no
--- llegó: el autobús no faltó, faltó el correo. Por eso se devuelve también
--- `semanas_informe`: en cuántas semanas hubo ALGUNA medición del arco en esa
--- empresa. Una semana sin ningún vehículo medido es una semana sin informe, y
--- no se le cuenta en contra a nadie. De paso resuelve la semana en curso, que
--- casi siempre está vacía hasta que llega el informe.
+-- «Pasó en 9 de 12 semanas» engaña si en tres de esas doce el arco no midió
+-- a nadie —avería, informe que no llegó—: el autobús no faltó, faltó el arco.
+-- Por eso se devuelve también `semanas_informe`: en cuántas semanas hubo
+-- ALGUNA medición del arco en esa empresa. Una semana sin ningún vehículo
+-- medido no se le cuenta en contra a nadie.
+--
+-- La semana en curso entra con los días que lleve. Un miércoles, el autobús
+-- que suele pasar los jueves sale con una semana menos hasta que pase: es
+-- una de doce, y el listón de «habitual» (la mitad) la absorbe.
 --
 -- ── Qué es «del arco» ───────────────────────────────────────────────────────
 --

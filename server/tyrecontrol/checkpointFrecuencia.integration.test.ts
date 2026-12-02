@@ -4,8 +4,8 @@
  * La función contesta a «¿qué vehículos pasan habitualmente por el arco?», y
  * las tres cosas que la harían mentir no se ven leyendo el SQL:
  *
- *   · contar PASADAS en vez de semanas (el informe del arco es una foto: dos
- *     descargas en la misma semana no son dos semanas);
+ *   · contar PASADAS en vez de semanas (el arco mide casi a diario: dos
+ *     pasadas en la misma semana no son dos semanas);
  *   · contar como del arco una revisión que repasó un técnico;
  *   · que las pasadas de OTRA empresa inflen el denominador de esta.
  *

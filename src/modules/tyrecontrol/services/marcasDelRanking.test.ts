@@ -70,6 +70,14 @@ describe("lo que se enseña en la celda", () => {
     expect(t).toContain("Habitual.");
   });
 
+  it("y dice cuántas veces pasó: «12 de 12» no distingue al que pasa a diario del que pasa los lunes", () => {
+    const aDiario = detalleCheckpoint({ semanas: 12, pasadas: 44, ultima: null, semanasInforme: 12 });
+    const losLunes = detalleCheckpoint({ semanas: 12, pasadas: 12, ultima: null, semanasInforme: 12 });
+    expect(aDiario).toContain(": 44 pasadas.");
+    expect(losLunes).toContain(": 12 pasadas.");
+    expect(detalleCheckpoint({ semanas: 1, pasadas: 1, ultima: null, semanasInforme: 12 })).toContain(": 1 pasada.");
+  });
+
   it("el título no dice «habitual» de quien no lo es, ni se rompe sin fecha", () => {
     const t = detalleCheckpoint(paso(1, 12, null));
     expect(t).toContain("1 semana de las 12");
