@@ -1474,6 +1474,8 @@ export interface Intervencion {
    *  falta en abiertas/planificadas y en registros muy antiguos. */
   numero?: string | null;
   resumen: string | null; resumen_ia: string | null; n_operaciones: number; created_at?: string;
+  /** El tipo dominante (montaje, desmontaje…), o «tacografo» para una revisión de tacógrafo. */
+  tipo_principal?: string | null;
   montaje_antes?: MontajeSnapshot[] | null;
   montaje_despues?: MontajeSnapshot[] | null;
   incidencias?: IncidenciaOrigen[] | null;

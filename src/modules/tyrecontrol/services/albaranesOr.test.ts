@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   acciones, casarProducto, emparejar, faltaEnCambio, fechaIso, gomaDeTexto, gomasVendidas, lecturaDePareja,
   llevaReesculturado, origenDeOperacion, ponerSalida, quitarCambio, salidaDeAlmacen, tipoDePagina,
-  type CambioDecidido, type LineaStock, type PaginaLeida,
+  buscarVehiculo, distanciaMatricula, esDeTacografo, unidadDeLectura, type CambioDecidido, type LineaStock, type PaginaLeida,
 } from "./albaranesOr";
 import { esCambio, type LecturaParteProveedor } from "./parteProveedor";
 
@@ -126,6 +126,53 @@ describe("usada escogida del almacén", () => {
     expect((acciones([c], { ...base, reesculturado: false })[0].args as Record<string, unknown>).p_reesculturar_mm).toBeNull();
     expect(faltaEnCambio({ ...c, neumaticoId: null })).toContain("escoge");
     expect(faltaEnCambio(c)).toBeNull();
+  });
+});
+
+describe("leer mejor: matrícula, Nº de vehículo y tacógrafo (PDF del 01–02/12/2026)", () => {
+  const veh = [
+    { matricula: "7851JNT", numero_unidad: "1015" }, { matricula: "3302KWV", numero_unidad: "1127" },
+    { matricula: "0690GDK", numero_unidad: "635" }, { matricula: "7851JNP", numero_unidad: "2000" },
+  ];
+
+  it("la distancia cuenta letras cambiadas, de más y de menos", () => {
+    expect(distanciaMatricula("7851NT", "7851JNT")).toBe(1);
+    expect(distanciaMatricula("3302KWW", "3302 KWV")).toBe(1);
+    expect(distanciaMatricula("7851JNT", "7851JNT")).toBe(0);
+  });
+
+  it("el Nº de vehículo sale de la línea NºVEHICULO del albarán", () => {
+    expect(unidadDeLectura(lect({ productos: [prod("REVISION DE FLOTA", 1), prod("NºVEHICULO:1015", 1)] }))).toBe("1015");
+    expect(unidadDeLectura(lect({ numero_unidad: "77" }))).toBe("77");
+    expect(unidadDeLectura(lect({ productos: [prod("EQUILIBRADO", 1)] }))).toBeNull();
+  });
+
+  it("busca el vehículo: exacto, por Nº de vehículo o por una letra, nunca a ciegas", () => {
+    expect(buscarVehiculo("7851 JNT", null, veh)).toMatchObject({ vehiculo: { matricula: "7851JNT" }, aviso: null });
+    // 7851NT está a una letra de 7851JNT… y a dos de 7851JNP: el Nº 1015 decide.
+    expect(buscarVehiculo("7851NT", "1015", veh)?.vehiculo.matricula).toBe("7851JNT");
+    expect(buscarVehiculo("3302KWW", null, veh)).toMatchObject({ vehiculo: { matricula: "3302KWV" } });
+    // Sin Nº y con dos casi iguales, no se escoge ninguno.
+    expect(buscarVehiculo("7851JN", null, veh)).toBeNull();
+    // El Nº no vale con una matrícula que no se parece en nada.
+    expect(buscarVehiculo("1111AAA", "1015", veh)).toBeNull();
+  });
+
+  it("empareja el albarán y la OR aunque la OR traiga la matrícula mal (7851JNT / 7851NT)", () => {
+    const { parejas } = emparejar([
+      { indice: 14, lectura: lect({ albaran_numero: "B2_0005860", fecha: "01/12/2026", matricula: "7851JNT", km: 601937 }) },
+      { indice: 15, lectura: lect({ pt_numero: "B2_26/5.152", fecha: "01/12/2026", matricula: "7851NT", km: 601937, filas: [fila(1, "")] }) },
+    ]);
+    expect(parejas).toHaveLength(1);
+    expect(parejas[0].or?.indice).toBe(15);
+    expect(parejas[0].avisos.join(" ")).toContain("7851NT");
+  });
+
+  it("los albaranes de tacógrafo van aparte; la revisión de flota o las presiones, no", () => {
+    expect(esDeTacografo(lect({ albaran_numero: "B2_0005888", productos: [
+      prod("REVISION TACOGRAFO DIGITAL VDO", 1), prod("KIT UNIFICADO TACOGRAFO*** 4300", 1), prod("Original VDO Printer Paper", 1), prod("NºVEHICULO:1211", 1)] }))).toBe(true);
+    expect(esDeTacografo(lect({ productos: [prod("VERIFICA.PRESIONES X MATRICULA", 1), prod("REVISION DE FLOTA", 1)] }))).toBe(false);
+    expect(esDeTacografo(lect({ productos: [prod("REVISION TACOGRAFO DIGITAL VDO", 1), prod("EQUILIBRADO CAMION", 2)] }))).toBe(false);
   });
 });
 

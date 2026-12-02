@@ -6,11 +6,12 @@ import {
 import { claveDeParte, interpretar, type ProductoParteProveedor } from "../services/parteProveedor";
 import {
   MM_REESCULTURADO, NOMBRE_ORIGEN, acciones, casarProducto, emparejar, faltaEnCambio, gomaDeTexto, gomasVendidas,
-  lecturaDePareja, llevaReesculturado, normMatricula, numeroDeOperacion, origenDeOperacion, ponerSalida, quitarCambio, salidaDeAlmacen, tipoDePagina,
+  buscarVehiculo, esDeTacografo, lecturaDePareja, llevaReesculturado, numeroDeOperacion, origenDeOperacion, ponerSalida, quitarCambio, salidaDeAlmacen, tipoDePagina,
   type CambioDecidido, type GomaDeTexto, type LineaStock, type Origen, type PaginaLeida, type Pareja, type SaleDe,
 } from "../services/albaranesOr";
 import { cerrarOperacion, estadoImportacion, guardarDocumentos, partirPdf, stockAlmacen } from "../services/albaranesOrApi";
 import { baseMedida } from "../services/medidas";
+import { supabase } from "../services/supabase";
 import type { MontajeActual, PosicionVehiculo, UsadoEnAlmacen, Vehiculo } from "../types";
 
 /**
@@ -58,6 +59,14 @@ interface Operacion {
   intervencionId?: string;
   /** Documentos de esta pareja que ya están ligados a la operación. */
   docsYa?: string[];
+  /** Albarán de tacógrafo: se guarda como intervención de tacógrafo, sin neumáticos. */
+  tacografo?: boolean;
+}
+
+/** El resumen que verá el historial del vehículo en una operación sin neumáticos. */
+function resumenSinNeumaticos(o: Operacion): string {
+  const lineas = o.productos.map((p) => (p.descripcion ?? "").trim()).filter((d) => d && !/^N\W{0,2}\s*VEH[IÍ]CULO/i.test(d));
+  return `${o.tacografo ? "Tacógrafo" : "Servicio"}${o.numero ? ` · ${o.numero}` : ""}: ${lineas.join(", ") || "sin detalle"}`.slice(0, 500);
 }
 
 const NUEVA = (productos: ProductoParteProveedor[], usada: boolean): GomaDeTexto | null => {
@@ -112,16 +121,18 @@ function revisar(o: Operacion): Operacion {
   return { ...o, errores, estado };
 }
 
-/** Una matrícula que se diferencia en un solo carácter (3302KWW → 3302KWV). */
-function parecida(m: string, vehiculos: Vehiculo[]): Vehiculo | null {
-  const c = vehiculos.filter((v) => {
-    const x = normMatricula(v.matricula);
-    if (x.length !== m.length || !m) return false;
-    let d = 0;
-    for (let i = 0; i < x.length; i++) if (x[i] !== m[i]) d++;
-    return d === 1;
-  });
-  return c.length === 1 ? c[0] : null;
+type EnControl = { fecha: string; tipo: string | null } | null | "sin_mirar";
+
+/** ¿Hay ya una intervención del centro de tacógrafos para ese vehículo, de esa semana? */
+async function enControlTacografos(vehiculoId: string, fecha: string | null): Promise<EnControl> {
+  if (!fecha) return "sin_mirar";
+  const d = new Date(`${fecha}T12:00:00Z`);
+  const dia = (n: number) => new Date(d.getTime() + n * 86_400_000).toISOString().slice(0, 10);
+  const { data, error } = await supabase.from("tc_tacografo_intervenciones").select("fecha, tipo_operacion")
+    .eq("vehiculo_id", vehiculoId).gte("fecha", dia(-7)).lte("fecha", dia(7)).order("fecha", { ascending: false }).limit(1);
+  if (error) return "sin_mirar";
+  const r = (data ?? [])[0] as { fecha: string; tipo_operacion: string | null } | undefined;
+  return r ? { fecha: r.fecha, tipo: r.tipo_operacion } : null;
 }
 
 export default function ImportarAlbaranesOr() {
@@ -148,20 +159,32 @@ export default function ImportarAlbaranesOr() {
       const hecha = previas.find((p) => p.pareja.clave === pareja.clave && (p.estado === "guardada" || p.estado === "guardando"));
       if (hecha) { resultado.push(hecha); continue; }
       const l = lecturaDePareja(pareja);
-      const leida = normMatricula(l.matricula);
-      let v = vehiculos.find((x) => normMatricula(x.matricula) === leida) ?? null;
-      const avisos = [...pareja.avisos];
-      if (!v && leida) {
-        v = parecida(leida, vehiculos);
-        if (v) avisos.push(`Se ha leído «${l.matricula}», que no existe: se ha tomado ${v.matricula}, que solo cambia en una letra. Compruébalo.`);
-      }
+      const encontrado = buscarVehiculo(l.matricula, l.numero_unidad, vehiculos);
+      const v = encontrado?.vehiculo ?? null;
+      const avisos = [...pareja.avisos, ...(encontrado?.aviso ? [encontrado.aviso] : [])];
+      const tacografo = [pareja.albaran, pareja.or].every((d) => !d || esDeTacografo(d.lectura));
       const base: Operacion = {
         pareja, numero: numeroDeOperacion(l), fecha: pareja.fecha, km: l.km ?? null, vehiculo: v,
         posiciones: [], montajes: [], stock: [], usados: [], productos: l.productos ?? [], mediciones: [], servicios: [],
         serviciosSinCasar: [], cambios: [], reesculturado: llevaReesculturado(l.productos ?? []), salidaYaApuntada: false,
-        avisos, errores: [], estado: "lista",
+        avisos, errores: [], estado: "lista", tacografo,
       };
       if (!v) { resultado.push({ ...base, errores: [`El vehículo ${l.matricula ?? "(sin matrícula)"} no está dado de alta.`], estado: "bloqueada" }); continue; }
+      if (tacografo) {
+        // No es trabajo de neumáticos: ni ruedas, ni mediciones, ni almacén. Se
+        // guarda como intervención de tacógrafo en el historial del vehículo.
+        const control = await enControlTacografos(v.id, pareja.fecha);
+        const op: Operacion = {
+          ...base, avisos: [...avisos,
+            control === "sin_mirar" ? "Sin fecha: no se ha podido mirar el Control de tacógrafos."
+              : control ? `El informe del centro ya está en Control de tacógrafos (${control.fecha.split("-").reverse().join("/")}).`
+              : "El informe del centro de esta revisión todavía no está en Control de tacógrafos."],
+          servicios: [{ servicio: "revision_tacografo", cantidad: 1, observaciones: (l.productos ?? []).map((x) => x.descripcion).join(" · ").slice(0, 300) }],
+        };
+        if (!op.numero) op.errores.push("No se ha leído el número de albarán ni de OR: es lo que evita importarla dos veces.");
+        resultado.push(op);
+        continue;
+      }
       if (!stockPor.has(v.empresa_id)) stockPor.set(v.empresa_id, stockAlmacen(v.empresa_id).catch(() => []));
       if (!usadosPor.has(v.empresa_id)) usadosPor.set(v.empresa_id, listarUsadosAlmacen(v.empresa_id).catch(() => []));
       const [posiciones, montajes, stock, usados] = await Promise.all([
@@ -245,6 +268,13 @@ export default function ImportarAlbaranesOr() {
           hechas++; setProgreso(`Leyendo página ${hechas} de ${pgs.length}…`);
         }
       }));
+      // Las que no se han reconocido se leen otra vez, una sola: la segunda lectura suele salir.
+      const otra = ls.filter((p) => tipoDePagina(p.lectura) === "otra");
+      for (const [k, p] of otra.entries()) {
+        setProgreso(`Releyendo las páginas dudosas (${k + 1} de ${otra.length})…`);
+        const n = await leerPagina(pgs[p.indice], p.indice, f.name);
+        if (tipoDePagina(n.lectura) !== "otra") ls[p.indice] = n;
+      }
       setLeidas(ls);
       setProgreso("Emparejando albaranes con su OR…");
       await construir(ls, []);
@@ -303,7 +333,10 @@ export default function ImportarAlbaranesOr() {
         servicios: o.servicios,
       });
       const cierre = r.ya_guardado ? null : await cerrarOperacion({ vehiculoId: v.id, intervencionId: r.intervencion_id, desde }).catch(() => null);
-      await guardarDocumentos(r.intervencion_id, o.fecha, documentosDe(o));
+      const sinNeumaticos = o.cambios.length === 0;
+      await guardarDocumentos(r.intervencion_id, o.fecha, documentosDe(o), {
+        tipoPrincipal: o.tacografo ? "tacografo" : null, resumen: sinNeumaticos ? resumenSinNeumaticos(o) : null,
+      });
       const numero = cierre?.numero ?? r.numero;
       cambiar(i, (x) => ({ ...x, estado: "guardada", intervencionId: r.intervencion_id, resultado: r.ya_guardado
         ? `Ya estaba guardada${numero ? ` como ${numero}` : ""}; documentos ligados.`
@@ -452,6 +485,7 @@ function Tarjeta({ o, onVer, onConfirmar, onLigar, onCambiar, ocupadas }: {
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <b className="text-base">{o.vehiculo?.matricula ?? o.pareja.matricula ?? "—"}</b>
         {o.vehiculo?.numero_unidad && <span className="rounded border border-slate-600 px-1.5 text-[11px]">Nº {o.vehiculo.numero_unidad}</span>}
+        {o.tacografo && <span className="rounded bg-violet-500/20 px-1.5 text-[11px] font-bold text-violet-200">Tacógrafo</span>}
         <span className="text-[12px] text-slate-400">{o.fecha?.split("-").reverse().join("/") ?? "—"} · {o.km ? `${o.km.toLocaleString("es-ES")} km` : "sin km"}</span>
         {o.pareja.albaran && <button onClick={() => onVer(o.pareja.albaran!.indice)} className="rounded bg-slate-700 px-2 py-0.5 text-[11px] hover:bg-slate-600">📄 Albarán {alb?.albaran_numero ?? "?"}</button>}
         {o.pareja.or && <button onClick={() => onVer(o.pareja.or!.indice)} className="rounded bg-slate-700 px-2 py-0.5 text-[11px] hover:bg-slate-600">📄 OR {or?.pt_numero ?? or?.or_numero ?? "?"}</button>}
@@ -467,7 +501,9 @@ function Tarjeta({ o, onVer, onConfirmar, onLigar, onCambiar, ocupadas }: {
         </div>
       </div>
 
-      {o.estado !== "ya" && (o.cambios.length > 0 ? (
+      {o.estado !== "ya" && o.tacografo ? (
+        <div className="mb-2 text-[12px] text-slate-400">Revisión de tacógrafo: se guarda como intervención de tacógrafo del vehículo, sin neumáticos.</div>
+      ) : o.estado !== "ya" && (o.cambios.length > 0 ? (
         <table className="mb-2 w-full text-xs">
           <thead className="text-[10px] uppercase text-slate-500">
             <tr><th className="py-1 text-left">Rueda</th><th className="py-1 text-left">Entra</th><th className="py-1 text-left">Neumático</th><th className="py-1 text-left">Sale</th><th /></tr>
@@ -546,7 +582,7 @@ function Tarjeta({ o, onVer, onConfirmar, onLigar, onCambiar, ocupadas }: {
           Las usadas se han reesculturado (quedan marcadas como reesculturadas, con {MM_REESCULTURADO} mm)
         </label>
       )}
-      {editable && libres.length > 0 && (
+      {editable && !o.tacografo && libres.length > 0 && (
         <select id={`anadir-${o.pareja.clave}`} value="" onChange={(e) => e.target.value && onCambiar((x) => ({ ...x, cambios: [...x.cambios, decidirCambio(x, e.target.value, "proveedor_nuevo", new Set())] }))}
           className="mb-2 rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-xs text-slate-300">
           <option value="">+ Añadir una rueda cambiada…</option>

@@ -939,7 +939,10 @@ export default function VehiculoDetalle() {
               {intervenciones.map((iv) => (
                 <div key={iv.id} className="flex items-start justify-between gap-3 rounded-lg bg-slate-900 p-3">
                   <div className="min-w-0">
-                    <div className="text-[11px] text-slate-400">{iv.fecha} · {iv.n_operaciones} operación(es)</div>
+                    <div className="text-[11px] text-slate-400">
+                      {iv.tipo_principal === "tacografo" && <span className="mr-1 rounded bg-violet-500/20 px-1 text-[10px] font-bold uppercase text-violet-200">tacógrafo</span>}
+                      {iv.fecha} · {iv.n_operaciones} operación(es)
+                    </div>
                     <div className="text-sm text-slate-200">{iv.resumen_ia || iv.resumen || "—"}</div>
                   </div>
                   <button onClick={() => abrirIntervencion(iv)} className="shrink-0 rounded-lg border border-sky-600 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-600/10">Visualizar</button>
