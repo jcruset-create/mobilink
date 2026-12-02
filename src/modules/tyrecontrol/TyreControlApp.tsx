@@ -65,6 +65,7 @@ import InformeHistorialNeumatico from "./pages/informes/InformeHistorialNeumatic
 import InformeHistorialVehiculo from "./pages/informes/InformeHistorialVehiculo";
 import InformeEconomico from "./pages/informes/InformeEconomico";
 import InformeConsumos from "./pages/informes/InformeConsumos";
+import InformePresionConsumo from "./pages/informes/InformePresionConsumo";
 import InformeRendimiento from "./pages/informes/InformeRendimiento";
 import InformeRankings from "./pages/informes/InformeRankings";
 import InformeDesgaste from "./pages/informes/InformeDesgaste";
@@ -132,6 +133,7 @@ export default function TyreControlApp() {
               <Route element={<RoleRoute roles={["administrador"]} />}>
                 <Route path="economico" element={<InformeEconomico />} />
                 <Route path="consumos" element={<InformeConsumos />} />
+                <Route path="presion-consumo" element={<InformePresionConsumo />} />
                 <Route path="rankings" element={<InformeRankings />} />
                 <Route path="productividad" element={<InformeProductividad />} />
                 <Route path="operaciones-informe" element={<InformeOperaciones />} />

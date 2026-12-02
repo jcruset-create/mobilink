@@ -5,7 +5,6 @@ import { informeConsumos, type InformeConsumos as Datos, type VehiculoConsumo } 
 import { KpiCard } from "../../components/informes/KpiCard";
 import { TableWrap, tdCls, thCls } from "../../components/ui";
 import { descargarCSV } from "../../utils/exportar";
-import PresionYConsumo from "./PresionYConsumo";
 
 /**
  * Informes → Consumos de gasóleo.
@@ -126,7 +125,11 @@ export default function InformeConsumos() {
       : vista === "fiables" ? v.consumo.fiabilidad === "alta"
       : vista === "no_fiables" ? v.consumo.fiabilidad === "no_fiable"
       : v.consumo.fiabilidad === "alta" || v.consumo.fiabilidad === "media");
-    return l.sort((a, b) => (desvio(b) ?? -999) - (desvio(a) ?? -999));
+    // Primero los fiables, luego los orientativos: un orientativo con 90 km
+    // puede dar +150 % por un repostaje y taparía lo que de verdad hay que
+    // revisar. Dentro de cada grupo, de más a menos desviación.
+    const rango = (v: VehiculoConsumo) => ({ alta: 0, media: 1, no_fiable: 3 } as Record<string, number>)[v.consumo.fiabilidad ?? ""] ?? 2;
+    return l.sort((a, b) => rango(a) - rango(b) || (desvio(b) ?? -999) - (desvio(a) ?? -999));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vs, vista, mediaTipo]);
 
@@ -228,7 +231,7 @@ export default function InformeConsumos() {
 
       <div className="rounded-lg border border-slate-700 bg-slate-800 p-3">
         <div className="mb-2 flex flex-wrap items-center gap-2">
-          <div className="text-[11px] font-bold uppercase text-slate-400">Vehículo a vehículo · los que más se desvían de su tipo primero</div>
+          <div className="text-[11px] font-bold uppercase text-slate-400">Vehículo a vehículo · primero los fiables, de más a menos desviación</div>
           <div className="no-imprimir ml-auto flex flex-wrap gap-1.5">
             {VISTAS.map((x) => (
               <button key={x.v} onClick={() => setVista(x.v)}
@@ -319,7 +322,10 @@ export default function InformeConsumos() {
         </TableWrap>
       </div>
 
-      <PresionYConsumo empresaId={filtros.empresaId} desde={desde} hasta={hasta} />
+      <div className="no-imprimir text-[12px] text-slate-300">
+        ¿Gastan más los días que ruedan con los neumáticos bajos? Lo tienes en la pestaña{" "}
+        <Link to="/tyrecontrol/informes/presion-consumo" className="font-semibold text-sky-300 hover:underline">Presión y consumo →</Link>
+      </div>
 
       <div className="text-[10px] text-slate-500">
         Litros y km del contador del aparato de Movertis: una lectura cada madrugada; el consumo de un periodo es la resta de lecturas.
