@@ -221,7 +221,14 @@ export interface CambioDecidido {
   goma?: GomaDeTexto | null;
   /** ¿Había goma montada en esa posición? Si la hay, se desmonta antes. */
   haySaliente: boolean;
+  /** A dónde va la que había: almacén de usados (por defecto), papelera o a otra rueda del vehículo. */
+  sale?: SaleDe | null;
+  /** Esta rueda recibe la goma que estaba en otra posición (su id): no entra nada nuevo. */
+  desde?: string | null;
 }
+
+/** El destino de la goma que se quita. */
+export type SaleDe = { a: "almacen" } | { a: "papelera" } | { a: "posicion"; posicionId: string };
 
 export interface OpcionesAcciones {
   vehiculoId: string;
@@ -243,16 +250,38 @@ export const MM_REESCULTURADO = 8;
 export const MOTIVO_PROVEEDOR = "Neumático aportado por el proveedor/taller externo";
 export const MOTIVO_USADA_SIN_FICHA = "Neumático usado del cliente sin ficha en el almacén de usados";
 
-/** Cada cambio son dos acciones: desmontar lo que había y montar lo que entra. */
+/**
+ * Las acciones, en el orden en que se pueden ejecutar:
+ *  1. se quita lo que va al almacén de usados o a la papelera;
+ *  2. se pasan de rueda las que se quedan en el vehículo, primero las que van
+ *     a una rueda ya libre (E1 → E3 solo después de quitar la de E3);
+ *  3. se monta lo que entra nuevo o del almacén.
+ */
 export function acciones(cambios: CambioDecidido[], o: OpcionesAcciones): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
+  const ocupadas = new Set(cambios.filter((c) => c.haySaliente).map((c) => c.posicionId));
   for (const c of cambios) {
-    if (c.haySaliente) {
-      out.push({
-        rpc: "tc_desmontar_neumatico", posicion_origen: c.posicionId, destino_codigo: o.destinoSaliente,
-        args: { p_km: o.km, p_motivo: "desgaste", p_obs: o.observacion },
-      });
-    }
+    if (!c.haySaliente || c.sale?.a === "posicion") continue;
+    out.push(c.sale?.a === "papelera"
+      ? { rpc: "tc_desmontar_neumatico", posicion_origen: c.posicionId,
+          args: { p_km: o.km, p_motivo: "desgaste", p_nuevo_estado: "pendiente_reciclaje", p_obs: o.observacion } }
+      : { rpc: "tc_desmontar_neumatico", posicion_origen: c.posicionId, destino_codigo: o.destinoSaliente,
+          args: { p_km: o.km, p_motivo: "desgaste", p_obs: o.observacion } });
+    ocupadas.delete(c.posicionId);
+  }
+  let pases = cambios.filter((c) => c.haySaliente && c.sale?.a === "posicion");
+  while (pases.length) {
+    const libre = pases.find((c) => !ocupadas.has((c.sale as { posicionId: string }).posicionId));
+    if (!libre) throw new Error(`Los pases de rueda no tienen salida: ${pases.map((c) => c.codigo).join(", ")} van a ruedas que siguen ocupadas`);
+    out.push({
+      rpc: "tc_cambiar_posicion", posicion_origen: libre.posicionId,
+      args: { p_posicion_destino: (libre.sale as { posicionId: string }).posicionId, p_km: o.km, p_obs: o.observacion },
+    });
+    ocupadas.delete(libre.posicionId);
+    pases = pases.filter((c) => c !== libre);
+  }
+  for (const c of cambios) {
+    if (c.desde) continue;
     const usada = c.origen === "cliente_usado" || c.origen === "cliente_usado_sin_ficha";
     const obs = usada && o.reesculturado ? `${o.observacion} [REESCULTURADO]` : o.observacion;
     const fueraDeAlmacen = c.origen === "proveedor_nuevo" || c.origen === "cliente_usado_sin_ficha"
@@ -294,6 +323,7 @@ export function acciones(cambios: CambioDecidido[], o: OpcionesAcciones): Record
 
 /** Lo que impide confirmar un cambio, o null. */
 export function faltaEnCambio(c: CambioDecidido): string | null {
+  if (c.desde) return null;
   if (c.origen === "proveedor_nuevo") return c.goma?.medida ? null : `${c.codigo}: falta la medida de la goma nueva`;
   if (c.origen === "cliente_usado_sin_ficha") return c.goma?.medida ? null : `${c.codigo}: falta la medida de la usada`;
   if (c.origen === "cliente_usado") return c.neumaticoId ? null : `${c.codigo}: escoge qué usada del almacén se ha montado`;
@@ -303,4 +333,36 @@ export function faltaEnCambio(c: CambioDecidido): string | null {
 /** Clave estable de la operación para `tc_guardar_parte_guiado`: el número de albarán (o de OR). */
 export function numeroDeOperacion(l: LecturaParteProveedor): string | null {
   return (l.albaran_numero ?? l.pt_numero ?? l.or_numero ?? null)?.trim() || null;
+}
+
+/** La fila y todas las que cuelgan de ella por pases de rueda (E1 → E3 → E4…). */
+function conColgantes(cambios: CambioDecidido[], posicionId: string): Set<string> {
+  const fuera = new Set([posicionId]);
+  for (let crece = true; crece;) {
+    crece = false;
+    for (const c of cambios) if (c.desde && fuera.has(c.desde) && !fuera.has(c.posicionId)) { fuera.add(c.posicionId); crece = true; }
+  }
+  return fuera;
+}
+
+/**
+ * Cambia a dónde va la goma que sale de una rueda. Si va a otra rueda del
+ * vehículo, esa rueda entra en la lista recibiéndola (y lo que tuviera puesto
+ * tendrá a su vez su propia salida). Si antes iba a otra rueda, esa fila se
+ * quita, con las que colgaran de ella.
+ */
+export function ponerSalida(cambios: CambioDecidido[], posicionId: string, sale: SaleDe, filaDestino?: CambioDecidido): CambioDecidido[] {
+  const colgantes = conColgantes(cambios, posicionId);
+  colgantes.delete(posicionId);
+  const out = cambios.filter((c) => !colgantes.has(c.posicionId)).map((c) => (c.posicionId === posicionId ? { ...c, sale } : c));
+  if (sale.a === "posicion" && filaDestino) out.push({ ...filaDestino, posicionId: sale.posicionId, desde: posicionId });
+  return out;
+}
+
+/** Quita una rueda de la lista. Si recibía la goma de otra, esa vuelve a ir al almacén de usados. */
+export function quitarCambio(cambios: CambioDecidido[], posicionId: string): CambioDecidido[] {
+  const desde = cambios.find((c) => c.posicionId === posicionId)?.desde ?? null;
+  const fuera = conColgantes(cambios, posicionId);
+  return cambios.filter((c) => !fuera.has(c.posicionId))
+    .map((c) => (c.posicionId === desde ? { ...c, sale: { a: "almacen" as const } } : c));
 }
