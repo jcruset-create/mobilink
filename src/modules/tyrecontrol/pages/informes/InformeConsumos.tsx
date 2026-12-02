@@ -5,6 +5,7 @@ import { informeConsumos, type InformeConsumos as Datos, type VehiculoConsumo } 
 import { KpiCard } from "../../components/informes/KpiCard";
 import { TableWrap, tdCls, thCls } from "../../components/ui";
 import { descargarCSV } from "../../utils/exportar";
+import PresionYConsumo from "./PresionYConsumo";
 
 /**
  * Informes → Consumos de gasóleo.
@@ -307,6 +308,8 @@ export default function InformeConsumos() {
           </table>
         </TableWrap>
       </div>
+
+      <PresionYConsumo empresaId={filtros.empresaId} desde={desde} hasta={hasta} />
 
       <div className="text-[10px] text-slate-500">
         Litros y km del contador del aparato de Movertis: una lectura cada madrugada; el consumo de un periodo es la resta de lecturas.

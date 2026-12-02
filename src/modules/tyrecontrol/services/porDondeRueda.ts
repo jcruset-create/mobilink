@@ -146,6 +146,24 @@ export interface InformeConsumos {
 export const informeConsumos = (p: { empresaId: string; desde: string; hasta: string }) =>
   pedir<InformeConsumos>(`/informe-consumos?${new URLSearchParams(p)}`);
 
+export interface PresionConsumo {
+  empresaId: string; desde: string; hasta: string;
+  tramos: number; vehiculos: number; sinObjetivo: number; sinPresion: number;
+  estado: "faltan_datos" | "sin_efecto" | "efecto";
+  veredicto: string;
+  pendiente: { porPunto: number; ic95: [number, number]; n: number; vehiculos: number } | null;
+  grupos: Array<{ grupo: string; nombre: string; tramos: number; vehiculos: number; km: number; litros: number; l100: number | null; vsSusDiasBuenos: number | null }>;
+  puntos: Array<{ vehiculoId: string; fecha: string; km: number; litros: number; l100: number; desv: number; grupo: string }>;
+  porVehiculo: Array<{
+    vehiculoId: string; matricula?: string | null; unidad?: string | null; base?: string | null;
+    tramos: number; tramosBajos: number; desvMedia: number; l100Buenos: number | null; l100Bajos: number | null; litrosExtra: number | null;
+  }>;
+}
+
+/** Informes → Consumos → «Presión y consumo». Solo administradores. */
+export const presionConsumo = (p: { empresaId: string; desde: string; hasta: string }) =>
+  pedir<PresionConsumo>(`/presion-consumo?${new URLSearchParams(p)}`);
+
 /** La casilla de la ficha. La base comprueba que sea administrador. */
 export async function activarAnalisisVias(vehiculoId: string, activo: boolean): Promise<void> {
   const { error } = await supabase.rpc("tc_analisis_vias_activar", { p_vehiculo: vehiculoId, p_activo: activo });
