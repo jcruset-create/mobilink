@@ -11,6 +11,7 @@ import { condicionDeOperacion, resumenMontajes } from "../../../../shared/condic
 import type { OperacionNeumatico, OperacionMovimiento, OperacionAdjunto, CatDestino } from "../types";
 import { TIPO_OPERACION_LABELS, MOTIVO_OPERACION_LABELS, ESTADO_OPERACION_LABELS } from "../types";
 import PlanoSnapshot from "../components/PlanoSnapshot";
+import { documentosDeOperacion, type DocumentoOperacion } from "../services/albaranesOrApi";
 import { TableWrap, tdCls, thCls } from "../components/ui";
 
 /**
@@ -259,7 +260,8 @@ export default function InformeIntervencion() {
             {(interv.pausa_seg ?? 0) > 0 ? <> · <span className="text-slate-500">pausas</span> {fmtDur(interv.pausa_seg)}</> : null}
           </div>
         </div>
-        {interv.observaciones && <div className="mt-2 text-[12px] text-slate-400">{interv.observaciones}</div>}
+        {interv.observaciones && <div className="mt-2 whitespace-pre-line text-[12px] text-slate-400">{interv.observaciones}</div>}
+        <DocumentosDelTaller intervencionId={id!} />
         {esHistoricoAlbaran(interv) && (
           <div className="mt-2 rounded border border-slate-600 bg-slate-900/60 px-2 py-1 text-[12px] text-slate-300">
             <b>{etiquetaHistorico(interv)}</b>
@@ -589,6 +591,29 @@ export default function InformeIntervencion() {
         Mobilink TyreControl · Parte {interv.numero ?? "sin número"} · Los hechos salen de las operaciones registradas;
         el texto redactado no añade datos. Stock: foto tomada al cierre.
       </div>
+    </div>
+  );
+}
+
+/** El albarán y la OR del taller ligados a la operación, con su PDF. Ver «Albaranes y OR del taller». */
+function DocumentosDelTaller({ intervencionId }: { intervencionId: string }) {
+  const [docs, setDocs] = useState<DocumentoOperacion[]>([]);
+  useEffect(() => {
+    let vivo = true;
+    documentosDeOperacion(intervencionId).then((d) => { if (vivo) setDocs(d); }).catch(() => undefined);
+    return () => { vivo = false; };
+  }, [intervencionId]);
+  if (!docs.length) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 text-[12px]">
+      <span className="text-slate-500">Documentos del taller:</span>
+      {docs.map((d) => (
+        <a key={`${d.tipo}-${d.numero}`} href={d.url ?? undefined} target="_blank" rel="noopener noreferrer"
+          className="rounded border border-slate-600 px-2 py-0.5 text-slate-200 hover:bg-slate-700">
+          📄 {d.tipo === "albaran" ? "Albarán" : "OR"} {d.numero}
+          {d.importe != null && d.tipo === "albaran" ? ` · ${d.importe.toLocaleString("es-ES", { minimumFractionDigits: 2 })} €` : ""}
+        </a>
+      ))}
     </div>
   );
 }

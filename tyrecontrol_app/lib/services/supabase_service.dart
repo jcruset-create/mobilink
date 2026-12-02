@@ -993,6 +993,19 @@ class TyreControlApi {
     return (cuerpo as Map)['url'] as String;
   }
 
+  /// El albarán y la OR del taller ligados a una intervención («Albaranes y
+  /// OR del taller» en la web), con un enlace firmado de una hora a su PDF.
+  static Future<List<Map<String, dynamic>>> documentosDelTaller(String intervencionId) async {
+    final r = await http.get(
+      Uri.parse('$kBackendUrl/api/tyrecontrol/albaranes-or/intervencion/$intervencionId'),
+      headers: {if (currentSessionToken != null) 'Authorization': 'Bearer $currentSessionToken'},
+    ).timeout(const Duration(seconds: 20));
+    if (r.statusCode != 200) return const [];
+    final cuerpo = jsonDecode(r.body);
+    final lista = cuerpo is Map ? cuerpo['documentos'] : null;
+    return lista is List ? lista.map((e) => Map<String, dynamic>.from(e as Map)).toList() : const [];
+  }
+
   // ── Parte guiado (Realizar operación) ────────────────────────
   //
   // El operario recorre el parte paso a paso desde la tablet. Lo que aquí se
