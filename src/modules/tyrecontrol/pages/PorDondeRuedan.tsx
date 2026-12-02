@@ -311,7 +311,14 @@ function ConsumoDiaADia({ vehiculoId, titulo, desde, hasta }: { vehiculoId: stri
           <tbody>
             {d.dias.map((x) => (
               <tr key={x.fecha} className="border-t border-slate-700/60" title={x.aviso ?? undefined}>
-                <td className="py-1 text-slate-300">{diaMes(x.fecha)}{x.aviso && <span className="ml-1 text-amber-400">⚠</span>}</td>
+                <td className="py-1 text-slate-300">
+                  {diaMes(x.fecha)}{x.aviso && <span className="ml-1 text-amber-400">⚠</span>}
+                  {(x.horas ?? 0) > 36 && (
+                    <span className="ml-1.5 rounded bg-amber-500/15 px-1 text-[10px] text-amber-300" title="Faltó la lectura de madrugada: este tramo junta varios días">
+                      {Math.round((x.horas ?? 0) / 24)} días
+                    </span>
+                  )}
+                </td>
                 <td className="py-1 text-right tabular-nums">{coma(x.km, 0)}</td>
                 <td className="py-1 text-right tabular-nums">{coma(x.litros, 0)}</td>
                 <td className="py-1 text-right font-bold tabular-nums">{coma(x.l100)}</td>
@@ -329,7 +336,7 @@ function ConsumoDiaADia({ vehiculoId, titulo, desde, hasta }: { vehiculoId: stri
         </table>
       )}
       <div className="mt-1.5 text-[10px] text-slate-500">
-        Los días de menos de 50 km salen sin L/100 km. Un día sin moverse sale con 0. ⚠ = el contador bajó o dio un salto imposible: ese dato no se cuenta.
+        Los días de menos de 50 km salen sin L/100 km. Un día sin moverse sale con 0. ⚠ = el contador bajó o dio un salto imposible: ese dato no se cuenta. «2 días» = faltó una lectura de madrugada y el tramo junta los dos.
       </div>
     </div>
   );

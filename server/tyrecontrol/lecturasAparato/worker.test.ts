@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { HORA_LOCAL, fechaLocal, porVehiculo, tocaHoy } from "./worker.ts";
+import { HORA_LIMITE, HORA_LOCAL, fechaLocal, porVehiculo, tocaHoy, ultimaVueltaDeHoy } from "./worker.ts";
 
 const enMadrid = (iso: string) => new Date(iso);
 
@@ -18,10 +18,23 @@ describe("el reloj de la foto diaria", () => {
     expect(tocaHoy(hoyTemprano, enMadrid("2026-11-27T22:00:00Z"))).toBe(false);
   });
 
-  it("un servidor que arranca a las once recupera la foto que no se tomó", () => {
-    // Lo de ayer está hecho; hoy no. A las 11:00 toca, no se espera a mañana.
+  it("un servidor que arranca a mediodía recupera la foto que no se tomó", () => {
+    // Lo de ayer está hecho; hoy no. A las 12:00 de Madrid toca, no se espera a mañana.
     const ayer = Date.parse("2026-11-26T05:00:00Z");
     expect(tocaHoy(ayer, enMadrid("2026-11-27T11:00:00Z"))).toBe(true);
+  });
+
+  it("por la tarde ya no: mejor un hueco que una foto a media tarde", () => {
+    expect(HORA_LIMITE).toBe(14);
+    const ayer = Date.parse("2026-11-26T05:00:00Z");
+    expect(tocaHoy(ayer, enMadrid("2026-11-27T12:59:00Z"))).toBe(true);   // 13:59 en Madrid
+    expect(tocaHoy(ayer, enMadrid("2026-11-27T13:00:00Z"))).toBe(false);  // 14:00
+    expect(tocaHoy(null, enMadrid("2026-11-27T21:48:00Z"))).toBe(false);  // 22:48
+  });
+
+  it("la última vuelta con tiempo para reintentar", () => {
+    expect(ultimaVueltaDeHoy(enMadrid("2026-11-27T12:30:00Z"))).toBe(false); // 13:30 → la de 13:45 aún vale
+    expect(ultimaVueltaDeHoy(enMadrid("2026-11-27T12:50:00Z"))).toBe(true);  // 13:50 → la siguiente sería 14:05
   });
 
   it("la hora es la local, no UTC", () => {

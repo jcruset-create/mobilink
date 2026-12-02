@@ -33,6 +33,15 @@ import { enTandas, mitades } from "./calculo.ts";
 
 /** Hora local a la que se toma la foto. Ver la cabecera. */
 export const HORA_LOCAL = 4;
+/**
+ * Hasta qué hora se recupera la foto de hoy (o los vehículos que fallaron).
+ * Pasada esta hora es mejor un hueco que una foto a media tarde: el tramo de
+ * ese día mediría 10 h y el del siguiente 38, y el L/100 km diario bailaría.
+ * Con el hueco, el tramo cubre dos días y la pantalla lo dice.
+ */
+export const HORA_LIMITE = 14;
+/** Días que se guarda la lectura entera del aparato; después, solo los contadores. */
+export const DIAS_LECTURA_ENTERA = 30;
 /** Cada cuánto se mira si toca. No es la frecuencia de la foto: es la del reloj. */
 export const LATIDO_MS = 15 * 60 * 1000;
 /** Vehículos por petición. Sobrio a propósito: 751 de golpe dan 502. */
@@ -67,9 +76,15 @@ function horaLocal(instante: Date, zona: string): number {
  * la de ese día, y uno que ya la hizo no la repite por la noche.
  */
 export function tocaHoy(ultimoMs: number | null, ahora: Date, zona = ZONA_HORARIA_POR_DEFECTO): boolean {
-  if (horaLocal(ahora, zona) < HORA_LOCAL) return false;
+  const h = horaLocal(ahora, zona);
+  if (h < HORA_LOCAL || h >= HORA_LIMITE) return false;
   if (ultimoMs == null) return true;
   return fechaLocal(new Date(ultimoMs), zona) !== fechaLocal(ahora, zona);
+}
+
+/** ¿Es la última vuelta con tiempo para reintentar hoy? */
+export function ultimaVueltaDeHoy(ahora: Date, zona = ZONA_HORARIA_POR_DEFECTO): boolean {
+  return horaLocal(new Date(ahora.getTime() + LATIDO_MS), zona) >= HORA_LIMITE;
 }
 
 export interface ResultadoFoto {
@@ -142,6 +157,19 @@ export async function tickLecturasAparato(ahora = new Date()): Promise<Resultado
       let sinContadores = 0;
       const fallidos: string[] = [];
 
+      // Los que ya tienen la foto de hoy no se vuelven a leer. Antes, una
+      // vuelta cortada a medias (sin cupo, un fallo al guardar) se repetía
+      // entera horas después y PISABA las fotos buenas de las 04:00 con
+      // otras de la noche: el «día» de esos vehículos pasaba a medir 44 h.
+      const yaHoy = new Set<string>();
+      for (let pag = 0; ; pag += 1000) {
+        const { data, error } = await supabase.from("tc_lecturas_aparato").select("vehiculo_id")
+          .eq("empresa_id", empresaId).eq("fecha", fecha).range(pag, pag + 999);
+        if (error) throw new Error(`No se han podido leer las fotos de hoy: ${error.message}`);
+        for (const x of (data ?? []) as { vehiculo_id: string }[]) yaHoy.add(String(x.vehiculo_id));
+        if ((data ?? []).length < 1000) break;
+      }
+
       for (const cuenta of await resolveTelematicsConnectors(empresaId)) {
         const conector = cuenta.connector;
         if (!sabeLeerSensores(conector)) continue;
@@ -205,13 +233,28 @@ export async function tickLecturasAparato(ahora = new Date()): Promise<Resultado
           }
         };
 
-        for (const tanda of enTandas([...deUnidad.keys()], TANDA)) await pedir(tanda);
+        const pendientes = [...deUnidad.entries()].filter(([, v]) => !yaHoy.has(v)).map(([u]) => u);
+        for (const tanda of enTandas(pendientes, TANDA)) await pedir(tanda);
       }
 
-      r.hechas.push(empresaId);
       r.guardados += guardados;
       r.sinContadores += sinContadores;
       r.fallidos.push(...fallidos);
+
+      // Con vehículos sin leer, el día no se da por hecho: la vuelta
+      // siguiente (cada cuarto de hora) pide solo esos, hasta HORA_LIMITE.
+      if (fallidos.length && !ultimaVueltaDeHoy(ahora, zona)) {
+        console.log(`[lecturas-aparato] ${empresaId}: ${fallidos.length} sin leer; se reintenta en la vuelta siguiente`);
+        continue;
+      }
+      r.hechas.push(empresaId);
+
+      // La lectura entera ocupa casi 2 KB por vehículo y día (unos 500 MB al
+      // año con la flota actual). Pasado un mes basta con los contadores.
+      const corte = fechaLocal(new Date(ahora.getTime() - DIAS_LECTURA_ENTERA * 86_400_000), zona);
+      const { error: eLimpia } = await supabase.from("tc_lecturas_aparato").update({ lectura: null })
+        .eq("empresa_id", empresaId).lt("fecha", corte).not("lectura", "is", null);
+      if (eLimpia) console.error("[lecturas-aparato] limpieza:", eLimpia.message);
 
       await upsertSyncState({
         tenantId: empresaId,
