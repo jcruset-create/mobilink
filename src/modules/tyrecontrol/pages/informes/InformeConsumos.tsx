@@ -25,6 +25,16 @@ const hoyMenos = (d: number) => new Date(Date.now() - d * 86_400_000).toISOStrin
 const l100 = (litros: number, km: number) => (km > 0 ? Math.round((1000 * litros) / km) / 10 : null);
 const NOMBRE_TIPO = (t: string | null) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : "(sin tipo)");
 
+/** El tipo con su configuración de ejes al lado: «Autobus · 2X4 BUS». */
+function TipoConConfig({ tipo, config }: { tipo: string | null; config?: string | null }) {
+  return (
+    <span className="whitespace-nowrap">
+      {NOMBRE_TIPO(tipo)}
+      {config && <span className="ml-1.5 rounded border border-slate-600 px-1 text-[10px] text-slate-300">{config}</span>}
+    </span>
+  );
+}
+
 /** Desviación a partir de la que un vehículo se marca para revisar. */
 const DESVIO_ALTO = 15;
 
@@ -102,12 +112,12 @@ export default function InformeConsumos() {
   const grupos = useMemo(() => {
     const g = new Map<string, VehiculoConsumo[]>();
     for (const v of fiables) {
-      const k = `${v.tipo ?? ""}|${v.base ?? "(sin base)"}`;
+      const k = `${v.tipo ?? ""}|${v.config ?? ""}|${v.base ?? "(sin base)"}`;
       g.set(k, [...(g.get(k) ?? []), v]);
     }
     return [...g.entries()].map(([k, l]) => {
-      const [t, b] = k.split("|");
-      return { tipo: t, base: b, n: l.length, ...suma(l) };
+      const [t, c, b] = k.split("|");
+      return { tipo: t, config: c || null, base: b, n: l.length, ...suma(l) };
     }).sort((a, b) => b.n - a.n);
   }, [fiables]);
 
@@ -130,8 +140,8 @@ export default function InformeConsumos() {
   if (!d || `${d.empresaId}|${d.desde}|${d.hasta}` !== clave) return <div className="text-slate-400">Calculando los consumos…</div>;
 
   const exportar = () => descargarCSV(`consumos-${desde}-${hasta}.csv`,
-    ["Nº unidad", "Matrícula", "Tipo", "Base", "Fiabilidad", "Motivo", "Km", "Litros", "L/100 km periodo", "Media de su tipo", "Desviación %", "L/100 km toda la vida", "Días con dato"],
-    vs.map((v) => [v.unidad, v.matricula, NOMBRE_TIPO(v.tipo), v.base, v.consumo.fiabilidad ? TEXTO_FIAB[v.consumo.fiabilidad] : "sin cifra",
+    ["Nº unidad", "Matrícula", "Tipo", "Configuración de ejes", "Base", "Fiabilidad", "Motivo", "Km", "Litros", "L/100 km periodo", "Media de su tipo", "Desviación %", "L/100 km toda la vida", "Días con dato"],
+    vs.map((v) => [v.unidad, v.matricula, NOMBRE_TIPO(v.tipo), v.config ?? "", v.base, v.consumo.fiabilidad ? TEXTO_FIAB[v.consumo.fiabilidad] : "sin cifra",
       v.consumo.motivo, v.consumo.km, v.consumo.litros, v.consumo.l100, mediaTipo.get(v.tipo ?? "") ?? null, desvio(v), v.consumo.vida, v.dias]));
   const exportarContadores = () => descargarCSV(`contadores-para-movertis-${hasta}.csv`,
     ["Nº unidad", "Matrícula", "Base", "Problema", "Litros contador", "Km contador", "Daría L/100 km"],
@@ -187,7 +197,7 @@ export default function InformeConsumos() {
           <Evolucion vs={fiables} />
         </div>
         <div className="rounded-lg border border-slate-700 bg-slate-800 p-3">
-          <div className="mb-2 text-[11px] font-bold uppercase text-slate-400">Por tipo y base (solo fiables)</div>
+          <div className="mb-2 text-[11px] font-bold uppercase text-slate-400">Por tipo, ejes y base (solo fiables)</div>
           <TableWrap>
             <table className="w-full text-xs">
               <thead><tr>
@@ -200,8 +210,8 @@ export default function InformeConsumos() {
                   const m = mediaTipo.get(g.tipo);
                   const c = g.l100 != null && m ? (g.l100 > m * 1.03 ? "text-rose-300" : g.l100 < m * 0.97 ? "text-emerald-300" : "") : "";
                   return (
-                    <tr key={`${g.tipo}|${g.base}`}>
-                      <td className={tdCls}>{NOMBRE_TIPO(g.tipo || null)}</td><td className={tdCls}>{g.base}</td>
+                    <tr key={`${g.tipo}|${g.config}|${g.base}`}>
+                      <td className={tdCls}><TipoConConfig tipo={g.tipo || null} config={g.config} /></td><td className={tdCls}>{g.base}</td>
                       <td className={`${tdCls} text-right tabular-nums`}>{g.n}</td>
                       <td className={`${tdCls} text-right tabular-nums`}>{miles(g.km)}</td>
                       <td className={`${tdCls} text-right tabular-nums`}>{miles(g.litros)}</td>
@@ -245,7 +255,7 @@ export default function InformeConsumos() {
                   <tr key={v.id}>
                     <td className={`${tdCls} tabular-nums`}>{v.unidad ?? "—"}</td>
                     <td className={tdCls}><Link to={`/tyrecontrol/vehiculos/${v.id}`} className="font-bold text-sky-300 hover:underline">{v.matricula ?? "—"}</Link></td>
-                    <td className={tdCls}>{NOMBRE_TIPO(v.tipo)}</td>
+                    <td className={tdCls}><TipoConConfig tipo={v.tipo} config={v.config} /></td>
                     <td className={tdCls}>{v.base ?? "—"}</td>
                     <td className={tdCls} title={v.consumo.motivo ?? undefined}>
                       {f ? <><span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${PUNTO[f]}`} />{TEXTO_FIAB[f]}</> : <span className="text-slate-500">sin cifra</span>}

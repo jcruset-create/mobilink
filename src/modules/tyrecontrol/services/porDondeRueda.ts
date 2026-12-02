@@ -128,6 +128,8 @@ export const consumoVehiculo = (vehiculoId: string, p: { desde: string; hasta: s
 
 export interface VehiculoConsumo {
   id: string; matricula: string | null; unidad: string | null; tipo: string | null; base: string | null;
+  /** Configuración de ejes (tc_config_ejes.nombre). */
+  config?: string | null;
   consumo: ConsumoPeriodo;
   dias: number;
   semanas: Record<string, { litros: number; km: number }>;
