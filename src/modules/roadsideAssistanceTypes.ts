@@ -236,6 +236,10 @@ export type RoadsideAssistanceFile = {
 };
 
 export type RoadsideTrackingResponse = {
+  /** La ruta que le falta a la furgoneta, por carretera (línea azul del mapa). */
+  ruta?: [number, number][];
+  /** Lo recorrido desde la salida del taller (gris punteado). */
+  recorrido?: [number, number][];
   assistance: RoadsideAssistance;
   vanPlate?: string | null;
   vanMarca?: string | null;

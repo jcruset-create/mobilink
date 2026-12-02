@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
+import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
@@ -57,6 +57,10 @@ type Props = {
   workshopLat?: number | null;
   workshopLng?: number | null;
   workshopLabel?: string;
+  /** La ruta que le falta, por carretera (azul). La da Google con la ETA. */
+  ruta?: [number, number][] | null;
+  /** Lo recorrido desde la salida del taller (gris punteado). */
+  recorrido?: [number, number][] | null;
 };
 
 function FitBounds({ points }: { points: [number, number][] }) {
@@ -86,6 +90,8 @@ export default function RoadsideMap({
   workshopLat,
   workshopLng,
   workshopLabel = "Taller Mobilink",
+  ruta,
+  recorrido,
 }: Props) {
   const hasVehicle =
     vehicleLat != null &&
@@ -110,6 +116,11 @@ export default function RoadsideMap({
     points.push([assistanceLat, assistanceLng]);
   }
   if (hasVehicle) points.push([vehicleLat!, vehicleLng!]);
+  const lineaRuta = (ruta ?? []).filter((p) => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]));
+  const lineaHecha = (recorrido ?? []).filter((p) => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]));
+  // El encuadre abarca también las dos líneas (de dónde viene y por dónde llega).
+  if (lineaRuta.length > 1) points.push(...lineaRuta);
+  if (lineaHecha.length > 1) points.push(lineaHecha[0]);
 
   return (
     <MapContainer
@@ -124,6 +135,18 @@ export default function RoadsideMap({
       />
 
       <FitBounds points={points} />
+
+      {/* Lo ya recorrido, en gris punteado, debajo de la ruta. */}
+      {lineaHecha.length > 1 && (
+        <Polyline positions={lineaHecha} pathOptions={{ color: "#64748b", weight: 4, opacity: 0.85, dashArray: "2 8", lineCap: "round" }} />
+      )}
+      {/* La ruta que le falta, en azul, con un borde blanco para que se vea sobre el mapa. */}
+      {lineaRuta.length > 1 && (
+        <>
+          <Polyline positions={lineaRuta} pathOptions={{ color: "#ffffff", weight: 9, opacity: 0.9, lineCap: "round" }} />
+          <Polyline positions={lineaRuta} pathOptions={{ color: "#1d4ed8", weight: 5, opacity: 1, lineCap: "round" }} />
+        </>
+      )}
 
       {/* Pin del taller (destino de vuelta) o punto de asistencia */}
       {hasWorkshop ? (

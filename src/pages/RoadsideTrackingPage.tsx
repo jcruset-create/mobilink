@@ -446,6 +446,8 @@ export default function RoadsideTrackingPage() {
                 etaKm={assistance.etaKm}
                 workshopLat={assistance.status === "en_camino_base" ? data?.workshop?.lat ?? null : null}
                 workshopLng={assistance.status === "en_camino_base" ? data?.workshop?.lng ?? null : null}
+                ruta={data?.ruta}
+                recorrido={data?.recorrido}
               />
             </Suspense>
             {assistance.etaActualizadoAt != null && (
