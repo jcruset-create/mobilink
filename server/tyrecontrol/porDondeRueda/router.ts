@@ -144,13 +144,13 @@ export function createPorDondeRuedaRouter(): Router {
       const meta = new Map<string, VehiculoMeta>();
       for (let i = 0; i < ids.length; i += 150) {
         const { data } = await supabase.from("tc_vehiculos")
-          .select("id, matricula, numero_unidad, tipo:tc_tipos_vehiculo(nombre), delegacion:tc_delegaciones(nombre)")
+          .select("id, matricula, numero_unidad, tipo:tc_tipos_vehiculo(nombre), delegacion:tc_delegaciones(nombre), config:tc_config_ejes(nombre)")
           .in("id", ids.slice(i, i + 150));
-        type Fila = { id: string; matricula: string | null; numero_unidad: string | null; tipo: { nombre?: string } | null; delegacion: { nombre?: string } | null };
+        type Fila = { id: string; matricula: string | null; numero_unidad: string | null; tipo: { nombre?: string } | null; delegacion: { nombre?: string } | null; config: { nombre?: string } | null };
         for (const v of (data ?? []) as unknown as Fila[]) {
           meta.set(String(v.id), {
             id: String(v.id), matricula: v.matricula ?? null, unidad: v.numero_unidad ?? null,
-            tipo: v.tipo?.nombre ?? null, base: v.delegacion?.nombre ?? null,
+            tipo: v.tipo?.nombre ?? null, base: v.delegacion?.nombre ?? null, config: v.config?.nombre ?? null,
           });
         }
       }

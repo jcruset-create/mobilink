@@ -17,7 +17,7 @@ import { consumoMedioL100 } from "../lecturaAparato.ts";
 import { tramos } from "../lecturasAparato/calculo.ts";
 import { aFoto, consumoPeriodoPorVehiculo, type ConsumoPeriodo, type FilaLectura } from "./consumo.ts";
 
-export interface VehiculoMeta { id: string; matricula: string | null; unidad: string | null; tipo: string | null; base: string | null }
+export interface VehiculoMeta { id: string; matricula: string | null; unidad: string | null; tipo: string | null; base: string | null; config?: string | null }
 
 export interface FilaInforme extends VehiculoMeta {
   consumo: ConsumoPeriodo;
@@ -81,7 +81,7 @@ export function armarInformeConsumos(
   const vehiculos: FilaInforme[] = [];
   const contadores: ProblemaContador[] = [];
   for (const [id, c] of consumo) {
-    const m = meta.get(id) ?? { id, matricula: null, unidad: null, tipo: null, base: null };
+    const m = meta.get(id) ?? { id, matricula: null, unidad: null, tipo: null, base: null, config: null };
     const fs = porVeh.get(id) ?? [];
     const semanas: FilaInforme["semanas"] = {};
     for (const t of tramos(fs.map(aFoto))) {

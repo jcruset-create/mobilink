@@ -43,6 +43,7 @@ const TABS = [
   { to: "/tyrecontrol/informes/prevision", label: "Previsión de compra" },
   { to: "/tyrecontrol/informes/presiones", label: "Presiones" },
   { to: "/tyrecontrol/informes/consumos", label: "Consumos", interna: true },
+  { to: "/tyrecontrol/informes/presion-consumo", label: "Presión y consumo", interna: true },
   { to: "/tyrecontrol/informes/productividad", label: "Productividad", interna: true },
   { to: "/tyrecontrol/informes/operaciones-informe", label: "Operaciones", interna: true },
   { to: "/tyrecontrol/informes/montajes", label: "Montajes de neumáticos", interna: true },
