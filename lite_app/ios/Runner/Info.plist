@@ -59,10 +59,25 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Mobilink Assist Lite accede a tus fotos para adjuntar imágenes ya hechas como evidencia de la asistencia.</string>
 
-	<!-- lib/services/tracker.dart (geolocator). Solo «mientras se usa la app»:
-	     el seguimiento lo arranca el operario al pulsar «En camino» y se corta
-	     al cerrar la asistencia. NO se pide el permiso «siempre», así que no
-	     se declara NSLocationAlwaysAndWhenInUseUsageDescription. -->
+	<!-- lib/services/tracker.dart (geolocator). El seguimiento lo arranca el
+	     operario al pulsar «En camino» y se corta al cerrar la asistencia.
+	     La app pide SOLO «mientras se usa» (Geolocator.requestPermission, que
+	     en iOS pide WhenInUse): nunca pide «siempre».
+
+	     Aun así hay que declarar las DOS claves. Apple no mira qué permiso
+	     pides, mira a qué APIs enlaza el binario, y geolocator trae las de
+	     «siempre» aunque no se llamen. Faltando la segunda, App Store Connect
+	     devolvió esto el 15/11/2026 con la 1.0.3 (174):
+
+	       ITMS-90683: Missing purpose string in Info.plist — The Info.plist
+	       file for the "Runner.app" bundle should contain a
+	       NSLocationAlwaysAndWhenInUseUsageDescription key.
+
+	     La entrega se daba por buena y la build no llegaba a TestFlight, que
+	     se quedó tres meses en la 1.0.0. Declararla NO hace que la app pida
+	     «siempre»: es un texto, no una petición. -->
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Mobilink Assist Lite envía la ubicación del dispositivo mientras la asistencia está en curso, también con la pantalla apagada, para que la central siga al operario y registre la llegada al punto.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Mobilink Assist Lite comparte tu ubicación con la central solo mientras tienes una asistencia en curso, para que sepan cuándo llegas. Fuera de una asistencia no se envía ninguna posición.</string>
 
