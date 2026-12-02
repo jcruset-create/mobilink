@@ -592,6 +592,11 @@ class _CambioNeumaticoScreenState extends State<CambioNeumaticoScreen> {
     setState(() => _trabajando = true);
     try {
       final res = await TyreControlApi.deshacerUltimaOperacion(widget.vehiculoId, _abiertoEn);
+      // Si lo deshecho era la alineación, su servicio del parte se va con ella.
+      if (_alineada && _intervencionId != null
+          && await TyreControlApi.quitarAlineacionSiNoQueda(_intervencionId!)) {
+        if (mounted) setState(() => _alineada = false);
+      }
       HapticFeedback.mediumImpact();
       await _cargar();
       _aviso(res, ok: res != 'Nada que deshacer');
@@ -1395,24 +1400,46 @@ class _CambioNeumaticoScreenState extends State<CambioNeumaticoScreen> {
   /// confirmación, y queda en el parte como operación del plan de trabajo.
   /// El plan exige una rueda montada a la que colgarla: se usa una del eje de
   /// dirección (E1_/DEL_), o la primera que haya.
+  ///
+  /// Se pregunta si es standard o compleja y se apunta además el servicio del
+  /// parte (alineacion_standard / alineacion_compleja): es lo que se factura
+  /// y lo que pone la etiqueta ALINEACIÓN en el historial del vehículo.
   Future<void> _alinearDireccion() async {
     final montajes = _montajePorPosicion.entries.toList();
     if (montajes.isEmpty) {
       _aviso('El vehículo no tiene ruedas montadas.', ok: false);
       return;
     }
-    final ok = await showDialog<bool>(
+    var tipo = 'standard';
+    final elegido = await showDialog<String>(
       context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Alinear dirección'),
-        content: const Text('Se apunta la alineación de la dirección de todo el vehículo en este trabajo.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(c).pop(false), child: const Text('Cancelar')),
-          FilledButton(onPressed: () => Navigator.of(c).pop(true), child: const Text('Alineada')),
-        ],
+      builder: (c) => StatefulBuilder(
+        builder: (c, setD) => AlertDialog(
+          title: const Text('Alinear dirección'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Se apunta la alineación de la dirección de todo el vehículo en este trabajo.'),
+              const SizedBox(height: 14),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'standard', label: Text('Standard')),
+                  ButtonSegment(value: 'compleja', label: Text('Compleja')),
+                ],
+                selected: {tipo},
+                onSelectionChanged: (s) => setD(() => tipo = s.first),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(c).pop(), child: const Text('Cancelar')),
+            FilledButton(onPressed: () => Navigator.of(c).pop(tipo), child: const Text('Alineada')),
+          ],
+        ),
       ),
     );
-    if (ok != true || !mounted) return;
+    if (elegido == null || !mounted) return;
     final dir = montajes.firstWhere(
       (e) {
         final c = _codigo(e.key).toUpperCase();
@@ -1426,9 +1453,14 @@ class _CambioNeumaticoScreenState extends State<CambioNeumaticoScreen> {
         vehiculoId: widget.vehiculoId,
         acciones: [{'tipo': 'alineacion', 'montaje': dir.id}],
         km: _km,
-        observaciones: 'Alineación de la dirección (vehículo completo)',
+        observaciones: 'Alineación de la dirección ($elegido) · vehículo completo',
         intervencionId: _intervencionId,
       );
+      // El servicio del parte. Sin intervención abierta no hay dónde
+      // apuntarlo: la operación sí queda y ya pone la etiqueta.
+      if (_intervencionId != null) {
+        await TyreControlApi.apuntarServicio(intervencionId: _intervencionId!, servicio: 'alineacion_$elegido');
+      }
       HapticFeedback.mediumImpact();
       if (mounted) setState(() => _alineada = true);
       _aviso('Alineación de la dirección apuntada', ok: true, conDeshacer: true);

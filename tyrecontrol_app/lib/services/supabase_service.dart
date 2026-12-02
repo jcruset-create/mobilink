@@ -1880,6 +1880,39 @@ class TyreControlApi {
 
   /// Deshace la última operación de montaje/desmontaje del vehículo desde
   /// [desde] (sesión de cambio). Devuelve una descripción de lo deshecho.
+  /// Apunta un servicio del parte (la alineación, p. ej.) en la intervención
+  /// abierta. Uno por intervención y servicio: si ya estaba, se queda.
+  static Future<void> apuntarServicio({
+    required String intervencionId,
+    required String servicio,
+    num cantidad = 1,
+  }) async {
+    await _db.from('tc_intervencion_servicios').upsert(
+      {'intervencion_id': intervencionId, 'servicio': servicio, 'cantidad': cantidad},
+      onConflict: 'intervencion_id,servicio',
+    );
+  }
+
+  /// Tras deshacer: si en la intervención ya no queda ninguna alineación sin
+  /// anular, se quita también su servicio del parte (si no, se facturaría una
+  /// alineación que no se hizo). Devuelve si se ha quitado.
+  static Future<bool> quitarAlineacionSiNoQueda(String intervencionId) async {
+    final vivas = await _db
+        .from('operaciones_neumaticos')
+        .select('id')
+        .eq('intervencion_id', intervencionId)
+        .eq('tipo_operacion', 'alineacion')
+        .or('is_anulada.is.null,is_anulada.eq.false')
+        .limit(1);
+    if ((vivas as List).isNotEmpty) return false;
+    await _db
+        .from('tc_intervencion_servicios')
+        .delete()
+        .eq('intervencion_id', intervencionId)
+        .inFilter('servicio', ['alineacion_standard', 'alineacion_compleja']);
+    return true;
+  }
+
   static Future<String> deshacerUltimaOperacion(String vehiculoId, DateTime desde) async {
     final data = await _db.rpc('tc_deshacer_ultima_operacion', params: {
       'p_vehiculo': vehiculoId,

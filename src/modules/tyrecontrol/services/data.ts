@@ -3,6 +3,7 @@ import { codigoDeUso } from "../catalogo/usos";
 import { hasRealValue, normalizarValor, type TipoDatoItv } from "./itvValores";
 import { medidaCanonica, sufijoComercial } from "./medidas";
 import { recorrerPaginas } from "./paginacion";
+import type { Etiqueta } from "./etiquetasIntervencion";
 import { pasosDesdeFilas, SEMANAS_CHECKPOINT, type PasoCheckpoint } from "./marcasDelRanking";
 import type { CombinacionCat, ReferenciaCat } from "./catalogoVinculado";
 import { claveModelo, kgDeIndice, kmhDeCodigo, medidaDeCatalogo, partesDeMedida, type PlanImportacion } from "./importarCatalogo";
@@ -1476,6 +1477,9 @@ export interface Intervencion {
   resumen: string | null; resumen_ia: string | null; n_operaciones: number; created_at?: string;
   /** El tipo dominante (montaje, desmontaje…), o «tacografo» para una revisión de tacógrafo. */
   tipo_principal?: string | null;
+  /** Para las etiquetas (etiquetasIntervencion.ts): sus servicios y sus operaciones. */
+  servicios?: Array<{ servicio: string }> | null;
+  ops_etiqueta?: Array<{ tipo_operacion: string | null; is_anulada?: boolean | null; km_vehiculo?: number | null }> | null;
   montaje_antes?: MontajeSnapshot[] | null;
   montaje_despues?: MontajeSnapshot[] | null;
   incidencias?: IncidenciaOrigen[] | null;
@@ -1525,7 +1529,12 @@ export function estadoIntervencion(i: Pick<Intervencion, "inicio_at" | "cerrada_
 }
 export interface FiltrosIntervenciones {
   empresaId?: string; vehiculoId?: string; estado?: EstadoIntervencion; desde?: string; hasta?: string;
+  /** Solo las que llevan esa etiqueta (alineación, tacógrafo…). Ver etiquetasIntervencion.ts. */
+  etiqueta?: Etiqueta;
 }
+
+/** Lo que hace falta para pintar las etiquetas de cada intervención. */
+const SELECT_ETIQUETAS = "servicios:tc_intervencion_servicios(servicio), ops_etiqueta:operaciones_neumaticos(tipo_operacion, is_anulada, km_vehiculo)";
 
 /** Una página del listado global de intervenciones, con total real (mismo
  *  patrón que listarOperacionesPagina: count exact, respeta la RLS). */
@@ -1535,8 +1544,12 @@ export async function listarIntervencionesPagina(
   tamano: number,
 ): Promise<{ filas: Intervencion[]; total: number }> {
   const desde = Math.max(0, pagina) * tamano;
-  let q = supabase.from("tc_intervenciones")
-    .select("*, empresa:tc_empresas(nombre), vehiculo:tc_vehiculos(matricula), tecnico:tc_usuarios(nombre)", { count: "exact" })
+  const select = `*, empresa:tc_empresas(nombre), vehiculo:tc_vehiculos(matricula), tecnico:tc_usuarios(nombre), ${SELECT_ETIQUETAS}`;
+  // Con etiqueta, la lista sale de tc_intervenciones_por_etiqueta (misma tabla,
+  // ya filtrada en la base): el total y la paginación siguen siendo reales.
+  let q = (filtros?.etiqueta
+    ? supabase.rpc("tc_intervenciones_por_etiqueta", { p_etiqueta: filtros.etiqueta }, { count: "exact" }).select(select)
+    : supabase.from("tc_intervenciones").select(select, { count: "exact" }))
     // Por la fecha del TRABAJO y no por la de registro: el histórico de
     // albaranes se importa hoy pero es de hace meses, y no puede salir encima
     // de lo de esta mañana. created_at desempata y sigue siendo la fecha real
@@ -1604,7 +1617,7 @@ export async function listarIntervenciones(vehiculoId: string): Promise<Interven
     () => undefined,
     () => undefined,
   );
-  const { data, error } = await supabase.from("tc_intervenciones").select("*").eq("vehiculo_id", vehiculoId)
+  const { data, error } = await supabase.from("tc_intervenciones").select(`*, ${SELECT_ETIQUETAS}`).eq("vehiculo_id", vehiculoId)
     .order("fecha", { ascending: false }).order("created_at", { ascending: false });
   if (error) throw new Error(error.message);
   return (data ?? []) as Intervencion[];
