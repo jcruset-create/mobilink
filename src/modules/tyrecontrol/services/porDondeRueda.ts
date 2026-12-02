@@ -122,6 +122,26 @@ export interface ConsumoVehiculo {
 export const consumoVehiculo = (vehiculoId: string, p: { desde: string; hasta: string }) =>
   pedir<ConsumoVehiculo>(`/vehiculo/${encodeURIComponent(vehiculoId)}/consumo?${new URLSearchParams(p)}`);
 
+export interface VehiculoConsumo {
+  id: string; matricula: string | null; unidad: string | null; tipo: string | null; base: string | null;
+  consumo: ConsumoPeriodo;
+  dias: number;
+  semanas: Record<string, { litros: number; km: number }>;
+}
+export interface ContadorProblema {
+  id: string; matricula: string | null; unidad: string | null; tipo: string | null; base: string | null;
+  motivo: string; litros: number | null; km: number | null; daria: number | null;
+}
+export interface InformeConsumos {
+  empresaId: string; desde: string; hasta: string; vehiculosActivos: number | null;
+  primeraLectura: string | null; diasPeriodo: number; diasCubiertos: number;
+  vehiculos: VehiculoConsumo[]; contadores: ContadorProblema[];
+}
+
+/** Informes → Consumos. Solo administradores. */
+export const informeConsumos = (p: { empresaId: string; desde: string; hasta: string }) =>
+  pedir<InformeConsumos>(`/informe-consumos?${new URLSearchParams(p)}`);
+
 /** La casilla de la ficha. La base comprueba que sea administrador. */
 export async function activarAnalisisVias(vehiculoId: string, activo: boolean): Promise<void> {
   const { error } = await supabase.rpc("tc_analisis_vias_activar", { p_vehiculo: vehiculoId, p_activo: activo });
