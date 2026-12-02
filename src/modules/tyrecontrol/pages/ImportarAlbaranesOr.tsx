@@ -6,8 +6,8 @@ import {
 import { claveDeParte, interpretar, type ProductoParteProveedor } from "../services/parteProveedor";
 import {
   MM_REESCULTURADO, NOMBRE_ORIGEN, acciones, casarProducto, emparejar, faltaEnCambio, gomaDeTexto, gomasVendidas,
-  lecturaDePareja, llevaReesculturado, normMatricula, numeroDeOperacion, origenDeOperacion, salidaDeAlmacen, tipoDePagina,
-  type CambioDecidido, type GomaDeTexto, type LineaStock, type Origen, type PaginaLeida, type Pareja,
+  lecturaDePareja, llevaReesculturado, normMatricula, numeroDeOperacion, origenDeOperacion, ponerSalida, quitarCambio, salidaDeAlmacen, tipoDePagina,
+  type CambioDecidido, type GomaDeTexto, type LineaStock, type Origen, type PaginaLeida, type Pareja, type SaleDe,
 } from "../services/albaranesOr";
 import { cerrarOperacion, estadoImportacion, guardarDocumentos, partirPdf, stockAlmacen } from "../services/albaranesOrApi";
 import { baseMedida } from "../services/medidas";
@@ -350,7 +350,7 @@ export default function ImportarAlbaranesOr() {
           Sube el PDF de {PROVEEDOR} con los albaranes y sus OR. Cada albarán con su OR es <b>una operación</b>: las nuevas
           del cliente se descuentan de su almacén, las usadas se escogen del almacén de usados (y si se rayaron quedan
           reesculturadas a {MM_REESCULTURADO} mm), las nuevas vendidas por el taller se dan de alta, lo que se quita va al almacén
-          de usados, y el albarán y la OR quedan ligados con su PDF. <b>No se guarda nada hasta que confirmas.</b>
+          de usados, a la papelera o a otra rueda del vehículo (lo eliges en «Sale»), y el albarán y la OR quedan ligados con su PDF. <b>No se guarda nada hasta que confirmas.</b>
         </p>
       </div>
 
@@ -416,6 +416,19 @@ const COLOR: Record<Estado, string> = {
 
 const mm = (v: number | string | null | undefined) => (v == null || v === "" ? "—" : `${String(v).replace(".", ",")} mm`);
 
+const valorSale = (s: SaleDe | null | undefined) => (s?.a === "posicion" ? `pos:${s.posicionId}` : s?.a ?? "almacen");
+
+/** «Sale»: almacén de usados, papelera o montada en otra rueda (que entra en la lista recibiéndola). */
+function cambiarSalida(o: Operacion, posicionId: string, valor: string): CambioDecidido[] {
+  if (!valor.startsWith("pos:")) return ponerSalida(o.cambios, posicionId, { a: valor === "papelera" ? "papelera" : "almacen" });
+  const destino = valor.slice(4);
+  const pos = o.posiciones.find((p) => p.id === destino);
+  return ponerSalida(o.cambios, posicionId, { a: "posicion", posicionId: destino }, {
+    posicionId: destino, codigo: pos?.codigo_posicion ?? "?", origen: "proveedor_nuevo", goma: null, productoId: null, neumaticoId: null,
+    haySaliente: o.montajes.some((m) => m.posicion_id === destino),
+  });
+}
+
 function Tarjeta({ o, onVer, onConfirmar, onLigar, onCambiar, ocupadas }: {
   o: Operacion; onVer: (i: number) => void; onConfirmar: () => void; onLigar: () => void;
   onCambiar: (f: (o: Operacion) => Operacion) => void; ocupadas: (posicionId: string) => Set<string>;
@@ -426,7 +439,13 @@ function Tarjeta({ o, onVer, onConfirmar, onLigar, onCambiar, ocupadas }: {
   const faltanDocs = o.estado === "ya" && [alb?.albaran_numero, or?.pt_numero].some((n) => n && !(o.docsYa ?? []).includes(n));
   const opcionesProducto = (c: CambioDecidido) => o.stock.filter((s) =>
     c.goma?.medida && s.medida && baseMedida(s.medida) === baseMedida(c.goma.medida) && s.nuevo > 0);
-  const hayUsadas = o.cambios.some((c) => c.origen === "cliente_usado" || c.origen === "cliente_usado_sin_ficha");
+  const hayUsadas = o.cambios.some((c) => !c.desde && (c.origen === "cliente_usado" || c.origen === "cliente_usado_sin_ficha"));
+  const codigoDe = (posicionId: string) => (o.posiciones.find((p) => p.id === posicionId)?.codigo_posicion ?? "?").replace(/_/g, " ");
+  /** La goma que hoy está puesta en esa rueda (la que se pasa a otra). */
+  const gomaEn = (posicionId: string) => {
+    const n = o.montajes.find((m) => m.posicion_id === posicionId)?.neumatico;
+    return n ? `${n.numero_interno ?? "s/n"} · ${n.marca ?? ""} ${n.modelo ?? ""} ${n.medida ?? ""}`.replace(/\s+/g, " ") : `la de ${codigoDe(posicionId)}`;
+  };
 
   return (
     <div className={`rounded-lg border bg-slate-800 p-3 ${COLOR[o.estado]}`}>
@@ -461,14 +480,17 @@ function Tarjeta({ o, onVer, onConfirmar, onLigar, onCambiar, ocupadas }: {
                 <tr key={c.posicionId} className="border-t border-slate-700/60">
                   <td className="py-1 font-semibold">{c.codigo.replace(/_/g, " ")}</td>
                   <td className="py-1">
+                    {c.desde ? <span className="text-sky-300">Pasa de {codigoDe(c.desde)}</span> : (
                     <select id={`origen-${o.pareja.clave}-${k}`} value={c.origen} disabled={!editable}
-                      onChange={(e) => onCambiar((x) => ({ ...x, cambios: x.cambios.map((y) => (y.posicionId === c.posicionId ? decidirCambio(x, c.posicionId, e.target.value as Origen, otras) : y)) }))}
+                      onChange={(e) => onCambiar((x) => ({ ...x, cambios: x.cambios.map((y) => (y.posicionId === c.posicionId ? { ...decidirCambio(x, c.posicionId, e.target.value as Origen, otras), sale: y.sale } : y)) }))}
                       className="rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-xs">
                       {(Object.keys(NOMBRE_ORIGEN) as Origen[]).map((g) => <option key={g} value={g}>{NOMBRE_ORIGEN[g]}</option>)}
-                    </select>
+                    </select>)}
                   </td>
                   <td className="py-1">
-                    {c.origen === "cliente_usado" ? (
+                    {c.desde ? (
+                      <span>{gomaEn(c.desde)}</span>
+                    ) : c.origen === "cliente_usado" ? (
                       <select id={`usada-${o.pareja.clave}-${k}`} value={c.neumaticoId ?? ""} disabled={!editable}
                         onChange={(e) => onCambiar((x) => ({ ...x, cambios: x.cambios.map((y) => (y.posicionId === c.posicionId ? { ...y, neumaticoId: e.target.value || null } : y)) }))}
                         className="max-w-[340px] rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-xs">
@@ -494,9 +516,20 @@ function Tarjeta({ o, onVer, onConfirmar, onLigar, onCambiar, ocupadas }: {
                       </select>
                     )}
                   </td>
-                  <td className="py-1 text-slate-400">{c.haySaliente ? "al almacén de usados" : "—"}</td>
+                  <td className="py-1">
+                    {c.haySaliente ? (
+                      <select id={`sale-${o.pareja.clave}-${k}`} value={valorSale(c.sale)} disabled={!editable}
+                        onChange={(e) => onCambiar((x) => ({ ...x, cambios: cambiarSalida(x, c.posicionId, e.target.value) }))}
+                        className={`rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-xs ${c.sale?.a === "papelera" ? "text-rose-300" : c.sale?.a === "posicion" ? "text-sky-300" : ""}`}>
+                        <option value="almacen">Al almacén de usados</option>
+                        <option value="papelera">A la papelera de reciclaje</option>
+                        {o.posiciones.filter((p) => p.id !== c.posicionId && (!o.cambios.some((y) => y.posicionId === p.id) || (c.sale?.a === "posicion" && c.sale.posicionId === p.id)))
+                          .map((p) => <option key={p.id} value={`pos:${p.id}`}>{`Montada en ${p.codigo_posicion.replace(/_/g, " ")}`}</option>)}
+                      </select>
+                    ) : <span className="text-slate-500">—</span>}
+                  </td>
                   <td className="py-1 text-right">
-                    {editable && <button onClick={() => onCambiar((x) => ({ ...x, cambios: x.cambios.filter((y) => y.posicionId !== c.posicionId) }))} className="text-slate-500 hover:text-rose-300" title="Quitar">✕</button>}
+                    {editable && <button onClick={() => onCambiar((x) => ({ ...x, cambios: quitarCambio(x.cambios, c.posicionId) }))} className="text-slate-500 hover:text-rose-300" title="Quitar">✕</button>}
                   </td>
                 </tr>
               );
