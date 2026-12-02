@@ -192,6 +192,27 @@ class _HistorialOperacionesScreenState extends State<HistorialOperacionesScreen>
                 ),
               ]),
             ),
+            // El albarán y la OR del taller, si la operación vino de ahí.
+            FutureBuilder<List<Map<String, dynamic>>>(
+              future: TyreControlApi.documentosDelTaller(iv['id'] as String).catchError((_) => <Map<String, dynamic>>[]),
+              builder: (_, snap) {
+                final docs = snap.data ?? const [];
+                if (docs.isEmpty) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Wrap(spacing: 8, runSpacing: 6, children: [
+                    for (final d in docs)
+                      ActionChip(
+                        avatar: const Icon(Icons.description_outlined, size: 18),
+                        label: Text('${d['tipo'] == 'albaran' ? 'Albarán' : 'OR'} ${d['numero'] ?? ''}'),
+                        onPressed: d['url'] == null
+                            ? null
+                            : () => launchUrl(Uri.parse(d['url'] as String), mode: LaunchMode.externalApplication),
+                      ),
+                  ]),
+                );
+              },
+            ),
             const SizedBox(height: 10),
             Container(
               width: double.infinity,

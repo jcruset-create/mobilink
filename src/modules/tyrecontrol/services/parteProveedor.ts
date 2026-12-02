@@ -255,8 +255,11 @@ export function esCambio(operacion: string | null | undefined): boolean {
   const t = (operacion ?? "").trim().toUpperCase();
   if (!t) return false;
   // «NUEV» es como lo abrevia el parte. Se admiten las formas largas y el
-  // recauchutado, que también es una goma que entra.
-  return /^(N|NUEV|NUEVA|NUEVAS|NUEVO|NUEVOS|RECAU|RECAUCHUTAD[AO]S?)$/.test(t);
+  // recauchutado, que también es una goma que entra. «NU-CL» y «US-CL» son
+  // nueva y usada DEL CLIENTE (de su almacén): también entra una goma.
+  return /^(N|NUEV|NUEVA|NUEVAS|NUEVO|NUEVOS|RECAU|RECAUCHUTAD[AO]S?)$/.test(t)
+    || /^(NU|US)\s*-?\s*CL$/.test(t)
+    || /^(NUEVA|USADA)S?\s+CLIENTE$/.test(t);
 }
 
 /**
@@ -373,7 +376,12 @@ export function interpretarParte(
       "con un número de ruedas que el impreso no contempla). Hay que meterlo a mano.");
   }
 
-  const filas = (lectura.filas ?? []).filter((f) => {
+  // Un 0 en el papel es una casilla sin rellenar, no una medida: el impreso
+  // de Comercial Sea trae «0 0» en las 23 filas. 0 bar o 0 mm no se miden.
+  const positivo = (v: number | null) => (typeof v === "number" && v > 0 ? v : null);
+  const filas = (lectura.filas ?? []).map((f) => ({
+    ...f, presion_bar: positivo(f.presion_bar), mm_int: positivo(f.mm_int), mm_ext: positivo(f.mm_ext),
+  })).filter((f) => {
     if (f.posicion == null) return false;
     // Una fila vacía del cuadro no es una medición: el papel trae 23 huecos.
     return f.presion_bar != null || f.mm_int != null || f.mm_ext != null || !!f.operacion;

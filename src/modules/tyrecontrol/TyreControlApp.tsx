@@ -54,6 +54,7 @@ import TiposIncidencia from "./pages/TiposIncidencia";
 import Importar from "./pages/Importar";
 import ImportarPartesPapel from "./pages/ImportarPartesPapel";
 import ParteProveedor from "./pages/ParteProveedor";
+import ImportarAlbaranesOr from "./pages/ImportarAlbaranesOr";
 import InformesLayout from "./pages/informes/InformesLayout";
 import InformeEjecutivo from "./pages/informes/InformeEjecutivo";
 import InformeMensual from "./pages/informes/InformeMensual";
@@ -200,6 +201,7 @@ export default function TyreControlApp() {
               <Route path="importar" element={<Importar />} />
               <Route path="importar/identificar" element={<ConEmpresaActiva><UnidadesPorIdentificar /></ConEmpresaActiva>} />
               <Route path="parte-proveedor" element={<ParteProveedor />} />
+              <Route path="albaranes-or" element={<ImportarAlbaranesOr />} />
             </Route>
           </Route>
         </Route>

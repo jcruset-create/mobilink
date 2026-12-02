@@ -70,6 +70,7 @@ export const NAV: NavItem[] = [
   { key: "sonda", path: "sonda", label: "Sonda TLGX", icon: Bluetooth, grupo: "entrada", roles: ["administrador", "operador"] },
   { key: "importar", path: "importar", label: "Importar", icon: Upload, grupo: "entrada", roles: ["administrador"] },
   { key: "parte-proveedor", path: "parte-proveedor", label: "Parte del taller", icon: FileScan, grupo: "entrada", roles: ["administrador"] },
+  { key: "albaranes-or", path: "albaranes-or", label: "Albaranes y OR del taller", icon: FileScan, grupo: "entrada", roles: ["administrador"] },
   { key: "partes-papel", path: "partes-papel", label: "Partes en papel", icon: FileScan, grupo: "entrada", roles: ["administrador", "operador"] },
   { key: "tipos-incidencia", path: "tipos-incidencia", label: "Tipos y motivos de incidencia", icon: AlertTriangle, grupo: "administracion", roles: ["administrador"] },
   { key: "configuracion", path: "configuracion", label: "Configuración", icon: Settings, grupo: "administracion", roles: ["administrador"] },

@@ -1,0 +1,290 @@
+/**
+ * «Importar albaranes y OR»: el PDF de Comercial Sea con varias parejas
+ * albarán + OR, convertido en una operación de TyreControl por pareja.
+ *
+ * Aquí está la parte que DECIDE, sin red: qué página es qué, qué albarán va
+ * con qué OR, de dónde sale cada goma montada y qué acciones se mandan a
+ * `tc_guardar_parte_guiado`. Lo lee un modelo en el servidor (el mismo lector
+ * del «Parte del taller», página a página); lo guarda una persona al
+ * confirmar. Decisiones de Jordi (02/12/2026):
+ *
+ *   · NU-CL  → nueva del almacén del cliente: se descuenta su stock nuevo
+ *              (tc_montar_desde_almacen, condición «nuevo»).
+ *   · US-CL  → usada del cliente: sale del ALMACÉN DE USADOS de TyreControl
+ *              (tc_montar_desde_almacen, condición «usado»). Si allí no hay
+ *              ninguna de esa medida —hoy el de Empresa Plana está vacío: sus
+ *              usados están «pendientes de clasificar»—, se monta como usada
+ *              sin ficha (tc_montar_fuera_almacen) y se avisa.
+ *   · NUEV   → nueva vendida por el taller, no es de su almacén: se da de alta
+ *              como nueva con la marca, modelo y medida del albarán
+ *              (tc_montar_fuera_almacen, «aportado por el proveedor»).
+ *   · La que sale de la rueda va al almacén de usados («A almacén de la
+ *     flota»: queda como usado en stock y sale en «Almacén de usados»).
+ *   · Se importan TODOS los albaranes, aunque no toquen neumáticos.
+ */
+
+import { baseMedida } from "./medidas";
+import {
+  medidaDeTexto, type LecturaParteProveedor, type ProductoParteProveedor,
+} from "./parteProveedor";
+
+export type TipoPagina = "albaran" | "or" | "otra";
+
+export interface PaginaLeida {
+  /** 0, 1, 2… en el PDF. */
+  indice: number;
+  lectura: LecturaParteProveedor | null;
+  error?: string | null;
+}
+
+export const normMatricula = (s: string | null | undefined) => (s ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+/** Qué es cada página. La OR lleva número de PT (o filas de ruedas); el albarán, solo su número. */
+export function tipoDePagina(l: LecturaParteProveedor | null): TipoPagina {
+  if (!l) return "otra";
+  if (l.pt_numero || l.or_numero || (l.filas ?? []).length > 0) return "or";
+  if (l.albaran_numero) return "albaran";
+  return "otra";
+}
+
+/** Fecha de la lectura en AAAA-MM-DD (el papel la trae como 02/12/2026). */
+export function fechaIso(f: string | null | undefined): string | null {
+  const t = (f ?? "").trim();
+  let m = t.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
+  if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
+
+export interface Pareja {
+  clave: string;
+  albaran: PaginaLeida | null;
+  or: PaginaLeida | null;
+  matricula: string | null;
+  fecha: string | null;
+  avisos: string[];
+}
+
+/**
+ * Albarán con su OR: misma matrícula y misma fecha. Si hay varias candidatas,
+ * la de la página siguiente (el PDF las trae seguidas). Lo que no casa queda
+ * solo, con su aviso: no se empareja a ciegas.
+ */
+export function emparejar(paginas: PaginaLeida[]): { parejas: Pareja[]; sueltas: PaginaLeida[] } {
+  const albaranes = paginas.filter((p) => tipoDePagina(p.lectura) === "albaran");
+  const ors = paginas.filter((p) => tipoDePagina(p.lectura) === "or");
+  const usadas = new Set<number>();
+  const parejas: Pareja[] = [];
+
+  for (const a of albaranes) {
+    const mat = normMatricula(a.lectura?.matricula);
+    const fec = fechaIso(a.lectura?.fecha);
+    const candidatas = ors.filter((o) => !usadas.has(o.indice)
+      && normMatricula(o.lectura?.matricula) === mat && mat !== "");
+    const mismaFecha = candidatas.filter((o) => fechaIso(o.lectura?.fecha) === fec);
+    const lista = mismaFecha.length ? mismaFecha : candidatas;
+    lista.sort((x, y) => Math.abs(x.indice - a.indice - 1) - Math.abs(y.indice - a.indice - 1));
+    const or = lista[0] ?? null;
+    const avisos: string[] = [];
+    if (or) {
+      usadas.add(or.indice);
+      if (!mismaFecha.length) avisos.push("El albarán y la OR tienen fechas distintas: comprueba que son del mismo trabajo.");
+    } else {
+      avisos.push("Este albarán no tiene OR en el PDF: se importa solo con el albarán.");
+    }
+    parejas.push({
+      clave: `A${a.indice}`, albaran: a, or, matricula: a.lectura?.matricula ?? or?.lectura?.matricula ?? null,
+      fecha: fec ?? fechaIso(or?.lectura?.fecha), avisos,
+    });
+  }
+  for (const o of ors) {
+    if (usadas.has(o.indice)) continue;
+    parejas.push({
+      clave: `O${o.indice}`, albaran: null, or: o, matricula: o.lectura?.matricula ?? null,
+      fecha: fechaIso(o.lectura?.fecha), avisos: ["Esta OR no tiene albarán en el PDF: se importa sola."],
+    });
+  }
+  parejas.sort((x, y) => (x.albaran?.indice ?? x.or!.indice) - (y.albaran?.indice ?? y.or!.indice));
+  const sueltas = paginas.filter((p) => tipoDePagina(p.lectura) === "otra");
+  return { parejas, sueltas };
+}
+
+/**
+ * La lectura con la que se arma la operación: las ruedas y el técnico de la
+ * OR; el número de albarán, los km y las líneas facturadas (con precio) del
+ * albarán. Lo que falte en uno se toma del otro.
+ */
+export function lecturaDePareja(p: Pareja): LecturaParteProveedor {
+  const a = p.albaran?.lectura ?? null;
+  const o = p.or?.lectura ?? null;
+  const base = (o ?? a)!;
+  return {
+    ...base,
+    pt_numero: o?.pt_numero ?? o?.or_numero ?? null,
+    or_numero: o?.or_numero ?? null,
+    albaran_numero: a?.albaran_numero ?? o?.albaran_numero ?? null,
+    fecha: a?.fecha ?? o?.fecha ?? null,
+    matricula: a?.matricula ?? o?.matricula ?? null,
+    numero_unidad: a?.numero_unidad ?? o?.numero_unidad ?? null,
+    km: (a?.km ?? 0) > 0 ? a!.km : (o?.km ?? 0) > 0 ? o!.km : null,
+    tecnico: o?.tecnico ?? a?.tecnico ?? null,
+    filas: o?.filas ?? [],
+    productos: (a?.productos?.length ? a.productos : o?.productos) ?? [],
+  };
+}
+
+// ── De dónde sale cada goma ─────────────────────────────────────────────────
+
+export type Origen = "cliente_nuevo" | "cliente_usado" | "cliente_usado_sin_ficha" | "proveedor_nuevo";
+export const NOMBRE_ORIGEN: Record<Origen, string> = {
+  cliente_nuevo: "Nueva del almacén del cliente",
+  cliente_usado: "Usada del almacén de usados",
+  cliente_usado_sin_ficha: "Usada del cliente, sin ficha en el almacén",
+  proveedor_nuevo: "Nueva vendida por el taller",
+};
+
+/** La columna OP. de la OR: NU-CL, US-CL, NUEV… */
+export function origenDeOperacion(op: string | null | undefined): Origen | null {
+  const t = (op ?? "").trim().toUpperCase().replace(/\s+/g, " ");
+  if (!t) return null;
+  if (/^NU\s*-?\s*CL$|^NUEVAS? CLIENTE$/.test(t)) return "cliente_nuevo";
+  if (/^US\s*-?\s*CL$|^USADAS? CLIENTE$/.test(t)) return "cliente_usado";
+  if (/^(N|NUEV|NUEVA|NUEVAS|NUEVO|NUEVOS)$/.test(t)) return "proveedor_nuevo";
+  return null;
+}
+
+export interface GomaDeTexto { texto: string; medida: string | null; marca: string | null; modelo: string | null }
+
+/** «295/80X22.5 HANKOOK AH51 154M» → medida, marca y modelo. */
+export function gomaDeTexto(texto: string): GomaDeTexto {
+  const t = (texto ?? "").replace(/^.*?:\s*/, "").trim();
+  const medida = medidaDeTexto(t);
+  const resto = t.toUpperCase().replace(/(\d)\s*X\s*(\d)/g, "$1R$2")
+    .replace(/\d{3}\s*\/\s*\d{2}\s*R\s*\d{2}([.,]\d)?/, "").trim().split(/\s+/).filter(Boolean);
+  const palabras = resto.filter((w) => !/^\d+[A-Z]?(\/\d+[A-Z]?)?$/.test(w) && !/^\d+[A-Z]\d+$/.test(w));
+  return { texto: t, medida, marca: palabras[0] ?? null, modelo: palabras.slice(1).join(" ") || null };
+}
+
+/** La línea «Salidas Almacen Cliente: …  -2,00» del albarán. */
+export function salidaDeAlmacen(productos: ProductoParteProveedor[]): (GomaDeTexto & { cantidad: number }) | null {
+  const l = productos.find((p) => /SALIDAS?\s+ALMAC[EÉ]N\s+CLIENTE/i.test(p.descripcion ?? ""));
+  if (!l) return null;
+  return { ...gomaDeTexto(l.descripcion), cantidad: Math.abs(l.unidades ?? 0) || 0 };
+}
+
+/** Las cubiertas que el taller VENDE (línea con medida y precio): las NUEV. */
+export function gomasVendidas(productos: ProductoParteProveedor[]): Array<GomaDeTexto & { cantidad: number; precio: number | null }> {
+  return productos
+    .filter((p) => !/SALIDAS?\s+ALMAC|MONTA\s*\d|CUBIERTAS/i.test(p.descripcion ?? ""))
+    .map((p) => ({ ...gomaDeTexto(p.descripcion), cantidad: p.unidades ?? 0, precio: p.precio_unitario ?? null }))
+    .filter((g) => g.medida && g.cantidad > 0 && (g.precio ?? 0) > 1);
+}
+
+/** ¿Lleva el albarán reesculturado de las usadas? */
+export const llevaReesculturado = (productos: ProductoParteProveedor[]) =>
+  productos.some((p) => /RAYADO|REESCULT/i.test(p.descripcion ?? ""));
+
+// ── Casar con el almacén ────────────────────────────────────────────────────
+
+export interface LineaStock { producto_id: string; marca: string | null; modelo: string | null; medida: string | null; nuevo: number; usado: number }
+
+const tokens = (s: string | null | undefined) => new Set((s ?? "").toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean));
+
+/** El producto del almacén del cliente que corresponde a una goma del papel. */
+export function casarProducto(g: GomaDeTexto, stock: LineaStock[], condicion: "nuevo" | "usado"): LineaStock | null {
+  if (!g.medida) return null;
+  const misma = stock.filter((s) => s.medida && baseMedida(s.medida) === baseMedida(g.medida!));
+  const puntuar = (s: LineaStock) => {
+    let p = 0;
+    if (g.marca && (s.marca ?? "").toUpperCase() === g.marca) p += 4;
+    const tm = tokens(g.modelo);
+    for (const t of tokens(s.modelo)) if (tm.has(t)) p += 2;
+    p += Math.min(3, condicion === "nuevo" ? s.nuevo : s.usado) / 10;
+    return p;
+  };
+  const conStock = misma.filter((s) => (condicion === "nuevo" ? s.nuevo : s.usado) > 0);
+  const lista = (conStock.length ? conStock : misma).sort((a, b) => puntuar(b) - puntuar(a));
+  return lista[0] ?? null;
+}
+
+// ── Lo que se manda a tc_guardar_parte_guiado ───────────────────────────────
+
+export interface CambioDecidido {
+  posicionId: string;
+  codigo: string;
+  origen: Origen;
+  /** Producto del almacén del cliente (nuevo o usado). */
+  productoId?: string | null;
+  /** Para las NUEV: lo que dice el albarán. */
+  goma?: GomaDeTexto | null;
+  /** ¿Había goma montada en esa posición? Si la hay, se desmonta antes. */
+  haySaliente: boolean;
+}
+
+export interface OpcionesAcciones {
+  vehiculoId: string;
+  km: number | null;
+  fecha: string | null;
+  destinoSaliente: string;
+  observacion: string;
+  reesculturado: boolean;
+  /** El albarán ya tiene su salida apuntada en el almacén: no se descuenta otra vez. */
+  salidaYaApuntada: boolean;
+  proveedor: string;
+}
+
+export const MOTIVO_PROVEEDOR = "Neumático aportado por el proveedor/taller externo";
+export const MOTIVO_USADA_SIN_FICHA = "Neumático usado del cliente sin ficha en el almacén de usados";
+
+/** Cada cambio son dos acciones: desmontar lo que había y montar lo que entra. */
+export function acciones(cambios: CambioDecidido[], o: OpcionesAcciones): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const c of cambios) {
+    if (c.haySaliente) {
+      out.push({
+        rpc: "tc_desmontar_neumatico", posicion_origen: c.posicionId, destino_codigo: o.destinoSaliente,
+        args: { p_km: o.km, p_motivo: "desgaste", p_obs: o.observacion },
+      });
+    }
+    const usada = c.origen === "cliente_usado" || c.origen === "cliente_usado_sin_ficha";
+    const obs = usada && o.reesculturado ? `${o.observacion} [REESCULTURADO]` : o.observacion;
+    const fueraDeAlmacen = c.origen === "proveedor_nuevo" || c.origen === "cliente_usado_sin_ficha"
+      || (c.origen === "cliente_nuevo" && o.salidaYaApuntada);
+    if (!fueraDeAlmacen && c.productoId) {
+      out.push({
+        rpc: "tc_montar_desde_almacen",
+        args: {
+          p_vehiculo: o.vehiculoId, p_posicion: c.posicionId, p_producto_almacen: c.productoId,
+          p_control_individual: null, p_datos: {}, p_km: o.km, p_fecha: o.fecha, p_obs: obs,
+          p_condicion: c.origen === "cliente_usado" ? "usado" : "nuevo",
+        },
+      });
+    } else {
+      const g = c.goma ?? null;
+      out.push({
+        rpc: "tc_montar_fuera_almacen",
+        args: {
+          p_vehiculo: o.vehiculoId, p_posicion: c.posicionId, p_control_individual: false,
+          p_datos: { marca: g?.marca ?? null, modelo: g?.modelo ?? null, medida: g?.medida ?? null, proveedor: o.proveedor },
+          p_motivo: c.origen === "cliente_usado_sin_ficha" ? MOTIVO_USADA_SIN_FICHA : MOTIVO_PROVEEDOR, p_km: o.km, p_fecha: o.fecha,
+          p_obs: c.origen === "cliente_nuevo" ? `${obs} [YA DESCONTADA EN ALMACÉN]`
+            : c.origen === "cliente_usado_sin_ficha" ? `${obs} [USADA]` : obs,
+        },
+      });
+    }
+  }
+  return out;
+}
+
+/** Lo que impide confirmar un cambio, o null. */
+export function faltaEnCambio(c: CambioDecidido): string | null {
+  if (c.origen === "proveedor_nuevo") return c.goma?.medida ? null : `${c.codigo}: falta la medida de la goma nueva`;
+  if (c.origen === "cliente_usado_sin_ficha") return c.goma?.medida ? null : `${c.codigo}: falta la medida de la usada`;
+  return c.productoId ? null
+    : `${c.codigo}: no hay ${c.origen === "cliente_usado" ? "usada" : "nueva"} de esa medida en el almacén del cliente`;
+}
+
+/** Clave estable de la operación para `tc_guardar_parte_guiado`: el número de albarán (o de OR). */
+export function numeroDeOperacion(l: LecturaParteProveedor): string | null {
+  return (l.albaran_numero ?? l.pt_numero ?? l.or_numero ?? null)?.trim() || null;
+}
