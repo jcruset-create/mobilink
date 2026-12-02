@@ -111,7 +111,11 @@ export interface ConsumoPeriodo {
   motivo: string | null;
 }
 
-export interface DiaConsumo { fecha: string; km: number | null; litros: number | null; l100: number | null; aviso: string | null }
+export interface DiaConsumo {
+  fecha: string; km: number | null; litros: number | null; l100: number | null; aviso: string | null;
+  /** Horas que cubre el tramo: más de 36 es que faltó alguna lectura y junta varios días. */
+  horas?: number;
+}
 export interface ConsumoVehiculo {
   desde: string; hasta: string; primeraFoto: string | null;
   dias: DiaConsumo[];

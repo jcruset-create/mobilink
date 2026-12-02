@@ -54,7 +54,11 @@ export function mediaDeTodaLaVida(filas: FilaLectura[]): Map<string, number> {
   return out;
 }
 
-export interface DiaConsumo { fecha: string; km: number | null; litros: number | null; l100: number | null; aviso: string | null }
+export interface DiaConsumo {
+  fecha: string; km: number | null; litros: number | null; l100: number | null; aviso: string | null;
+  /** Horas que cubre el tramo. Más de 36: faltó la lectura de algún día y el tramo junta varios. */
+  horas: number;
+}
 
 /**
  * Los días de [desde, hasta]. Hacen falta las fotos de esos días y la del
@@ -63,7 +67,7 @@ export interface DiaConsumo { fecha: string; km: number | null; litros: number |
 export function consumoPorDias(filas: FilaLectura[], desde: string, hasta: string): { dias: DiaConsumo[]; total: Resumen } {
   const ts = tramos(filas.map(aFoto)).filter((t) => t.desde >= desde && t.desde <= hasta);
   return {
-    dias: ts.map((t) => ({ fecha: t.desde, km: t.km, litros: t.litros, l100: t.l100, aviso: t.aviso })),
+    dias: ts.map((t) => ({ fecha: t.desde, km: t.km, litros: t.litros, l100: t.l100, aviso: t.aviso, horas: t.horasTranscurridas })),
     total: resumen(ts),
   };
 }
