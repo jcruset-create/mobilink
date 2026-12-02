@@ -16,10 +16,12 @@
  *
  * ── Qué es pasar «habitualmente» por el arco ────────────────────────────────
  *
- * El informe del arco es una foto semanal con la ÚLTIMA medición de cada
- * vehículo, así que el dato tiene grano de semana: se cuenta en cuántas
- * semanas pasó, no cuántas veces (ver la migración
- * `tyrecontrol_checkpoint_frecuencia.sql`).
+ * Se cuenta en cuántas SEMANAS pasó, no cuántas veces, porque
+ * «habitualmente» es regularidad y no cantidad: el arco mide casi a diario,
+ * y contando pasadas el que pasó veinte veces en tres semanas y desapareció
+ * quedaría por delante del que pasa una vez cada semana sin faltar (ver la
+ * migración `tyrecontrol_checkpoint_frecuencia.sql`). Las pasadas no se
+ * pierden: van en el detalle de la celda.
  *
  * Habitual es haber pasado en AL MENOS LA MITAD de las semanas en que el arco
  * midió a alguien de la empresa, y nunca en menos de dos. La mitad y no
@@ -75,7 +77,10 @@ export function detalleCheckpoint(p: PasoCheckpoint | null | undefined): string 
     ? "la única semana en que el arco midió"
     : `las ${p.semanasInforme} semanas en que el arco midió`;
   const ultima = fechaCorta(p.ultima);
-  return `Pasó por el CheckPoint en ${semanas} de ${de} (últimas ${SEMANAS_CHECKPOINT}).`
+  // Cuántas veces, además de en cuántas semanas: «12 de 12» lo da igual el
+  // que pasa a diario que el que pasa los lunes, y aquí se ve la diferencia.
+  const pasadas = p.pasadas === 1 ? "1 pasada" : `${p.pasadas} pasadas`;
+  return `Pasó por el CheckPoint en ${semanas} de ${de} (últimas ${SEMANAS_CHECKPOINT}): ${pasadas}.`
     + (ultima ? ` Última pasada: ${ultima}.` : "")
     + (esHabitualDelCheckpoint(p) ? " Habitual." : "");
 }
