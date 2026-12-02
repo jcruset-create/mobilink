@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { consumoPorDias, mediaDeTodaLaVida, type FilaLectura } from "./consumo.ts";
+import { consumoPeriodoPorVehiculo, consumoPorDias, mediaDeTodaLaVida, type FilaLectura } from "./consumo.ts";
 
 const f = (vehiculo_id: string, fecha: string, consumido_l: number | null, odometro_km: number | null): FilaLectura =>
   ({ vehiculo_id, fecha, leido_en: `${fecha}T03:00:00Z`, consumido_l, odometro_km });
@@ -35,5 +35,38 @@ describe("gasóleo en «Por dónde ruedan»", () => {
     const r = consumoPorDias([f("a", "2026-11-27", 1000, 5000), f("a", "2026-11-28", 900, 5100)], "2026-11-27", "2026-11-27");
     expect(r.dias[0].litros).toBeNull();
     expect(r.dias[0].aviso).toContain("litros");
+  });
+});
+
+describe("consumo del periodo y su fiabilidad", () => {
+  const serie = (id: string, pasos: Array<[number, number]>, l0 = 1000, k0 = 5000) => {
+    let l = l0, k = k0;
+    const fs = [f(id, "2026-11-27", l, k)];
+    pasos.forEach(([dl, dk], i) => { l += dl; k += dk; fs.push(f(id, `2026-11-${28 + i}`, l, k)); });
+    return fs;
+  };
+  const r = consumoPeriodoPorVehiculo([
+    ...serie("bueno", [[60, 200], [55, 190]]),                  // 390 km, 115 L
+    ...serie("pocos", [[20, 70]]),                              // 70 km
+    ...serie("parado", [[0, 200], [0, 180]]),                   // 380 km sin litros
+    ...serie("vida", [[100, 300], [90, 280]], 10, 100000),      // vida 0,2: periodo bueno
+    ...serie("imposible", [[200, 60]]),
+  ], "2026-11-27", "2026-11-30");
+
+  it("con más de 300 km y cifra creíble, fiabilidad alta", () => {
+    expect(r.get("bueno")).toMatchObject({ l100: 29.5, km: 390, litros: 115, fiabilidad: "alta", motivo: null });
+  });
+  it("con pocos km, media", () => {
+    expect(r.get("pocos")).toMatchObject({ l100: 28.6, fiabilidad: "media", motivo: "solo 70 km" });
+  });
+  it("km sin litros: contador parado, sin cifra", () => {
+    expect(r.get("parado")).toMatchObject({ l100: null, fiabilidad: "no_fiable", motivo: "contador de litros parado" });
+  });
+  it("la vida absurda no estropea el periodo", () => {
+    expect(r.get("vida")).toMatchObject({ l100: 32.8, fiabilidad: "alta" });
+    expect(r.get("vida")?.vida).toBeNull();
+  });
+  it("una cifra imposible no se enseña", () => {
+    expect(r.get("imposible")).toMatchObject({ l100: null, fiabilidad: "no_fiable" });
   });
 });

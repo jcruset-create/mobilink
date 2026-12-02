@@ -66,8 +66,8 @@ export interface VehiculoFlotaVias {
   km: number;
   porTipo: PorTipo | null;
   pctUrbana: number | null;
-  /** L/100 km de toda la vida, del contador del aparato (Movertis). */
-  consumoMedioL100?: number | null;
+  /** El gasóleo del periodo (contador del aparato de Movertis) con su fiabilidad. */
+  consumo?: ConsumoPeriodo | null;
   /** Por qué no hay datos (null si los hay). */
   estado?: { tono: "info" | "aviso" | "error"; texto: string } | null;
 }
@@ -99,6 +99,17 @@ export const porDondeRuedanFlota = (p: { empresaId?: string; desde: string; hast
   pedir<{ empresaId: string; desde: string; hasta: string; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias }>(
     `/flota?${new URLSearchParams({ ...(p.empresaId ? { empresaId: p.empresaId } : {}), desde: p.desde, hasta: p.hasta })}`,
   );
+
+export interface ConsumoPeriodo {
+  /** L/100 km del periodo; null si no hay cifra que se pueda dar. */
+  l100: number | null;
+  km: number | null;
+  litros: number | null;
+  /** L/100 km de toda la vida del contador, solo de referencia. */
+  vida: number | null;
+  fiabilidad: "alta" | "media" | "no_fiable" | null;
+  motivo: string | null;
+}
 
 export interface DiaConsumo { fecha: string; km: number | null; litros: number | null; l100: number | null; aviso: string | null }
 export interface ConsumoVehiculo {
