@@ -201,6 +201,7 @@ export default function Intervenciones() {
               <tr key={i.id} className="border-t border-slate-700/60">
                 <td className={tdCls + " font-mono text-slate-300"}>
                   {i.numero ?? "—"}
+                  {i.tipo_principal === "tacografo" && <span className="ml-1 rounded bg-violet-500/20 px-1 font-sans text-[10px] font-bold uppercase text-violet-200">tacógrafo</span>}
                   {esHistoricoAlbaran(i) && <span className="ml-1 rounded bg-slate-700 px-1 font-sans text-[10px] uppercase text-slate-300" title={etiquetaHistorico(i)}>histórico</span>}
                 </td>
                 <td className={tdCls + " text-slate-400"}>{i.fecha}</td>

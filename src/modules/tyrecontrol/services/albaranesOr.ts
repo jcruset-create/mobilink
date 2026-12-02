@@ -39,6 +39,54 @@ export interface PaginaLeida {
 
 export const normMatricula = (s: string | null | undefined) => (s ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 
+/** Cuántas letras hay que cambiar, quitar o poner para pasar de una matrícula a otra (7851NT → 7851JNT: 1). */
+export function distanciaMatricula(a: string, b: string): number {
+  const x = normMatricula(a), y = normMatricula(b);
+  let prev = Array.from({ length: y.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= x.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= y.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[y.length];
+}
+
+/** El Nº de vehículo del cliente: la cabecera o la línea «NºVEHICULO:1015» del albarán. */
+export function unidadDeLectura(l: LecturaParteProveedor | null | undefined): string | null {
+  const directa = String(l?.numero_unidad ?? "").trim();
+  if (directa) return directa;
+  for (const p of l?.productos ?? []) {
+    const m = (p.descripcion ?? "").match(/N\W{0,2}\s*(?:DE\s+)?VEH[IÍ]CULO\s*[:.]?\s*(\d+)/i);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/**
+ * El vehículo de una matrícula leída. Si no existe tal cual: el que tenga ese
+ * Nº de vehículo y una matrícula casi igual (hasta 2 letras), o el único que
+ * se diferencia en una letra (cambiada, de más o de menos). Siempre con aviso.
+ */
+export function buscarVehiculo<V extends { matricula: string; numero_unidad?: string | null }>(
+  leida: string | null | undefined, unidad: string | null | undefined, vehiculos: V[],
+): { vehiculo: V; aviso: string | null } | null {
+  const m = normMatricula(leida);
+  const exacto = m ? vehiculos.find((v) => normMatricula(v.matricula) === m) : undefined;
+  if (exacto) return { vehiculo: exacto, aviso: null };
+  const u = String(unidad ?? "").trim();
+  if (u) {
+    const porUnidad = vehiculos.filter((v) => String(v.numero_unidad ?? "").trim() === u && (!m || distanciaMatricula(v.matricula, m) <= 2));
+    if (porUnidad.length === 1) {
+      return { vehiculo: porUnidad[0], aviso: `Se ha leído «${leida ?? "sin matrícula"}», que no existe: por el Nº de vehículo ${u} es ${porUnidad[0].matricula}. Compruébalo.` };
+    }
+  }
+  if (!m) return null;
+  const casi = vehiculos.filter((v) => distanciaMatricula(v.matricula, m) === 1);
+  return casi.length === 1
+    ? { vehiculo: casi[0], aviso: `Se ha leído «${leida}», que no existe: se ha tomado ${casi[0].matricula}, que solo cambia en una letra. Compruébalo.` }
+    : null;
+}
+
 /** Qué es cada página. La OR lleva número de PT (o filas de ruedas); el albarán, solo su número. */
 export function tipoDePagina(l: LecturaParteProveedor | null): TipoPagina {
   if (!l) return "otra";
@@ -82,13 +130,25 @@ export function emparejar(paginas: PaginaLeida[]): { parejas: Pareja[]; sueltas:
     const candidatas = ors.filter((o) => !usadas.has(o.indice)
       && normMatricula(o.lectura?.matricula) === mat && mat !== "");
     const mismaFecha = candidatas.filter((o) => fechaIso(o.lectura?.fecha) === fec);
-    const lista = mismaFecha.length ? mismaFecha : candidatas;
+    let lista = mismaFecha.length ? mismaFecha : candidatas;
+    // La matrícula de una de las dos se ha leído mal (7851JNT / 7851NT): mismo
+    // día y además casi la misma matrícula, los mismos km o el mismo Nº de vehículo.
+    let aproximada = false;
+    if (!lista.length && fec) {
+      const km = a.lectura?.km ?? 0, u = unidadDeLectura(a.lectura);
+      lista = ors.filter((o) => !usadas.has(o.indice) && fechaIso(o.lectura?.fecha) === fec && (
+        (mat !== "" && distanciaMatricula(o.lectura?.matricula ?? "", mat) <= 1)
+        || (km > 0 && o.lectura?.km === km)
+        || (u !== null && unidadDeLectura(o.lectura) === u)));
+      aproximada = lista.length > 0;
+    }
     lista.sort((x, y) => Math.abs(x.indice - a.indice - 1) - Math.abs(y.indice - a.indice - 1));
     const or = lista[0] ?? null;
     const avisos: string[] = [];
     if (or) {
       usadas.add(or.indice);
-      if (!mismaFecha.length) avisos.push("El albarán y la OR tienen fechas distintas: comprueba que son del mismo trabajo.");
+      if (aproximada) avisos.push(`La OR dice «${or.lectura?.matricula ?? "sin matrícula"}» y el albarán «${a.lectura?.matricula ?? "sin matrícula"}»: se han emparejado por fecha, km o Nº de vehículo. Compruébalo.`);
+      else if (!mismaFecha.length) avisos.push("El albarán y la OR tienen fechas distintas: comprueba que son del mismo trabajo.");
     } else {
       avisos.push("Este albarán no tiene OR en el PDF: se importa solo con el albarán.");
     }
@@ -125,7 +185,7 @@ export function lecturaDePareja(p: Pareja): LecturaParteProveedor {
     albaran_numero: a?.albaran_numero ?? o?.albaran_numero ?? null,
     fecha: a?.fecha ?? o?.fecha ?? null,
     matricula: a?.matricula ?? o?.matricula ?? null,
-    numero_unidad: a?.numero_unidad ?? o?.numero_unidad ?? null,
+    numero_unidad: unidadDeLectura(a) ?? unidadDeLectura(o),
     km: (a?.km ?? 0) > 0 ? a!.km : (o?.km ?? 0) > 0 ? o!.km : null,
     tecnico: o?.tecnico ?? a?.tecnico ?? null,
     filas: o?.filas ?? [],
@@ -303,4 +363,18 @@ export function faltaEnCambio(c: CambioDecidido): string | null {
 /** Clave estable de la operación para `tc_guardar_parte_guiado`: el número de albarán (o de OR). */
 export function numeroDeOperacion(l: LecturaParteProveedor): string | null {
   return (l.albaran_numero ?? l.pt_numero ?? l.or_numero ?? null)?.trim() || null;
+}
+
+/**
+ * Un albarán u OR de TACÓGRAFO (revisión, kit, precintos, rollo de papel):
+ * no es trabajo de neumáticos y no se importa como operación de TyreControl.
+ * Lo es si alguna línea habla del tacógrafo y ninguna de cubiertas o ruedas.
+ */
+export function esDeTacografo(l: LecturaParteProveedor | null | undefined): boolean {
+  if (!l) return false;
+  if ((l.filas ?? []).length || (l.montados ?? []).length || (l.desmontados ?? []).length) return false;
+  const lineas = (l.productos ?? []).map((p) => (p.descripcion ?? "").toUpperCase());
+  const taco = lineas.some((d) => /TAC[OÓ]GRAFO/.test(d));
+  const ruedas = lineas.some((d) => /CUBIERTA|NEUM[AÁ]TIC|RUEDA|PRESION|EQUILIBR|LLANTA|V[AÁ]LVULA|\d{3}\/\d{2}/.test(d));
+  return taco && !ruedas;
 }

@@ -77,9 +77,11 @@ export const estadoImportacion = (empresaId: string, albaranes: string[], ors: s
   pedir<EstadoImportacion>("/api/tyrecontrol/albaranes-or/estado", { method: "POST", body: JSON.stringify({ empresaId, albaranes, ors }) });
 
 export interface DocumentoSubir { tipo: "albaran" | "or"; numero: string; fecha: string | null; importe: number | null; proveedor: string; paginas: string[] }
-export const guardarDocumentos = (intervencionId: string, fecha: string | null, documentos: DocumentoSubir[]) =>
+/** `extra`: el tipo («tacografo») y el resumen de una operación sin neumáticos; solo se ponen si están vacíos. */
+export const guardarDocumentos = (intervencionId: string, fecha: string | null, documentos: DocumentoSubir[],
+  extra: { tipoPrincipal?: "tacografo" | null; resumen?: string | null } = {}) =>
   pedir<{ guardados: unknown[]; salidasMarcadas: number }>("/api/tyrecontrol/albaranes-or/documentos", {
-    method: "POST", body: JSON.stringify({ intervencionId, fecha, documentos }),
+    method: "POST", body: JSON.stringify({ intervencionId, fecha, documentos, ...extra }),
   });
 
 /** Cierra la operación (número de parte, informe y planos), como al acabar en la tablet. */

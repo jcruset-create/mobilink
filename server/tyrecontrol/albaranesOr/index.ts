@@ -5,7 +5,7 @@
  * un lote de 24 páginas escaneadas se queda justo; página a página no.
  *
  *   POST /api/tyrecontrol/albaranes-or/estado       {empresaId, albaranes[], ors[]}
- *   POST /api/tyrecontrol/albaranes-or/documentos   {intervencionId, fecha, documentos[]}
+ *   POST /api/tyrecontrol/albaranes-or/documentos   {intervencionId, fecha, documentos[], tipoPrincipal?, resumen?}
  *   GET  /api/tyrecontrol/albaranes-or/intervencion/:id   los documentos, con enlace de 1 h
  *
  * Leer cada página lo hace el lector del «Parte del taller», y montar y
@@ -109,6 +109,20 @@ export function mountAlbaranesOr(app: Express, ...guards: RequestHandler[]): voi
       // La fecha de la operación es la del albarán, no la del día que se importa.
       const fecha = String(req.body?.fecha ?? "");
       if (FECHA.test(fecha)) await supabase.from("tc_intervenciones").update({ fecha }).eq("id", intervencionId);
+
+      // Una operación sin neumáticos (tacógrafo, revisión de flota…) se cierra
+      // sin resumen de operaciones: se le pone el de sus documentos, y la de
+      // tacógrafo queda marcada como tal en el historial del vehículo. Solo se
+      // rellena lo que esté vacío: lo que ya escribió el cierre manda.
+      const tipoPrincipal = req.body?.tipoPrincipal === "tacografo" ? "tacografo" : null;
+      const resumen = limpio(req.body?.resumen, 500);
+      if (tipoPrincipal || resumen) {
+        const { data: actual } = await supabase.from("tc_intervenciones").select("tipo_principal, resumen").eq("id", intervencionId).maybeSingle();
+        const cambio: Record<string, string> = {};
+        if (tipoPrincipal && !actual?.tipo_principal) cambio.tipo_principal = tipoPrincipal;
+        if (resumen && !String(actual?.resumen ?? "").trim()) cambio.resumen = resumen;
+        if (Object.keys(cambio).length) await supabase.from("tc_intervenciones").update(cambio).eq("id", intervencionId);
+      }
 
       // Las salidas de almacén que han hecho los montajes de esta operación
       // salen sin documento: se les pone el albarán y su PDF, para que el

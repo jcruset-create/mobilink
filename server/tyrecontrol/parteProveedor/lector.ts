@@ -183,6 +183,22 @@ EN LOS DOS
   UNA vez, con los datos del albarán.
 - Cabecera: matrícula (sin espacios ni guiones añadidos), kilómetros, fecha,
   cliente con su CIF/NIF, número de unidad o de vehículo, técnico.
+- "numero_unidad": el número de vehículo o de unidad del cliente. En los
+  albaranes suele venir como una línea más de artículos: "NºVEHICULO:1015"
+  → numero_unidad "1015" (y esa línea va también en productos, tal cual).
+
+LA MATRÍCULA ES LO MÁS IMPORTANTE: con ella se encuentra el vehículo.
+
+- Las matrículas españolas actuales son 4 CIFRAS y 3 LETRAS, y las letras son
+  solo consonantes: B C D F G H J K L M N P R S T V W X Y Z (nunca vocales,
+  ni Ñ ni Q). Ejemplos: 7851JNT, 3302KWV, 0690GDK.
+- Si te sale con 2 letras, con una vocal o con 5 cifras, vuelve a mirarla
+  letra a letra: casi seguro que se ha comido o confundido una (JNT leída
+  como NT, V leída como W, K leída como X).
+- Las antiguas llevan provincia: T-1234-AB → "T1234AB". Los remolques, R y
+  4 cifras y 3 letras ("R1234BCD").
+- Si de verdad no se lee una letra, transcribe lo que veas, baja la
+  confianza y dilo en aviso.
 
 REGLAS
 
@@ -199,8 +215,15 @@ REGLAS
    ir R ("295/80/225", "295/80X22.5").
 5. Si el papel está cortado, borroso o falta una parte, dilo en aviso en una
    frase. Si se lee bien, aviso es null.
-6. Si el documento NO es un parte de trabajo de neumáticos, formato es null,
-   todo lo demás a null, las listas vacías, y dilo en aviso.`;
+6. TODO albarán u orden de reparación del taller se transcribe, aunque no
+   lleve ningún neumático: una revisión de tacógrafo, una "REVISION DE
+   FLOTA", un "VERIFICA.PRESIONES" o un albarán a 0 € son trabajos del
+   vehículo y también entran. En un albarán sin neumáticos: formato
+   "orden_reparacion", albaran_numero, fecha, matrícula, km, cliente,
+   numero_unidad y productos; desmontados, montados y filas vacíos.
+7. Solo si el documento NO es ni un albarán ni una orden ni un parte de
+   trabajo (una carta, una factura de otra cosa, una hoja en blanco), formato
+   es null, todo lo demás a null, las listas vacías, y dilo en aviso.`;
 
 export interface LectorParte {
   leer(fichero: { dataUri: string; nombre?: string }): Promise<ParteLeido>;
