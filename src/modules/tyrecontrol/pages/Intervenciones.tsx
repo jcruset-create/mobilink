@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import EtiquetasIntervencion from "../components/EtiquetasIntervencion";
+import { ETIQUETAS, ORDEN_ETIQUETAS, type Etiqueta } from "../services/etiquetasIntervencion";
 import { Link } from "react-router-dom";
 import { listarIntervencionesPagina, listarVehiculos, listarUsuarios, listarPosiciones, listarNeumaticosDisponibles, listarOperaciones, planificarIntervencion, cancelarIntervencion, estadoIntervencion, enlaceParteInterventionPdf } from "../services/data";
 import type { Intervencion, EstadoIntervencion, FiltrosIntervenciones, OperacionPrevistaPlan } from "../services/data";
@@ -56,6 +58,7 @@ export default function Intervenciones() {
   const [fEstado, setFEstado] = useState<EstadoIntervencion | "">("");
   const [fDesde, setFDesde] = useState("");
   const [fHasta, setFHasta] = useState("");
+  const [fEtiqueta, setFEtiqueta] = useState<Etiqueta | "">("");
   const [pagina, setPagina] = useState(0);
   const [total, setTotal] = useState(0);
   const TAMANO = 50;
@@ -65,7 +68,7 @@ export default function Intervenciones() {
 
   const filtros: FiltrosIntervenciones = {
     empresaId: fEmpresa || undefined, vehiculoId: fVehiculo || undefined,
-    estado: fEstado || undefined, desde: fDesde || undefined, hasta: fHasta || undefined,
+    estado: fEstado || undefined, desde: fDesde || undefined, hasta: fHasta || undefined, etiqueta: fEtiqueta || undefined,
   };
 
   async function cargar() {
@@ -81,8 +84,8 @@ export default function Intervenciones() {
   // Al cambiar de empresa en la cabecera, el vehículo elegido en el filtro era
   // de la anterior: se suelta, como hacía el `onChange` del desplegable.
   useEffect(() => { setFVehiculo(""); }, [fEmpresa]);
-  useEffect(() => { setPagina(0); }, [fEmpresa, fVehiculo, fEstado, fDesde, fHasta]);
-  useEffect(() => { void cargar(); /* eslint-disable-next-line */ }, [fEmpresa, fVehiculo, fEstado, fDesde, fHasta, pagina]);
+  useEffect(() => { setPagina(0); }, [fEmpresa, fVehiculo, fEstado, fDesde, fHasta, fEtiqueta]);
+  useEffect(() => { void cargar(); /* eslint-disable-next-line */ }, [fEmpresa, fVehiculo, fEstado, fDesde, fHasta, fEtiqueta, pagina]);
 
   // ── Detalle: el parte con sus operaciones ─────────────────────────────────
   const [detalle, setDetalle] = useState<null | { interv: Intervencion; ops: OperacionNeumatico[]; errorOps?: string }>(null);
@@ -185,23 +188,32 @@ export default function Intervenciones() {
         </span>
       </div>
 
+      {/* Qué se hizo: una intervención puede llevar varias etiquetas (etiquetasIntervencion.ts). */}
+      <div className="mb-3 flex flex-wrap items-center gap-1.5">
+        {([""] as Array<Etiqueta | "">).concat(ORDEN_ETIQUETAS).map((e) => (
+          <button key={e || "todas"} id={`filtro-etiqueta-${e || "todas"}`} onClick={() => setFEtiqueta(e)}
+            className={`rounded-full border px-2.5 py-0.5 text-xs ${fEtiqueta === e ? "border-teal-400 bg-teal-400/10 text-teal-300" : "border-slate-600 text-slate-400 hover:text-slate-200"}`}>
+            {e ? ETIQUETAS[e].nombre : "Todas"}
+          </button>
+        ))}
+      </div>
+
       <TableWrap>
         <thead className="bg-slate-900"><tr>
           <th className={thCls} title="Número de parte (OP-…). Se asigna al cerrar; una planificada aún no lo tiene.">Nº parte</th>
           <th className={thCls}>Fecha</th><th className={thCls}>Empresa</th><th className={thCls}><CabeceraOrden col="matricula" orden={orden}>Vehículo</CabeceraOrden></th>
           <th className={thCls}>Técnico</th><th className={thCls}>Estado</th><th className={thCls}>Ops</th>
-          <th className={thCls}>Resumen</th><th className={thCls}>Acciones</th>
+          <th className={thCls}>Qué se hizo</th><th className={thCls}>Resumen</th><th className={thCls}>Acciones</th>
         </tr></thead>
         <tbody>
-          {loading ? <tr><td className={tdCls + " text-slate-500"} colSpan={9}>Cargando…</td></tr>
-          : items.length === 0 ? <tr><td className={tdCls + " text-slate-500"} colSpan={9}>Sin intervenciones.</td></tr>
+          {loading ? <tr><td className={tdCls + " text-slate-500"} colSpan={10}>Cargando…</td></tr>
+          : items.length === 0 ? <tr><td className={tdCls + " text-slate-500"} colSpan={10}>Sin intervenciones.</td></tr>
           : orden.filas.map((i) => {
             const est = estadoIntervencion(i);
             return (
               <tr key={i.id} className="border-t border-slate-700/60">
                 <td className={tdCls + " font-mono text-slate-300"}>
                   {i.numero ?? "—"}
-                  {i.tipo_principal === "tacografo" && <span className="ml-1 rounded bg-violet-500/20 px-1 font-sans text-[10px] font-bold uppercase text-violet-200">tacógrafo</span>}
                   {esHistoricoAlbaran(i) && <span className="ml-1 rounded bg-slate-700 px-1 font-sans text-[10px] uppercase text-slate-300" title={etiquetaHistorico(i)}>histórico</span>}
                 </td>
                 <td className={tdCls + " text-slate-400"}>{i.fecha}</td>
@@ -210,6 +222,7 @@ export default function Intervenciones() {
                 <td className={tdCls + " text-slate-400"}>{i.tecnico?.nombre ?? "—"}</td>
                 <td className={tdCls}><span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${ESTADO_INTERV_BADGE[est]}`}>{ESTADO_INTERV_LABEL[est]}</span></td>
                 <td className={tdCls + " text-slate-400"}>{i.n_operaciones}</td>
+                <td className={tdCls}><EtiquetasIntervencion i={i} /></td>
                 <td className={tdCls + " max-w-[280px] truncate text-slate-400"} title={i.resumen ?? undefined}>{i.resumen ?? "—"}</td>
                 <td className={tdCls}>
                   <div className="flex flex-wrap gap-1">

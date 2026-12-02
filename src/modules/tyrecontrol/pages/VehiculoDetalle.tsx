@@ -18,6 +18,8 @@ import { Badge, Modal, TableWrap, tdCls, thCls } from "../components/ui";
 import VehicleLayoutImage from "../components/VehicleLayoutImage";
 import PlanoSnapshot from "../components/PlanoSnapshot";
 import AvisosPresionVehiculo from "../components/AvisosPresionVehiculo";
+import EtiquetasIntervencion, { ChipEtiqueta } from "../components/EtiquetasIntervencion";
+import { alineacionesDe } from "../services/etiquetasIntervencion";
 import AvisosCambioVehiculo from "../components/AvisosCambioVehiculo";
 import FichaTecnicaVehiculo from "../components/FichaTecnicaVehiculo";
 import FichaTecnicaItv from "../components/FichaTecnicaItv";
@@ -932,6 +934,8 @@ export default function VehiculoDetalle() {
           );
         })()}
 
+        <AlineacionesVehiculo intervenciones={intervenciones} onAbrir={abrirIntervencion} />
+
         {intervenciones.length > 0 && (
           <div className="mt-3">
             <div className="mb-1 text-[11px] font-bold uppercase text-slate-400">Intervenciones ({intervenciones.length})</div>
@@ -939,9 +943,9 @@ export default function VehiculoDetalle() {
               {intervenciones.map((iv) => (
                 <div key={iv.id} className="flex items-start justify-between gap-3 rounded-lg bg-slate-900 p-3">
                   <div className="min-w-0">
-                    <div className="text-[11px] text-slate-400">
-                      {iv.tipo_principal === "tacografo" && <span className="mr-1 rounded bg-violet-500/20 px-1 text-[10px] font-bold uppercase text-violet-200">tacógrafo</span>}
-                      {iv.fecha} · {iv.n_operaciones} operación(es)
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                      <span>{iv.fecha}{iv.numero ? ` · ${iv.numero}` : ""} · {iv.n_operaciones} operación(es)</span>
+                      <EtiquetasIntervencion i={iv} />
                     </div>
                     <div className="text-sm text-slate-200">{iv.resumen_ia || iv.resumen || "—"}</div>
                   </div>
@@ -1145,6 +1149,52 @@ export default function VehiculoDetalle() {
           })()}
         </Modal>
       )}
+    </div>
+  );
+}
+
+/**
+ * Las alineaciones del vehículo, juntas: la última y la lista, con su tipo,
+ * sus km y lo demás que se hizo en el mismo trabajo. Sin plazos: las
+ * alineaciones no se hacen por km (Jordi, 02/12/2026). Al pulsar una se abre
+ * su intervención.
+ */
+function AlineacionesVehiculo({ intervenciones, onAbrir }: { intervenciones: Intervencion[]; onAbrir: (i: Intervencion) => void }) {
+  const lista = alineacionesDe(intervenciones);
+  if (!lista.length) return null;
+  const ultima = lista[0];
+  const fecha = (f: string) => f.split("-").reverse().join("/");
+  const km = (k: number | null) => (k == null ? "—" : `${k.toLocaleString("es-ES")} km`);
+  const tipo = (t: "standard" | "compleja" | null) => (t === "compleja" ? "Compleja" : t === "standard" ? "Standard" : "—");
+  return (
+    <div className="mt-3 rounded-lg border border-teal-500/40 bg-slate-900 p-3">
+      <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <span className="text-[11px] font-bold uppercase text-teal-300">Alineaciones ({lista.length})</span>
+        <span className="text-sm text-slate-200">Última: <b>{fecha(ultima.fecha)}</b> · {tipo(ultima.tipo)} · {km(ultima.km)}</span>
+      </div>
+      <TableWrap>
+        <thead><tr>
+          <th className={thCls}>Fecha</th><th className={thCls}>Tipo</th><th className={thCls + " text-right"}>Km</th>
+          <th className={thCls}>Parte</th><th className={thCls}>En el mismo trabajo</th><th className={thCls} />
+        </tr></thead>
+        <tbody>
+          {lista.map((a) => (
+            <tr key={a.intervencion.id} className="border-t border-slate-700/60">
+              <td className={tdCls + " text-slate-200"}>{fecha(a.fecha)}</td>
+              <td className={tdCls + " text-slate-300"}>{tipo(a.tipo)}</td>
+              <td className={tdCls + " text-right tabular-nums text-slate-300"}>{km(a.km)}</td>
+              <td className={tdCls + " text-slate-400"}>{a.intervencion.numero ?? "—"}</td>
+              <td className={tdCls}>
+                {a.ademas.length ? <span className="inline-flex flex-wrap gap-1">{a.ademas.map((e) => <ChipEtiqueta key={e} e={e} />)}</span>
+                  : <span className="text-[11px] text-slate-500">solo alineación</span>}
+              </td>
+              <td className={tdCls}>
+                <button onClick={() => onAbrir(a.intervencion)} className="rounded border border-sky-600 px-2 py-0.5 text-[11px] font-semibold text-sky-300 hover:bg-sky-600/10">Ver</button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </TableWrap>
     </div>
   );
 }
