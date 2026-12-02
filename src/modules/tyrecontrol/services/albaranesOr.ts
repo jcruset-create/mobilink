@@ -10,11 +10,11 @@
  *
  *   · NU-CL  → nueva del almacén del cliente: se descuenta su stock nuevo
  *              (tc_montar_desde_almacen, condición «nuevo»).
- *   · US-CL  → usada del cliente: sale del ALMACÉN DE USADOS de TyreControl
- *              (tc_montar_desde_almacen, condición «usado»). Si allí no hay
- *              ninguna de esa medida —hoy el de Empresa Plana está vacío: sus
- *              usados están «pendientes de clasificar»—, se monta como usada
- *              sin ficha (tc_montar_fuera_almacen) y se avisa.
+ *   · US-CL  → usada del cliente: se ESCOGE la goma concreta del almacén de
+ *              usados (tc_montar_usado_elegido). Si el albarán factura
+ *              RAYADO / REESCULTURADO, queda reesculturada a 8 mm. Si no hay
+ *              ninguna de esa medida, se monta como usada sin ficha
+ *              (tc_montar_fuera_almacen) y se avisa.
  *   · NUEV   → nueva vendida por el taller, no es de su almacén: se da de alta
  *              como nueva con la marca, modelo y medida del albarán
  *              (tc_montar_fuera_almacen, «aportado por el proveedor»).
@@ -213,8 +213,10 @@ export interface CambioDecidido {
   posicionId: string;
   codigo: string;
   origen: Origen;
-  /** Producto del almacén del cliente (nuevo o usado). */
+  /** Producto del almacén del cliente (las nuevas). */
   productoId?: string | null;
+  /** La goma usada escogida del almacén de usados. */
+  neumaticoId?: string | null;
   /** Para las NUEV: lo que dice el albarán. */
   goma?: GomaDeTexto | null;
   /** ¿Había goma montada en esa posición? Si la hay, se desmonta antes. */
@@ -231,7 +233,12 @@ export interface OpcionesAcciones {
   /** El albarán ya tiene su salida apuntada en el almacén: no se descuenta otra vez. */
   salidaYaApuntada: boolean;
   proveedor: string;
+  /** Profundidad estándar de un reesculturado (8 mm, Jordi 02/12/2026). */
+  mmReesculturado?: number;
 }
+
+/** La profundidad que queda tras reesculturar, por norma. */
+export const MM_REESCULTURADO = 8;
 
 export const MOTIVO_PROVEEDOR = "Neumático aportado por el proveedor/taller externo";
 export const MOTIVO_USADA_SIN_FICHA = "Neumático usado del cliente sin ficha en el almacén de usados";
@@ -250,13 +257,22 @@ export function acciones(cambios: CambioDecidido[], o: OpcionesAcciones): Record
     const obs = usada && o.reesculturado ? `${o.observacion} [REESCULTURADO]` : o.observacion;
     const fueraDeAlmacen = c.origen === "proveedor_nuevo" || c.origen === "cliente_usado_sin_ficha"
       || (c.origen === "cliente_nuevo" && o.salidaYaApuntada);
-    if (!fueraDeAlmacen && c.productoId) {
+    if (c.origen === "cliente_usado") {
+      out.push({
+        rpc: "tc_montar_usado_elegido",
+        args: {
+          p_vehiculo: o.vehiculoId, p_posicion: c.posicionId, p_neumatico: c.neumaticoId ?? null,
+          p_km: o.km, p_fecha: o.fecha, p_obs: obs,
+          p_reesculturar_mm: o.reesculturado ? (o.mmReesculturado ?? MM_REESCULTURADO) : null,
+        },
+      });
+    } else if (!fueraDeAlmacen && c.productoId) {
       out.push({
         rpc: "tc_montar_desde_almacen",
         args: {
           p_vehiculo: o.vehiculoId, p_posicion: c.posicionId, p_producto_almacen: c.productoId,
           p_control_individual: null, p_datos: {}, p_km: o.km, p_fecha: o.fecha, p_obs: obs,
-          p_condicion: c.origen === "cliente_usado" ? "usado" : "nuevo",
+          p_condicion: "nuevo",
         },
       });
     } else {
@@ -280,8 +296,8 @@ export function acciones(cambios: CambioDecidido[], o: OpcionesAcciones): Record
 export function faltaEnCambio(c: CambioDecidido): string | null {
   if (c.origen === "proveedor_nuevo") return c.goma?.medida ? null : `${c.codigo}: falta la medida de la goma nueva`;
   if (c.origen === "cliente_usado_sin_ficha") return c.goma?.medida ? null : `${c.codigo}: falta la medida de la usada`;
-  return c.productoId ? null
-    : `${c.codigo}: no hay ${c.origen === "cliente_usado" ? "usada" : "nueva"} de esa medida en el almacén del cliente`;
+  if (c.origen === "cliente_usado") return c.neumaticoId ? null : `${c.codigo}: escoge qué usada del almacén se ha montado`;
+  return c.productoId ? null : `${c.codigo}: no hay nueva de esa medida en el almacén del cliente`;
 }
 
 /** Clave estable de la operación para `tc_guardar_parte_guiado`: el número de albarán (o de OR). */
