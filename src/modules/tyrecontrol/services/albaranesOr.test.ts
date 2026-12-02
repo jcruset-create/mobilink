@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   acciones, casarProducto, emparejar, faltaEnCambio, fechaIso, gomaDeTexto, gomasVendidas, lecturaDePareja,
-  llevaReesculturado, origenDeOperacion, salidaDeAlmacen, tipoDePagina, buscarVehiculo, distanciaMatricula, esDeTacografo, unidadDeLectura, type LineaStock, type PaginaLeida,
+  llevaReesculturado, origenDeOperacion, ponerSalida, quitarCambio, salidaDeAlmacen, tipoDePagina,
+  buscarVehiculo, distanciaMatricula, esDeTacografo, unidadDeLectura, type CambioDecidido, type LineaStock, type PaginaLeida,
 } from "./albaranesOr";
 import { esCambio, type LecturaParteProveedor } from "./parteProveedor";
 
@@ -89,10 +90,10 @@ describe("albaranes y OR", () => {
       { posicionId: "p4", codigo: "E2_IZQ_INT", origen: "proveedor_nuevo", goma: gomaDeTexto("205/75X16 HANKOOK RA58"), haySaliente: true },
     ], o);
     expect(a.map((x) => x.rpc)).toEqual([
-      "tc_desmontar_neumatico", "tc_montar_desde_almacen", "tc_montar_usado_elegido", "tc_desmontar_neumatico", "tc_montar_fuera_almacen"]);
+      "tc_desmontar_neumatico", "tc_desmontar_neumatico", "tc_montar_desde_almacen", "tc_montar_usado_elegido", "tc_montar_fuera_almacen"]);
     expect(a[0]).toMatchObject({ posicion_origen: "p1", destino_codigo: "pendiente_clasificacion" });
-    expect((a[1].args as Record<string, unknown>).p_condicion).toBe("nuevo");
-    expect((a[2].args as Record<string, unknown>)).toMatchObject({ p_neumatico: "n-7", p_reesculturar_mm: 8, p_obs: "Albarán B2_0005887 [REESCULTURADO]" });
+    expect((a[2].args as Record<string, unknown>).p_condicion).toBe("nuevo");
+    expect((a[3].args as Record<string, unknown>)).toMatchObject({ p_neumatico: "n-7", p_reesculturar_mm: 8, p_obs: "Albarán B2_0005887 [REESCULTURADO]" });
     expect((a[4].args as Record<string, unknown>).p_datos).toMatchObject({ marca: "HANKOOK", modelo: "RA58", medida: "205/75R16" });
     // El albarán ya se descontó desde el módulo Almacén: la nueva del cliente no se vuelve a descontar.
     const b = acciones([{ posicionId: "p1", codigo: "E1_IZQ", origen: "cliente_nuevo", productoId: "p-ah51", haySaliente: false,
@@ -172,5 +173,50 @@ describe("leer mejor: matrícula, Nº de vehículo y tacógrafo (PDF del 01–02
       prod("REVISION TACOGRAFO DIGITAL VDO", 1), prod("KIT UNIFICADO TACOGRAFO*** 4300", 1), prod("Original VDO Printer Paper", 1), prod("NºVEHICULO:1211", 1)] }))).toBe(true);
     expect(esDeTacografo(lect({ productos: [prod("VERIFICA.PRESIONES X MATRICULA", 1), prod("REVISION DE FLOTA", 1)] }))).toBe(false);
     expect(esDeTacografo(lect({ productos: [prod("REVISION TACOGRAFO DIGITAL VDO", 1), prod("EQUILIBRADO CAMION", 2)] }))).toBe(false);
+  });
+});
+
+describe("a dónde va la goma que sale", () => {
+  const o = { vehiculoId: "v", km: 10, fecha: null, destinoSaliente: "almacen_flota", observacion: "Alb", reesculturado: false, salidaYaApuntada: false, proveedor: "Sea" };
+  const nueva = (pos: string, haySaliente = true): CambioDecidido =>
+    ({ posicionId: pos, codigo: pos, origen: "proveedor_nuevo", goma: gomaDeTexto("295/80X22.5 HANKOOK AH51"), haySaliente });
+
+  it("a la papelera de reciclaje", () => {
+    const a = acciones([{ ...nueva("e1i"), sale: { a: "papelera" } }], o);
+    expect(a[0]).toMatchObject({ rpc: "tc_desmontar_neumatico", posicion_origen: "e1i", args: { p_nuevo_estado: "pendiente_reciclaje" } });
+    expect(a[0].destino_codigo).toBeUndefined();
+  });
+
+  it("dos nuevas al 1er eje y las de ahí pasan al 3er eje: primero se quita la del 3er eje", () => {
+    let c: CambioDecidido[] = [nueva("e1i"), nueva("e1d")];
+    c = ponerSalida(c, "e1i", { a: "posicion", posicionId: "e3i" }, { posicionId: "e3i", codigo: "e3i", origen: "proveedor_nuevo", haySaliente: true });
+    c = ponerSalida(c, "e1d", { a: "posicion", posicionId: "e3d" }, { posicionId: "e3d", codigo: "e3d", origen: "proveedor_nuevo", haySaliente: true });
+    c = ponerSalida(c, "e3d", { a: "papelera" });
+    expect(c.map((x) => x.posicionId)).toEqual(["e1i", "e1d", "e3i", "e3d"]);
+    expect(faltaEnCambio(c[2])).toBeNull();
+    const a = acciones(c, o);
+    expect(a.map((x) => `${x.rpc}:${x.posicion_origen ?? (x.args as Record<string, unknown>).p_posicion}`)).toEqual([
+      "tc_desmontar_neumatico:e3i", "tc_desmontar_neumatico:e3d",
+      "tc_cambiar_posicion:e1i", "tc_cambiar_posicion:e1d",
+      "tc_montar_fuera_almacen:e1i", "tc_montar_fuera_almacen:e1d",
+    ]);
+    expect(a[1].args).toMatchObject({ p_nuevo_estado: "pendiente_reciclaje" });
+    expect(a[2].args).toMatchObject({ p_posicion_destino: "e3i" });
+  });
+
+  it("en cadena: E1 → E2 → E3, se mueve primero la que va a la rueda libre", () => {
+    let c: CambioDecidido[] = [nueva("e1")];
+    c = ponerSalida(c, "e1", { a: "posicion", posicionId: "e2" }, { posicionId: "e2", codigo: "e2", origen: "proveedor_nuevo", haySaliente: true });
+    c = ponerSalida(c, "e2", { a: "posicion", posicionId: "e3" }, { posicionId: "e3", codigo: "e3", origen: "proveedor_nuevo", haySaliente: true });
+    const a = acciones(c, o);
+    expect(a.map((x) => `${x.rpc}:${x.posicion_origen ?? ""}`)).toEqual([
+      "tc_desmontar_neumatico:e3", "tc_cambiar_posicion:e2", "tc_cambiar_posicion:e1", "tc_montar_fuera_almacen:",
+    ]);
+    // Si la de E1 vuelve al almacén, E2 y E3 dejan de estar en la lista.
+    expect(ponerSalida(c, "e1", { a: "almacen" }).map((x) => x.posicionId)).toEqual(["e1"]);
+    // Y si se quita E2, la de E1 vuelve a ir al almacén.
+    const q = quitarCambio(c, "e2");
+    expect(q.map((x) => x.posicionId)).toEqual(["e1"]);
+    expect(q[0].sale).toEqual({ a: "almacen" });
   });
 });
