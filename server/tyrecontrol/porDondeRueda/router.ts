@@ -22,6 +22,7 @@ import { estadoSinDatos, resumenFlota, resumenVehiculo, type DiasDeVehiculo, typ
 import { HORA_FIN, HORA_INICIO, ultimaVuelta } from "./worker.ts";
 import { estadoCarga, iniciarCarga, REGIONES } from "./cargaRegion.ts";
 import { consumoPeriodoPorVehiculo, consumoPorDias, type FilaLectura } from "./consumo.ts";
+import { armarInformeConsumos, type VehiculoMeta } from "./informeConsumos.ts";
 
 const PAGINA = 1000;
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
@@ -107,6 +108,55 @@ export function createPorDondeRuedaRouter(): Router {
         primeraFoto: (primera as { fecha?: string } | null)?.fecha ?? null,
         ...consumoPorDias((data ?? []) as FilaLectura[], desde, hasta),
       });
+    } catch (e) {
+      fallo(res, e);
+    }
+  });
+
+  // Informes → Consumos: el gasóleo de todos los vehículos de la empresa en
+  // el periodo, con su fiabilidad. Solo administradores. Ver informeConsumos.ts.
+  router.get("/informe-consumos", async (req, res) => {
+    try {
+      const s = await resolverSolicitante(req, { exigirAdmin: true });
+      if (!s) return res.status(403).json({ error: "Solo para administradores" });
+      const empresaId = s.esSuperadmin ? String(req.query.empresaId ?? s.empresaPropia) : s.empresaPropia;
+      if (!(await puedeVerEmpresa({ userId: s.usuarioId, esSuperadmin: s.esSuperadmin }, empresaId))) {
+        return res.status(404).json({ error: "Empresa no encontrada" });
+      }
+      const desde = FECHA.test(String(req.query.desde)) ? String(req.query.desde) : hoyMenos(30);
+      const hasta = FECHA.test(String(req.query.hasta)) ? String(req.query.hasta) : hoyMenos(0);
+      if (desde > hasta) return res.status(400).json({ error: "La fecha de inicio va después de la de fin" });
+      const cierre = new Date(Date.parse(`${hasta}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+      const filas: FilaLectura[] = [];
+      for (let pag = 0; ; pag += PAGINA) {
+        const { data, error } = await supabase.from("tc_lecturas_aparato")
+          .select("vehiculo_id, fecha, leido_en, horas_motor, consumido_l, odometro_km")
+          .eq("empresa_id", empresaId).gte("fecha", desde).lte("fecha", cierre)
+          .order("vehiculo_id").order("fecha").range(pag, pag + PAGINA - 1);
+        if (error) throw new Error(error.message);
+        filas.push(...((data ?? []) as FilaLectura[]));
+        if ((data ?? []).length < PAGINA) break;
+      }
+
+      const ids = [...new Set(filas.map((f) => String(f.vehiculo_id)))];
+      const meta = new Map<string, VehiculoMeta>();
+      for (let i = 0; i < ids.length; i += 150) {
+        const { data } = await supabase.from("tc_vehiculos")
+          .select("id, matricula, numero_unidad, tipo:tc_tipos_vehiculo(nombre), delegacion:tc_delegaciones(nombre)")
+          .in("id", ids.slice(i, i + 150));
+        type Fila = { id: string; matricula: string | null; numero_unidad: string | null; tipo: { nombre?: string } | null; delegacion: { nombre?: string } | null };
+        for (const v of (data ?? []) as unknown as Fila[]) {
+          meta.set(String(v.id), {
+            id: String(v.id), matricula: v.matricula ?? null, unidad: v.numero_unidad ?? null,
+            tipo: v.tipo?.nombre ?? null, base: v.delegacion?.nombre ?? null,
+          });
+        }
+      }
+      const { count: activos } = await supabase.from("tc_vehiculos")
+        .select("id", { count: "exact", head: true }).eq("empresa_id", empresaId).eq("activo", true);
+
+      res.json({ empresaId, vehiculosActivos: activos ?? null, ...armarInformeConsumos(filas, meta, desde, hasta) });
     } catch (e) {
       fallo(res, e);
     }

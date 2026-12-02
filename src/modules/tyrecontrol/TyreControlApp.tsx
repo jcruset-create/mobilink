@@ -64,6 +64,7 @@ import InformeControlRevisiones from "./pages/informes/InformeControlRevisiones"
 import InformeHistorialNeumatico from "./pages/informes/InformeHistorialNeumatico";
 import InformeHistorialVehiculo from "./pages/informes/InformeHistorialVehiculo";
 import InformeEconomico from "./pages/informes/InformeEconomico";
+import InformeConsumos from "./pages/informes/InformeConsumos";
 import InformeRendimiento from "./pages/informes/InformeRendimiento";
 import InformeRankings from "./pages/informes/InformeRankings";
 import InformeDesgaste from "./pages/informes/InformeDesgaste";
@@ -130,6 +131,7 @@ export default function TyreControlApp() {
                   Misma lista que TABS con `interna: true`: mantener en espejo. */}
               <Route element={<RoleRoute roles={["administrador"]} />}>
                 <Route path="economico" element={<InformeEconomico />} />
+                <Route path="consumos" element={<InformeConsumos />} />
                 <Route path="rankings" element={<InformeRankings />} />
                 <Route path="productividad" element={<InformeProductividad />} />
                 <Route path="operaciones-informe" element={<InformeOperaciones />} />
