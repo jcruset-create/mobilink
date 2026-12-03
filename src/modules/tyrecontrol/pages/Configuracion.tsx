@@ -11,7 +11,7 @@ import {
   listarMotivosFueraAlmacen, crearMotivoFueraAlmacen, actualizarMotivoFueraAlmacen, eliminarMotivoFueraAlmacen,
   listarConfigEjes, crearConfigEjes, actualizarConfigEjes, desactivarConfigEjes, subirImagenConfigEjes, actualizarImagenConfigEjes,
   listarImagenesConfigMarca, subirImagenConfigMarca, guardarImagenConfigMarca,
-  listarTiposLlanta, crearTipoLlanta, desactivarTipoLlanta,
+  listarTiposLlanta, desactivarTipoLlanta,
   listarPresionesObjetivo, guardarPresionObjetivo, eliminarPresionObjetivo, type PresionObjetivo,
   listarMarcasVehiculo, crearMarcaVehiculo, actualizarMarcaVehiculo, eliminarMarcaVehiculo,
   alternarTipoMarcaVehiculo, subirLogoMarcaVehiculo,
@@ -806,11 +806,6 @@ export default function Configuracion() {
   const [presMargen, setPresMargen] = useState("0.5");
   const [nuevaConfig, setNuevaConfig] = useState("");
   const [nuevaConfigDesc, setNuevaConfigDesc] = useState("");
-  const [nuevaLlantaMat, setNuevaLlantaMat] = useState("aluminio");
-  const [nuevaLlantaMed, setNuevaLlantaMed] = useState("");
-  const [nuevaLlantaAguj, setNuevaLlantaAguj] = useState("");
-  const [nuevaLlantaCentrado, setNuevaLlantaCentrado] = useState("");
-  const [nuevaLlantaTapa, setNuevaLlantaTapa] = useState(false);
   const [marcaSel, setMarcaSel] = useState("");
   const [nuevaMarca, setNuevaMarca] = useState("");
   const [nuevoModelo, setNuevoModelo] = useState("");
@@ -870,21 +865,6 @@ export default function Configuracion() {
         ? `Ya existe una configuración llamada «${nombre}». Los nombres son únicos: para una variante usa otro nombre, por ejemplo «${nombre} TRACTORA», y pon la descripción aparte.`
         : m || "Error");
     }
-  }
-  async function guardarLlanta() {
-    if (!nuevaLlantaMat.trim() || !nuevaLlantaMed.trim()) return;
-    setMsg("");
-    try {
-      await crearTipoLlanta({
-        material: nuevaLlantaMat,
-        medida: nuevaLlantaMed,
-        agujeros: nuevaLlantaAguj ? parseInt(nuevaLlantaAguj, 10) : null,
-        centrado: nuevaLlantaCentrado || null,
-        tapacubo: nuevaLlantaTapa,
-      });
-      setNuevaLlantaMed(""); setNuevaLlantaAguj(""); setNuevaLlantaCentrado(""); setNuevaLlantaTapa(false);
-      await cargar();
-    } catch (e: any) { setMsg(e?.message || "Error"); }
   }
   async function guardarMotivo() {
     if (!nuevoMotivo.trim()) return;
@@ -1008,35 +988,11 @@ export default function Configuracion() {
       {/* Tipos de llanta */}
       <div className="mb-4 rounded-lg bg-slate-800 p-3">
         <div className="mb-1 text-[11px] font-bold uppercase text-slate-400">Tipos de llanta ({tiposLlanta.length})</div>
-        <div className="mb-3 text-[11px] text-slate-500">Material y medida de llanta (pulgadas) que se pueden elegir en la ficha del vehículo.</div>
-        {puedeEditar && (
-          <div className="mb-2 flex flex-wrap items-end gap-2">
-            <label className="flex flex-col text-[10px] text-slate-500">Material
-              <select className={`${inputCls} max-w-[120px]`} value={nuevaLlantaMat} onChange={(e) => setNuevaLlantaMat(e.target.value)}>
-                <option value="aluminio">Aluminio</option>
-                <option value="hierro">Hierro</option>
-              </select>
-            </label>
-            <label className="flex flex-col text-[10px] text-slate-500">Medida
-              <input className={`${inputCls} max-w-[140px]`} placeholder="22.5x11.75" value={nuevaLlantaMed} onChange={(e) => setNuevaLlantaMed(e.target.value)} />
-            </label>
-            <label className="flex flex-col text-[10px] text-slate-500">Agujeros
-              <input type="number" className={`${inputCls} max-w-[90px]`} placeholder="10" value={nuevaLlantaAguj} onChange={(e) => setNuevaLlantaAguj(e.target.value)} />
-            </label>
-            <label className="flex flex-col text-[10px] text-slate-500">Offset
-              <select className={`${inputCls} max-w-[130px]`} value={nuevaLlantaCentrado} onChange={(e) => setNuevaLlantaCentrado(e.target.value)}>
-                <option value="">—</option>
-                <option value="centrada">Centrada</option>
-                <option value="desplazada">Desplazada</option>
-              </select>
-            </label>
-            <label className="flex items-center gap-1 pb-2 text-[12px] text-slate-300">
-              <input type="checkbox" className="h-4 w-4 accent-emerald-500" checked={nuevaLlantaTapa} onChange={(e) => setNuevaLlantaTapa(e.target.checked)} />
-              Tapacubo
-            </label>
-            <button onClick={guardarLlanta} className="mb-1 rounded bg-emerald-600 px-3 py-1.5 text-[12px] font-bold text-white">+ Añadir</button>
-          </div>
-        )}
+        <div className="mb-3 text-[11px] text-slate-500">
+          Las llantas ya no se dan de alta aquí: se eligen por pasos en la ficha del vehículo (hierro o aluminio → con o sin tapacubo →
+          8.25x22.5, 9.00x22.5 u 11.75x22.5 → centrada o desplazada en la 11.75 → agujeros) y cada combinación nueva se crea sola.
+          Esta es la lista de las que existen.
+        </div>
         <div className="grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
           {tiposLlanta.map((l) => (
             <div key={l.id} className="flex items-center gap-2 rounded bg-slate-900 px-2 py-1 text-[12px] text-slate-300">

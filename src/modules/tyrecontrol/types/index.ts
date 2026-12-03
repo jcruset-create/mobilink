@@ -1,3 +1,5 @@
+import { etiquetaLlanta, pasosDeLlanta } from "../utils/llanta";
+
 export type Rol = "administrador" | "operador" | "cliente";
 
 export interface Empresa {
@@ -650,16 +652,10 @@ export interface TipoLlanta {
   tapacubo?: boolean;
 }
 
-// Etiqueta legible de una llanta para desplegables y listas
+// Etiqueta legible de una llanta: «Hierro · sin tapacubo · 11.75x22.5 · desplazada · 10 aguj.».
+// Las reglas (tapacubo solo en hierro, offset solo en 11.75x22.5) viven en utils/llanta.ts.
 export function tipoLlantaLabel(l: TipoLlanta): string {
-  const partes = [
-    l.material.charAt(0).toUpperCase() + l.material.slice(1),
-    l.medida,
-  ];
-  if (l.agujeros) partes.push(`${l.agujeros} aguj.`);
-  if (l.centrado) partes.push(l.centrado);
-  partes.push(l.tapacubo ? "c/tapacubo" : "s/tapacubo");
-  return partes.join(" · ");
+  return etiquetaLlanta(pasosDeLlanta(l), l.medida);
 }
 
 // Desglose por eje de un vehículo (cuando medidas_por_eje = true)
