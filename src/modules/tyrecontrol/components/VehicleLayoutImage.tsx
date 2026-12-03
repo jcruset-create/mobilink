@@ -84,6 +84,8 @@ interface Props {
   puedeCalibrar: boolean;    // superadmin: puede editar imagen y coordenadas
   imagenConfig?: string | null; // imagen de la configuración de ejes: manda sobre la del tipo
   medidaPorPosicionId?: Record<string, string>; // medida configurada del vehículo por posición (para montar en vacío)
+  /** Posiciones con sensor de presión (TPMS), según la ficha del vehículo. */
+  conSensor?: Set<string>;
   matricula?: string | null;   // la placa de encima del plano y el título de los modales
   kmActual?: number | null;    // sugerencia al cerrar el inventario inicial
   onFicha?: (neumaticoId: string) => void;
@@ -113,7 +115,7 @@ function esDireccional(modelo?: string | null): boolean {
 }
 
 export default function VehicleLayoutImage({
-  tipo, posiciones, vehiculoId, empresaId, montajes, editable, puedeCalibrar, imagenConfig, medidaPorPosicionId, matricula, kmActual, onFicha, onChanged, onTipoChanged, onOperaciones, onRevisarResto,
+  tipo, posiciones, vehiculoId, empresaId, montajes, editable, puedeCalibrar, imagenConfig, medidaPorPosicionId, conSensor, matricula, kmActual, onFicha, onChanged, onTipoChanged, onOperaciones, onRevisarResto,
 }: Props) {
   // Imagen efectiva del plano: manda la de la CONFIGURACIÓN DE EJES (un 2x4
   // se dibuja igual sea tractora o camión); la del tipo solo si la
@@ -993,6 +995,7 @@ export default function VehicleLayoutImage({
                   ].filter(Boolean);
                   return (
                     <span className="pointer-events-none px-1 text-center text-[9px] leading-tight text-slate-100">
+                      {conSensor?.has(p.id) && <div className="mx-auto mb-0.5 w-fit rounded bg-sky-800 px-1 text-[9px] font-black tracking-wide text-sky-100">TPMS</div>}
                       {nueva && <div className="mx-auto mb-0.5 w-fit rounded bg-emerald-700 px-1 text-[9px] font-black tracking-wide text-emerald-100" title={`Montada nueva el ${m!.fecha_montaje}: profundidad de nuevo del catálogo`}>NUEVA</div>}
                       <div className="font-bold">{neu.marca ?? "—"}</div>
                       <div>{neu.modelo ?? "—"}</div>

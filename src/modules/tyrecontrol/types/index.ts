@@ -504,6 +504,8 @@ export interface Vehiculo {
   medida_id?: string | null;
   tipo_llanta_id?: string | null;
   medidas_por_eje?: boolean;
+  /** Lleva sensores de presión (TPMS). null = sin informar. Con medidas por eje manda el de cada eje. */
+  sensor_presion?: boolean | null;
   revision_intervalo_dias?: number | null; // override de periodicidad por vehículo
   revision_intervalo_km?: number | null;
   // Nació en la tablet con lo mínimo (tc_alta_vehiculo_desde_parte) y le
@@ -661,6 +663,8 @@ export function tipoLlantaLabel(l: TipoLlanta): string {
 // Desglose por eje de un vehículo (cuando medidas_por_eje = true)
 export interface VehiculoEje {
   eje: number; ruedas: number | null; medida_id: string | null; tipo_llanta_id: string | null;
+  /** Sensores de presión en este eje. null = sin informar. */
+  sensor_presion?: boolean | null;
 }
 
 export const ORIGEN_KM_LABELS: Record<OrigenKm, string> = {
