@@ -3457,6 +3457,17 @@ export async function crearTipoLlanta(l: {
   });
   if (error) throw new Error(error.message);
 }
+/** La fila de la combinación elegida por pasos (la base la crea si no existe). Ver utils/llanta.ts. */
+export async function llantaPorPasos(p: {
+  material: string; medida: string; tapacubo: boolean | null; centrado: string | null; agujeros: number | null;
+}): Promise<string> {
+  const { data, error } = await supabase.rpc("tc_llanta_por_pasos", {
+    p_material: p.material, p_medida: p.medida, p_tapacubo: p.tapacubo ?? false,
+    p_centrado: p.centrado, p_agujeros: p.agujeros,
+  });
+  if (error) throw new Error(error.message);
+  return data as string;
+}
 export async function desactivarTipoLlanta(id: string): Promise<void> {
   const { error } = await supabase.from("tc_tipos_llanta").update({ activo: false }).eq("id", id);
   if (error) throw new Error(error.message);
