@@ -24,6 +24,7 @@ import { simpleParser } from "mailparser";
 import { supabase } from "./supabase.ts";
 import { getMailTransport } from "./mail.ts";
 import { filasDelExcel, importarCheckpoint, type ResultadoCheckpoint } from "./tyrecontrol/checkpointImport.ts";
+import { registrarEjecucion } from "./tyrecontrol/checkpointRegistro.ts";
 import { esAdjuntoInforme } from "../src/modules/tyrecontrol/services/checkpoint.ts";
 import {
   clasificar, procesarAvisoGoodyear, seMarcaLeido,
@@ -207,15 +208,29 @@ async function procesarCorreo(cliente: ImapFlow, uid: number): Promise<Procesado
   }
 
   const conAvisos = r.avisos.length > 0;
-  await supabase.from("tc_checkpoint_ejecuciones").insert({
-    ...base,
-    empresa_id: r.empresaId,
-    mediciones: r.mediciones, revisiones: r.revisiones,
-    altas: r.altas.length, ya_cargados: r.yaCargados.length, sin_medir: r.sinMedir.length,
-    avisos: r.avisos,
-    estado: conAvisos ? "con_avisos" : "ok",
-    aviso_enviado: conAvisos,
-  });
+  // Con las LISTAS de matrículas además de los recuentos, y en dos intentos
+  // por si la migración de esas columnas aún no está: ver checkpointRegistro.
+  const registro = await registrarEjecucion(
+    async (fila) => {
+      const { error } = await supabase.from("tc_checkpoint_ejecuciones").insert(fila);
+      return { error };
+    },
+    {
+      ...base,
+      empresa_id: r.empresaId,
+      mediciones: r.mediciones, revisiones: r.revisiones,
+      altas: r.altas.length, ya_cargados: r.yaCargados.length, sin_medir: r.sinMedir.length,
+      avisos: r.avisos,
+      estado: conAvisos ? "con_avisos" : "ok",
+      aviso_enviado: conAvisos,
+    },
+    { sin_medir_matriculas: r.sinMedir, de_baja: r.deBaja },
+  );
+  if (!registro.apuntada) console.error("CheckPoint: no se ha podido apuntar la pasada:", registro.error);
+  else if (!registro.conListas) {
+    console.warn("CheckPoint: pasada apuntada sin las listas de matrículas; "
+      + "falta la migración tyrecontrol_checkpoint_registro_matriculas.sql");
+  }
 
   // Solo se escribe cuando hay algo que mirar. Un correo por cada pasada
   // correcta acabaría en la carpeta de "ya lo leeré".
@@ -235,6 +250,7 @@ async function procesarCorreo(cliente: ImapFlow, uid: number): Promise<Procesado
           : "",
         r.altas.length ? `Vehículos dados de alta (${r.altas.length}): ${r.altas.join(", ")}` : "",
         r.sinMedir.length ? `Sin cruzar el arco: ${r.sinMedir.length}` : "",
+        r.deBaja.length ? `Dados de baja que el arco sigue listando: ${r.deBaja.length}` : "",
         "",
         r.avisos.length ? "Avisos:" : "",
         ...r.avisos.map((a) => ` · ${a}`),

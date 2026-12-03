@@ -20,6 +20,10 @@ import {
   leerCheckpoint, filtrarNuevas, HOJA_DETALLE,
   type FilaCheckpoint, type VehiculoCheckpoint,
 } from "../../src/modules/tyrecontrol/services/checkpoint.ts";
+import {
+  leerEntero, leerUltimasMediciones, neumaticoMedido, repartirDesconocidos, ultimaDelInforme,
+  type MedicionGuardada, type MontajeActual, type VehiculoDeBaja,
+} from "../../src/modules/tyrecontrol/services/checkpointCarga.ts";
 
 /** Vehículos por lote al comprobar qué revisiones ya existen. */
 const LOTE_VEHICULOS = 200;
@@ -123,6 +127,12 @@ export interface ResultadoCheckpoint {
   altas: string[];
   yaCargados: string[];
   sinMedir: string[];
+  /**
+   * Vehículos del informe que aquí están dados de baja. No se dan de alta ni
+   * se cargan; solo avisan si el arco los ha medido hace poco. Ver
+   * `repartirDesconocidos`.
+   */
+  deBaja: VehiculoDeBaja[];
   avisos: string[];
   empresaId: string | null;
 }
@@ -151,39 +161,57 @@ export async function importarCheckpoint(filas: any[]): Promise<ResultadoCheckpo
   const lectura = leerCheckpoint(filas);
   const avisos = [...lectura.avisos];
 
-  const { data: vehsRaw, error: eVeh } = await supabase
-    .from("tc_vehiculos")
-    .select("id, matricula, empresa_id, tipo_vehiculo_id")
-    .eq("activo", true);
-  if (eVeh) throw new Error("Vehículos: " + eVeh.message);
-  const vehs = (vehsRaw ?? []) as { id: string; matricula: string; empresa_id: string; tipo_vehiculo_id: string | null }[];
-  const porMatricula = new Map(vehs.map((v) => [String(v.matricula).trim().toUpperCase(), v]));
+  // TODOS los vehículos, activos y de baja, y a páginas: de una vez la base
+  // corta en mil filas sin avisar, y los de fuera del corte se tratarían como
+  // desconocidos. Los de baja hacen falta para no intentar darlos de alta.
+  type Veh = { id: string; matricula: string; empresa_id: string; tipo_vehiculo_id: string | null; activo: boolean | null };
+  const todos = await leerEntero<Veh>(async (desde, hasta) => {
+    const { data, error } = await supabase.from("tc_vehiculos")
+      .select("id, matricula, empresa_id, tipo_vehiculo_id, activo")
+      .order("id", { ascending: true }).range(desde, hasta);
+    if (error) throw new Error("Vehículos: " + error.message);
+    return (data ?? []) as Veh[];
+  }, "los vehículos");
+  const mat = (v: { matricula: string }) => String(v.matricula).trim().toUpperCase();
+  // `=== true`, que es lo que pedía el `.eq("activo", true)` de antes.
+  const vehs = todos.filter((v) => v.activo === true);
+  const porMatricula = new Map(vehs.map((v) => [mat(v), v]));
 
-  // Qué es nuevo. El informe es una foto: cada semana repite la última
-  // medición de toda la flota, así que solo entra lo medido después de lo que
-  // ya tenemos de ese vehículo.
-  const ultima = new Map<string, Date | null>();
-  const ids = lectura.vehiculos.map((v) => porMatricula.get(v.matricula)?.id).filter(Boolean) as string[];
-  const porId = new Map(vehs.map((v) => [v.id, String(v.matricula).trim().toUpperCase()]));
-  for (let i = 0; i < ids.length; i += 200) {
-    const { data } = await supabase.from("revisiones_vehiculo")
-      .select("vehiculo_id, medido_at").in("vehiculo_id", ids.slice(i, i + 200))
-      .not("medido_at", "is", null);
-    for (const r of (data ?? []) as any[]) {
-      const k = porId.get(r.vehiculo_id);
-      if (!k) continue;
-      const d = new Date(r.medido_at);
-      const prev = ultima.get(k);
-      if (!prev || d > prev) ultima.set(k, d);
-    }
-  }
+  // Qué es nuevo. El informe es una foto: cada día repite la última medición
+  // de toda la flota, así que solo entra lo medido después de lo que ya
+  // tenemos de ese vehículo.
+  //
+  // Esta lectura iba sin paginar y sin acotar: llegaban mil revisiones de
+  // las miles que hay, casi todo el informe parecía nuevo y se reescribía a
+  // diario. Ver la cabecera de `checkpointCarga.ts`.
+  const idPorMatricula = new Map(vehs.map((v) => [mat(v), v.id]));
+  const ultima = await leerUltimasMediciones(lectura.filas, idPorMatricula,
+    async (vehIds, desdeIso, desde, hasta) => {
+      const { data, error } = await supabase.from("revisiones_vehiculo")
+        .select("vehiculo_id, medido_at")
+        .in("vehiculo_id", vehIds)
+        .gte("medido_at", desdeIso)
+        .order("id", { ascending: true })
+        .range(desde, hasta);
+      if (error) throw new Error("Mediciones guardadas: " + error.message);
+      return (data ?? []) as MedicionGuardada[];
+    });
   const { nuevas, yaEstaban } = filtrarNuevas(lectura.filas, ultima);
 
   const empresaId = empresaMayoritaria(lectura.vehiculos, porMatricula);
 
-  // Altas de los que el arco conoce y nosotros no, solo si traen medición.
+  // Los que el arco mide y no están entre nuestros activos, solo si traen
+  // medición. El que no existe se da de alta; el que está DE BAJA en esa
+  // empresa no se toca (la clave única lo impediría, y el informe lo repetiría
+  // cada día): va a su lista y solo avisa si el arco lo ha medido hace poco.
   const conMedicion = new Set(nuevas.map((f) => f.matricula));
-  const faltan = lectura.vehiculos.filter((v) => conMedicion.has(v.matricula) && !porMatricula.has(v.matricula));
+  const desconocidos = lectura.vehiculos.filter((v) => conMedicion.has(v.matricula) && !porMatricula.has(v.matricula));
+  const deBajaAqui = new Set(
+    todos.filter((v) => v.activo !== true && empresaId != null && v.empresa_id === empresaId).map(mat),
+  );
+  const reparto = repartirDesconocidos(desconocidos, deBajaAqui, ultimaDelInforme(nuevas), new Date());
+  avisos.push(...reparto.avisos);
+  const faltan = reparto.aCrear;
   const altas: string[] = [];
   if (faltan.length) {
     if (!empresaId) {
@@ -223,6 +251,7 @@ export async function importarCheckpoint(filas: any[]): Promise<ResultadoCheckpo
     mediciones, revisiones, altas, conKilometraje, sinKilometraje,
     yaCargados: yaEstaban,
     sinMedir: lectura.sinMedir,
+    deBaja: reparto.deBaja,
     avisos: [...avisos, ...avisosCarga],
     empresaId,
   };
@@ -341,11 +370,23 @@ async function cargar(
   const kmDeRevisiones = await ponerKilometraje(porCrear, mapRev, empresaId);
 
   // Montajes existentes, para colgar cada medición de su neumático si lo hay.
-  const mapMontaje = new Map<string, string>();
+  //
+  // A páginas: 200 vehículos son más de mil ruedas, y la base cortaba en mil
+  // sin avisar. A los vehículos de fuera del corte se les guardaba la
+  // medición SIN neumático (3.761 en sesenta días, a 3/12/2026).
+  type Montaje = MontajeActual & { vehiculo_id: string; posicion_id: string };
+  const mapMontaje = new Map<string, MontajeActual>();
   for (let i = 0; i < vehIds.length; i += 200) {
-    const { data } = await supabase.from("tc_montajes_actuales")
-      .select("vehiculo_id, posicion_id, neumatico_id").in("vehiculo_id", vehIds.slice(i, i + 200));
-    for (const m of (data ?? []) as any[]) mapMontaje.set(`${m.vehiculo_id}|${m.posicion_id}`, m.neumatico_id);
+    const lote = vehIds.slice(i, i + 200);
+    const montajes = await leerEntero<Montaje>(async (desde, hasta) => {
+      const { data, error } = await supabase.from("tc_montajes_actuales")
+        .select("vehiculo_id, posicion_id, neumatico_id, fecha_montaje")
+        .in("vehiculo_id", lote)
+        .order("id", { ascending: true }).range(desde, hasta);
+      if (error) throw new Error("Montajes: " + error.message);
+      return (data ?? []) as Montaje[];
+    }, "los neumáticos montados");
+    for (const m of montajes) mapMontaje.set(`${m.vehiculo_id}|${m.posicion_id}`, m);
   }
 
   const detalles: any[] = [];
@@ -363,7 +404,9 @@ async function cargar(
       if (!p) { avisos.add(`${f.matricula}: su tipo no tiene la posición ${f.codigoPosicion}`); continue; }
       detalles.push({
         revision_id: revId, empresa_id: g.veh.empresa_id, vehiculo_id: g.veh.id, posicion_id: p.id,
-        neumatico_id: mapMontaje.get(`${g.veh.id}|${p.id}`) ?? null,
+        // Del que hay montado, salvo que se montara DESPUÉS de esta medición:
+        // entonces la medida es de la goma anterior. Ver `neumaticoMedido`.
+        neumatico_id: neumaticoMedido(mapMontaje.get(`${g.veh.id}|${p.id}`), g.fecha),
         profundidad_mm: f.profundidadMm, presion_bar: f.presionBar,
         metodo_profundidad: f.profundidadMm != null ? "checkpoint" : null,
         metodo_presion: f.presionBar != null ? "checkpoint" : null,

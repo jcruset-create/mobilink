@@ -2,6 +2,7 @@ import { supabase } from "./supabase";
 import { listarVehiculos, listarTiposVehiculo, crearVehiculo } from "./data";
 import { importRevisiones, type ReporteRev } from "./importRevisiones";
 import { leerCheckpoint, filtrarNuevas, type VehiculoCheckpoint } from "./checkpoint";
+import { leerUltimasMediciones, type MedicionGuardada } from "./checkpointCarga";
 import { medidaCanonica } from "./medidas";
 import type { VehiculoInput } from "../types";
 
@@ -48,20 +49,23 @@ export async function importCheckpoint(filas: any[], ejecutar: boolean): Promise
     .map((v) => porMatricula.get(v.matricula)?.id)
     .filter(Boolean) as string[];
 
-  const ultima = new Map<string, Date | null>();
-  for (let i = 0; i < ids.length; i += 200) {
-    const { data } = await supabase.from("revisiones_vehiculo")
-      .select("vehiculo_id, medido_at").in("vehiculo_id", ids.slice(i, i + 200))
-      .not("medido_at", "is", null);
-    for (const r of (data ?? []) as any[]) {
-      const v = vehs.find((x) => x.id === r.vehiculo_id);
-      if (!v) continue;
-      const k = String(v.matricula).trim().toUpperCase();
-      const d = new Date(r.medido_at);
-      const p = ultima.get(k);
-      if (!p || d > p) ultima.set(k, d);
-    }
-  }
+  // A páginas y acotado por fecha. Pedido de una vez, la base cortaba en mil
+  // revisiones de las miles que hay, casi todo el informe parecía nuevo y se
+  // volvía a importar. Ver la cabecera de `checkpointCarga.ts`.
+  const idPorMatricula = new Map(
+    ids.map((id) => [String(vehs.find((x) => x.id === id)!.matricula).trim().toUpperCase(), id] as const),
+  );
+  const ultima = await leerUltimasMediciones(lectura.filas, idPorMatricula,
+    async (vehIds, desdeIso, desde, hasta) => {
+      const { data, error } = await supabase.from("revisiones_vehiculo")
+        .select("vehiculo_id, medido_at")
+        .in("vehiculo_id", vehIds)
+        .gte("medido_at", desdeIso)
+        .order("id", { ascending: true })
+        .range(desde, hasta);
+      if (error) throw new Error("Mediciones guardadas: " + error.message);
+      return (data ?? []) as MedicionGuardada[];
+    });
 
   const { nuevas, yaEstaban } = filtrarNuevas(lectura.filas, ultima);
 
