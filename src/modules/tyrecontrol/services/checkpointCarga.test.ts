@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  leerEntero, leerUltimasMediciones, lotesPorFecha, neumaticoMedido, repartirDesconocidos, ultimaDelInforme,
-  type MedicionGuardada,
+  leerEntero, leerUltimasMediciones, lotesPorFecha, medicionesAEscribir, neumaticoMedido, repartirDesconocidos,
+  ultimaDelInforme, type MedicionGuardada,
 } from "./checkpointCarga";
 
 const dia = (iso: string) => new Date(iso);
@@ -157,30 +157,95 @@ describe("leerUltimasMediciones", () => {
 });
 
 describe("neumaticoMedido", () => {
+  const TEC = "tecnico-1";
+
   it("montado antes de medir: la medición es suya", () => {
-    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: "2026-08-10" }, "2026-12-02")).toBe("n1");
+    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: "2026-08-10", tecnico_id: TEC }, "2026-12-02")).toBe("n1");
   });
 
-  it("EL FALLO: montado DESPUÉS de medir, la medición era de la goma anterior", () => {
-    expect(neumaticoMedido({ neumatico_id: "nueva", fecha_montaje: "2026-11-02" }, "2026-10-14")).toBeNull();
+  it("EL FALLO: lo montó un técnico DESPUÉS de medir, la medición era de la goma anterior", () => {
+    expect(neumaticoMedido({ neumatico_id: "nueva", fecha_montaje: "2026-11-02", tecnico_id: TEC }, "2026-10-14")).toBeNull();
+  });
+
+  it("EL OTRO FALLO: en un montaje de inventario la fecha es la del registro, y no desmiente nada", () => {
+    // Sin técnico: nadie montó nada el 10/08, se apuntó lo que el autobús ya
+    // llevaba. Una medición de junio es de esa misma goma.
+    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: "2026-08-10", tecnico_id: null }, "2026-06-15")).toBe("n1");
+    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: "2026-08-10" }, "2026-06-15")).toBe("n1");
   });
 
   it("el mismo día cuenta como suya: la fecha no da para más", () => {
-    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: "2026-12-02" }, "2026-12-02")).toBe("n1");
+    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: "2026-12-02", tecnico_id: TEC }, "2026-12-02")).toBe("n1");
   });
 
   it("vale que el montaje venga con hora", () => {
-    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: "2026-12-02T09:30:00+00:00" }, "2026-12-02")).toBe("n1");
-    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: "2026-12-03T00:10:00+00:00" }, "2026-12-02")).toBeNull();
+    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: "2026-12-02T09:30:00+00:00", tecnico_id: TEC }, "2026-12-02")).toBe("n1");
+    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: "2026-12-03T00:10:00+00:00", tecnico_id: TEC }, "2026-12-02")).toBeNull();
   });
 
   it("sin fecha de montaje no se puede dudar: se cuelga, como siempre", () => {
-    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: null }, "2026-12-02")).toBe("n1");
+    expect(neumaticoMedido({ neumatico_id: "n1", fecha_montaje: null, tecnico_id: TEC }, "2026-12-02")).toBe("n1");
   });
 
   it("sin nada montado no hay neumático", () => {
     expect(neumaticoMedido(undefined, "2026-12-02")).toBeNull();
     expect(neumaticoMedido(null, "2026-12-02")).toBeNull();
+  });
+});
+
+describe("medicionesAEscribir", () => {
+  const cand = (pos: string, neumatico: string | null, prof: number | null = 9.5, pres: number | null = 8.2) =>
+    ({ revision_id: "rev-1", posicion_id: pos, neumatico_id: neumatico, profundidad_mm: prof, presion_bar: pres, otro: "se conserva" });
+  const ya = (pos: string, neumatico: string | null, prof: number | string | null = 9.5, pres: number | string | null = 8.2) =>
+    ({ revision_id: "rev-1", posicion_id: pos, neumatico_id: neumatico, profundidad_mm: prof, presion_bar: pres });
+
+  it("lo que no estaba guardado se escribe tal cual", () => {
+    const r = medicionesAEscribir([cand("p1", "A")], []);
+    expect(r.escribir).toEqual([cand("p1", "A")]);
+    expect(r.sinCambios).toBe(0);
+  });
+
+  it("EL FALLO: lo que ya está guardado igual NO se vuelve a escribir", () => {
+    const r = medicionesAEscribir([cand("p1", "A"), cand("p2", "B")], [ya("p1", "A"), ya("p2", "B")]);
+    expect(r.escribir).toEqual([]);
+    expect(r.sinCambios).toBe(2);
+  });
+
+  it("los números iguales lo son aunque la base los devuelva como texto", () => {
+    expect(medicionesAEscribir([cand("p1", "A", 9.5, 8.2)], [ya("p1", "A", "9.50", "8.2")]).escribir).toEqual([]);
+    expect(medicionesAEscribir([cand("p1", "A", null, 8.2)], [ya("p1", "A", null, 8.2)]).escribir).toEqual([]);
+  });
+
+  it("EL FALLO: guardada igual pero la goma se cambió después: ni se escribe ni se le cambia el neumático", () => {
+    // El informe repite la medición; lo que hay montado hoy es otra goma (B),
+    // o ya no se puede saber (null). La medición era y sigue siendo de A.
+    expect(medicionesAEscribir([cand("p1", "B")], [ya("p1", "A")])).toEqual({ escribir: [], sinCambios: 1 });
+    expect(medicionesAEscribir([cand("p1", null)], [ya("p1", "A")])).toEqual({ escribir: [], sinCambios: 1 });
+  });
+
+  it("la segunda pasada del día cambia los VALORES y deja el neumático que había", () => {
+    const r = medicionesAEscribir([cand("p1", "B", 9.1, 8.0)], [ya("p1", "A", 9.5, 8.2)]);
+    expect(r.escribir).toEqual([{ ...cand("p1", "A", 9.1, 8.0) }]);
+  });
+
+  it("la que estaba SIN neumático y ahora se sabe de cuál es, se completa", () => {
+    const r = medicionesAEscribir([cand("p1", "A")], [ya("p1", null)]);
+    expect(r.escribir).toEqual([cand("p1", "A")]);
+    expect(r.sinCambios).toBe(0);
+  });
+
+  it("sin neumático antes y sin neumático ahora, e igual: no se toca", () => {
+    expect(medicionesAEscribir([cand("p1", null)], [ya("p1", null)])).toEqual({ escribir: [], sinCambios: 1 });
+  });
+
+  it("cada medición se compara con la SUYA: misma posición de otra revisión no cuenta", () => {
+    const otra = { revision_id: "rev-2", posicion_id: "p1", neumatico_id: "Z", profundidad_mm: 9.5, presion_bar: 8.2 };
+    expect(medicionesAEscribir([cand("p1", "A")], [otra]).escribir).toEqual([cand("p1", "A")]);
+  });
+
+  it("deja pasar los demás campos de la medición sin tocarlos", () => {
+    const r = medicionesAEscribir([cand("p1", "B", 9.1, 8.0)], [ya("p1", "A")]);
+    expect(r.escribir[0].otro).toBe("se conserva");
   });
 });
 

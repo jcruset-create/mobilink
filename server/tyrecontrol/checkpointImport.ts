@@ -21,8 +21,8 @@ import {
   type FilaCheckpoint, type VehiculoCheckpoint,
 } from "../../src/modules/tyrecontrol/services/checkpoint.ts";
 import {
-  leerEntero, leerUltimasMediciones, neumaticoMedido, repartirDesconocidos, ultimaDelInforme,
-  type MedicionGuardada, type MontajeActual, type VehiculoDeBaja,
+  leerEntero, leerUltimasMediciones, medicionesAEscribir, neumaticoMedido, repartirDesconocidos, ultimaDelInforme,
+  type MedicionGuardada, type MedicionYaEscrita, type MontajeActual, type VehiculoDeBaja,
 } from "../../src/modules/tyrecontrol/services/checkpointCarga.ts";
 
 /** Vehículos por lote al comprobar qué revisiones ya existen. */
@@ -343,6 +343,11 @@ async function cargar(
   }
 
   const porCrear = [...grupos.values()].filter((g) => !mapRev.has(`${g.veh.id}|${g.fecha}`));
+  // Las revisiones que YA estaban: sus mediciones hay que mirarlas antes de
+  // escribir encima. Se apuntan ahora, antes de que `mapRev` gane las nuevas.
+  const revisionesQueYaEstaban = [...grupos.values()]
+    .map((g) => mapRev.get(`${g.veh.id}|${g.fecha}`))
+    .filter(Boolean) as string[];
   for (let i = 0; i < porCrear.length; i += 200) {
     const parte = porCrear.slice(i, i + 200).map((g) => ({
       empresa_id: g.veh.empresa_id, vehiculo_id: g.veh.id, fecha_revision: g.fecha,
@@ -380,7 +385,7 @@ async function cargar(
     const lote = vehIds.slice(i, i + 200);
     const montajes = await leerEntero<Montaje>(async (desde, hasta) => {
       const { data, error } = await supabase.from("tc_montajes_actuales")
-        .select("vehiculo_id, posicion_id, neumatico_id, fecha_montaje")
+        .select("vehiculo_id, posicion_id, neumatico_id, fecha_montaje, tecnico_id")
         .in("vehiculo_id", lote)
         .order("id", { ascending: true }).range(desde, hasta);
       if (error) throw new Error("Montajes: " + error.message);
@@ -419,14 +424,34 @@ async function cargar(
     }
   }
 
-  for (let i = 0; i < detalles.length; i += 400) {
+  // Lo que ya hay guardado en las revisiones que existían. Sin mirarlo, la
+  // segunda pasada de un mismo día se reescribía en cada importación, y cada
+  // reescritura volvía a decidir de qué neumático era la medición con lo que
+  // hubiera montado ESE día. Ver `medicionesAEscribir`.
+  const guardadas: MedicionYaEscrita[] = [];
+  for (let i = 0; i < revisionesQueYaEstaban.length; i += 100) {
+    const lote = revisionesQueYaEstaban.slice(i, i + 100);
+    guardadas.push(...await leerEntero<MedicionYaEscrita>(async (desde, hasta) => {
+      const { data, error } = await supabase.from("revisiones_neumaticos_detalle")
+        .select("revision_id, posicion_id, neumatico_id, profundidad_mm, presion_bar")
+        .in("revision_id", lote)
+        .order("id", { ascending: true }).range(desde, hasta);
+      if (error) throw new Error("Mediciones de las revisiones existentes: " + error.message);
+      return (data ?? []) as MedicionYaEscrita[];
+    }, "las mediciones de las revisiones que ya existían"));
+  }
+  const { escribir } = medicionesAEscribir(detalles, guardadas);
+
+  for (let i = 0; i < escribir.length; i += 400) {
     const { error } = await supabase.from("revisiones_neumaticos_detalle")
-      .upsert(detalles.slice(i, i + 400), { onConflict: "revision_id,posicion_id" });
+      .upsert(escribir.slice(i, i + 400), { onConflict: "revision_id,posicion_id" });
     if (error) throw new Error("Detalle de revisión: " + error.message);
   }
 
   return {
-    mediciones: detalles.length,
+    // Las que se han ESCRITO, no las que traía el informe: antes este número
+    // contaba también lo que se volvía a escribir igual, y no decía nada.
+    mediciones: escribir.length,
     revisiones: porCrear.length,
     conKilometraje: kmDeRevisiones.conKilometraje,
     sinKilometraje: kmDeRevisiones.sinKilometraje,
