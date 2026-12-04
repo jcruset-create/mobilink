@@ -114,15 +114,19 @@ function vehiculo(matricula: string, activo = true, empresa = EMPRESA) {
   db.tabla("tc_vehiculos").push(v);
   return v;
 }
-/** Sus seis ruedas montadas, todas el mismo día. */
-function montar(matricula: string, fechaMontaje: string, soloPosicion?: string) {
+/**
+ * Sus seis ruedas montadas, todas el mismo día. Sin técnico es un montaje de
+ * la carga de inventario; con técnico, uno que alguien hizo ese día. Montar
+ * otra vez una posición es un cambio de goma.
+ */
+function montar(matricula: string, fechaMontaje: string, soloPosicion?: string, tecnico: string | null = null) {
   for (const [codigo] of POSICIONES) {
     if (soloPosicion && codigo !== soloPosicion) continue;
     const ya = db.tabla("tc_montajes_actuales").find((m) => m.vehiculo_id === `veh-${matricula}` && m.posicion_id === `pos-${codigo}`);
-    if (ya) { ya.fecha_montaje = fechaMontaje; ya.neumatico_id = `neu-${matricula}-${codigo}-NUEVA`; continue; }
+    if (ya) { ya.fecha_montaje = fechaMontaje; ya.neumatico_id = `neu-${matricula}-${codigo}-NUEVA`; ya.tecnico_id = tecnico; continue; }
     db.tabla("tc_montajes_actuales").push({
       id: `mon-${matricula}-${codigo}`, vehiculo_id: `veh-${matricula}`, posicion_id: `pos-${codigo}`,
-      neumatico_id: `neu-${matricula}-${codigo}`, fecha_montaje: fechaMontaje,
+      neumatico_id: `neu-${matricula}-${codigo}`, fecha_montaje: fechaMontaje, tecnico_id: tecnico,
     });
   }
 }
@@ -218,9 +222,10 @@ describe("cada medición, colgada de su neumático", () => {
   it("EL FALLO: una medición anterior al montaje no se cuelga de la goma nueva", async () => {
     vehiculo("AAA");
     montar("AAA", "2026-01-01");
-    // La delantera izquierda se cambió hace tres días; el arco no ha vuelto a
-    // medir al autobús desde hace diez. El informe repite aquella medición.
-    montar("AAA", fecha(hace(3)), "E1_IZQ");
+    // Un técnico cambió la delantera izquierda hace tres días; el arco no ha
+    // vuelto a medir al autobús desde hace diez. El informe repite aquella
+    // medición.
+    montar("AAA", fecha(hace(3)), "E1_IZQ", "tecnico-1");
 
     await importarCheckpoint(informe([{ matricula: "AAA", medido: hace(10) }]));
 
@@ -230,6 +235,81 @@ describe("cada medición, colgada de su neumático", () => {
     expect(delantera.neumatico_id).toBeNull();          // la medida era de la goma anterior
     expect(delantera.profundidad_mm).toBe(9.5);         // pero la medición no se pierde
     expect(detalles.filter((d) => d.neumatico_id != null)).toHaveLength(5);
+  });
+});
+
+describe("lo que salió al día siguiente: la segunda pasada del día", () => {
+  /** Un autobús con la pasada de las 8:00 de ayer ya cargada, con sus seis mediciones. */
+  function conLaDeLasOcho() {
+    vehiculo("AAA"); montar("AAA", "2026-01-01");
+    const ayer = hace(1);
+    const las8 = new Date(ayer); las8.setHours(8, 0, 0, 0);
+    const las18 = new Date(ayer); las18.setHours(18, 0, 0, 0);
+    const rev = yaGuardada("AAA", las8, 1);
+    for (const [codigo] of POSICIONES) {
+      db.tabla("revisiones_neumaticos_detalle").push({
+        id: `det-${codigo}`, revision_id: rev, empresa_id: EMPRESA, vehiculo_id: "veh-AAA", posicion_id: `pos-${codigo}`,
+        neumatico_id: `neu-AAA-${codigo}`, profundidad_mm: 9.9, presion_bar: 8.5,
+        metodo_profundidad: "checkpoint", metodo_presion: "checkpoint",
+      });
+    }
+    return { las18 };
+  }
+  const delantera = () => db.tabla("revisiones_neumaticos_detalle").find((d) => d.posicion_id === "pos-E1_IZQ");
+
+  it("EL FALLO: la segunda pasada se escribe UNA vez, no en cada importación", async () => {
+    const { las18 } = conLaDeLasOcho();
+    const elInforme = () => informe([{ matricula: "AAA", medido: las18 }]);
+
+    const primera = await importarCheckpoint(elInforme());
+    expect(primera.mediciones).toBe(6);                       // los valores de las 18:00 pisan los de las 8:00
+    expect(delantera().profundidad_mm).toBe(9.5);
+    expect(db.tabla("revisiones_vehiculo")).toHaveLength(1);  // sigue siendo una revisión por día
+
+    db.cuenta.upserts = 0;
+    const segunda = await importarCheckpoint(elInforme());    // al día siguiente, el mismo informe
+    const tercera = await importarCheckpoint(elInforme());
+    expect(segunda.mediciones).toBe(0);                       // antes: 6, y 6, y 6…
+    expect(tercera.mediciones).toBe(0);
+    expect(db.cuenta.upserts).toBe(0);
+  });
+
+  it("EL FALLO: reescribir no le cambia el neumático a una medición, aunque la goma se cambie después", async () => {
+    const { las18 } = conLaDeLasOcho();
+    await importarCheckpoint(informe([{ matricula: "AAA", medido: las18 }]));
+    expect(delantera().neumatico_id).toBe("neu-AAA-E1_IZQ");
+
+    // Hoy un técnico cambia esa rueda. El informe de mañana repite la misma
+    // medición de ayer.
+    montar("AAA", fecha(hace(0)), "E1_IZQ", "tecnico-1");
+    await importarCheckpoint(informe([{ matricula: "AAA", medido: las18 }]));
+
+    // Ni pasa a la goma nueva ni se queda sin goma: era de la que era.
+    expect(delantera().neumatico_id).toBe("neu-AAA-E1_IZQ");
+  });
+
+  it("EL FALLO: una medición anterior a la carga de inventario conserva su neumático", async () => {
+    // Montajes de inventario (sin técnico) registrados hace 100 días; la
+    // última medición del arco es de hace 200 y vuelve en cada informe.
+    vehiculo("AAA"); montar("AAA", fecha(hace(100)));
+
+    await importarCheckpoint(informe([{ matricula: "AAA", medido: hace(200) }]));
+
+    const detalles = db.tabla("revisiones_neumaticos_detalle");
+    expect(detalles).toHaveLength(6);
+    expect(detalles.every((d) => d.neumatico_id?.startsWith("neu-AAA-"))).toBe(true);
+  });
+
+  it("la que se quedó sin neumático lo recupera sola en la siguiente importación", async () => {
+    const { las18 } = conLaDeLasOcho();
+    await importarCheckpoint(informe([{ matricula: "AAA", medido: las18 }]));
+    // Como las que rompió la importación del 4/12: guardada, pero sin goma.
+    delantera().neumatico_id = null;
+
+    const r = await importarCheckpoint(informe([{ matricula: "AAA", medido: las18 }]));
+
+    expect(r.mediciones).toBe(1);                              // solo esa
+    expect(delantera().neumatico_id).toBe("neu-AAA-E1_IZQ");
   });
 });
 

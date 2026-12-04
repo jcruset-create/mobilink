@@ -31,6 +31,28 @@
  * una medición antigua se colgaba del neumático montado HOY. Si entre medias
  * se había cambiado la goma, la profundidad de la vieja acababa en el
  * historial de la nueva, con fecha anterior a su propio montaje.
+ *
+ * ── Lo que salió al día siguiente (4/12/2026) ──────────────────────────────
+ *
+ * El primer arreglo dejó dos cosas mal, y la primera importación las juntó:
+ *
+ *  · Quedaba una reescritura diaria que no se vio: cuando un vehículo pasa
+ *    DOS veces el mismo día, la revisión guardada conserva la hora de la
+ *    primera pasada, la segunda siempre parece nueva y se reescribe en cada
+ *    importación hasta que el vehículo pasa otro día. 438 de las 1.240
+ *    «mediciones» de esa importación eran eso.
+ *
+ *  · La regla de «no colgar de una goma montada después de medir» se fiaba
+ *    de `fecha_montaje`, y en los montajes de la carga de inventario (3.300
+ *    en agosto, sin técnico) esa fecha es la del REGISTRO, no la del montaje.
+ *
+ * Juntas: las mediciones antiguas que se reescribían a diario perdieron su
+ * neumático. Unas 280, de las que unas 232 estaban bien colgadas.
+ *
+ * De ahí las tres reglas de `medicionesAEscribir` y de `neumaticoMedido`:
+ * no se escribe lo que no ha cambiado, un neumático ya asignado no se toca
+ * nunca, y de la fecha de montaje solo se duda cuando el montaje lo hizo
+ * alguien.
  */
 import type { FilaCheckpoint } from "./checkpoint";
 
@@ -170,6 +192,11 @@ export interface MontajeActual {
   neumatico_id: string;
   /** Fecha (o momento) del montaje. Null si no se apuntó. */
   fecha_montaje: string | null;
+  /**
+   * Quién lo montó. Null en los montajes que vienen de una carga de
+   * inventario: ahí nadie montó nada ese día, solo se registró lo que había.
+   */
+  tecnico_id?: string | null;
 }
 
 /**
@@ -186,13 +213,93 @@ export interface MontajeActual {
  * Ante esa duda, sin neumático: una medición sin goma se ve y se puede
  * arreglar; una colgada de la goma equivocada parece correcta.
  *
+ * ── Solo se duda de un montaje que alguien HIZO ─────────────────────────────
+ *
+ * `fecha_montaje` no significa siempre lo mismo. En un montaje hecho por un
+ * técnico es el día que se puso la goma. En uno de la carga de inventario es
+ * el día que se REGISTRÓ lo que el vehículo ya llevaba: la goma estaba ahí
+ * desde antes, no se sabe desde cuándo. En producción se distinguen sin
+ * excepción: los 3.300 de las cargas de julio y agosto de 2026 no llevan
+ * técnico; los montajes de verdad, todos.
+ *
+ * Aplicar la regla a los de inventario le quitó el neumático a 232
+ * mediciones que estaban bien colgadas (4/12/2026). Así que la fecha solo
+ * manda cuando hay técnico.
+ *
  * El mismo día cuenta como «montado antes»: la fecha no da para más.
  */
 export function neumaticoMedido(montaje: MontajeActual | undefined | null, fechaMedicion: string): string | null {
   if (!montaje?.neumatico_id) return null;
+  if (!montaje.tecnico_id) return montaje.neumatico_id;
   const montado = montaje.fecha_montaje ? String(montaje.fecha_montaje).slice(0, 10) : "";
   if (montado && montado > fechaMedicion.slice(0, 10)) return null;
   return montaje.neumatico_id;
+}
+
+/** Una medición que ya está guardada, lo justo para compararla. */
+export interface MedicionYaEscrita {
+  revision_id: string;
+  posicion_id: string;
+  neumatico_id: string | null;
+  profundidad_mm: number | string | null;
+  presion_bar: number | string | null;
+}
+
+/** Lo mínimo de una medición que se va a escribir. */
+export interface MedicionCandidata {
+  revision_id: string;
+  posicion_id: string;
+  neumatico_id: string | null;
+  profundidad_mm: number | null;
+  presion_bar: number | null;
+}
+
+const mismoNumero = (a: number | string | null | undefined, b: number | string | null | undefined): boolean => {
+  const x = a == null || a === "" ? null : Number(a);
+  const y = b == null || b === "" ? null : Number(b);
+  if (x === null || y === null) return x === y;
+  return Math.abs(x - y) < 1e-6;
+};
+
+/**
+ * De las mediciones del informe, cuáles hay que ESCRIBIR de verdad.
+ *
+ * El informe repite la última medición de cada vehículo, y saber si es nueva
+ * por la hora falla en un caso: dos pasadas el mismo día. La revisión es una
+ * por vehículo y día y conserva la hora de la primera, así que la segunda
+ * parece nueva en cada importación. Aquí se corta eso mirando lo que hay
+ * guardado, y de paso se protege lo que no se debe pisar:
+ *
+ *  1. Lo que ya está guardado IGUAL no se escribe. Importar dos veces el
+ *     mismo informe tiene que dejar la base como estaba.
+ *
+ *  2. Un neumático ya asignado NO SE CAMBIA NUNCA. De quién es una medición
+ *     se decide una vez, cuando se guarda; reescribirla meses después con lo
+ *     que haya montado ese día es como una goma hereda las medidas de otra.
+ *     Si los valores cambian (la segunda pasada del día), se actualizan los
+ *     valores y el neumático se queda.
+ *
+ *  3. La que está guardada SIN neumático y ahora sí se sabe de cuál es, se
+ *     completa. Es lo que devuelve su goma a las que la perdieron por el
+ *     corte de mil filas, sin esperar a ninguna reparación.
+ */
+export function medicionesAEscribir<T extends MedicionCandidata>(
+  candidatas: readonly T[],
+  guardadas: readonly MedicionYaEscrita[],
+): { escribir: T[]; sinCambios: number } {
+  const porClave = new Map(guardadas.map((g) => [`${g.revision_id}|${g.posicion_id}`, g]));
+  const escribir: T[] = [];
+  let sinCambios = 0;
+  for (const c of candidatas) {
+    const ya = porClave.get(`${c.revision_id}|${c.posicion_id}`);
+    if (!ya) { escribir.push(c); continue; }
+    // Regla 2: el que tenía, se queda. Regla 3: si no tenía, el de ahora.
+    const neumatico = ya.neumatico_id ?? c.neumatico_id;
+    const iguales = mismoNumero(ya.profundidad_mm, c.profundidad_mm) && mismoNumero(ya.presion_bar, c.presion_bar);
+    if (iguales && neumatico === ya.neumatico_id) { sinCambios++; continue; }   // regla 1
+    escribir.push({ ...c, neumatico_id: neumatico });
+  }
+  return { escribir, sinCambios };
 }
 
 /** Un vehículo del informe que aquí está dado de baja. */
