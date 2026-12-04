@@ -11,8 +11,10 @@ import type {
   Delegacion, Empresa, TipoVehiculo, Vehiculo, VehiculoInput, OrigenKm,
   ConfigEjes, TipoLlanta, MedidaNeumatico, VehiculoEje, MarcaVehiculo,
 } from "../types";
-import { ORIGEN_KM_LABELS, tipoLlantaLabel } from "../types";
+import { ORIGEN_KM_LABELS } from "../types";
 import { Modal, inputCls, TextField, Field } from "./ui";
+import SelectorLlanta from "./SelectorLlanta";
+import SensorSiNo from "./SensorSiNo";
 import { idConfigFija } from "../services/configEjesPorTipo";
 
 /*
@@ -109,7 +111,7 @@ export default function EditorVehiculo({
     const conf = confs.find((c) => c.id === configId);
     return ruedasDeConfig(conf?.nombre).map((r, i) => {
       const prev = previos.find((e) => e.eje === i + 1);
-      return { eje: i + 1, ruedas: r, medida_id: prev?.medida_id ?? null, tipo_llanta_id: prev?.tipo_llanta_id ?? null };
+      return { eje: i + 1, ruedas: r, medida_id: prev?.medida_id ?? null, tipo_llanta_id: prev?.tipo_llanta_id ?? null, sensor_presion: prev?.sensor_presion ?? null };
     });
   }
 
@@ -296,11 +298,14 @@ export default function EditorVehiculo({
                     className="shrink-0 rounded-lg border border-emerald-600 px-2 text-sm font-bold text-emerald-300 hover:bg-emerald-600/10" title="Crear nueva medida">+</button>
                 </div>
               </Field>
-              <Field label="Tipo de llanta">
-                <select className={inputCls} value={draft.tipo_llanta_id ?? ""} onChange={(e) => set({ tipo_llanta_id: e.target.value || null })}>
-                  <option value="">—</option>
-                  {tiposLlanta.map((l) => <option key={l.id} value={l.id}>{tipoLlantaLabel(l)}</option>)}
-                </select>
+              <div className="sm:col-span-2">
+                <Field label="Llanta">
+                  <SelectorLlanta valor={draft.tipo_llanta_id ?? null} tiposLlanta={tiposLlanta}
+                    onChange={(id) => set({ tipo_llanta_id: id })} onCreada={(l) => setTiposLlanta((t) => [...t, l])} />
+                </Field>
+              </div>
+              <Field label="Sensor de presión">
+                <SensorSiNo valor={draft.sensor_presion ?? null} onChange={(v) => set({ sensor_presion: v })} />
               </Field>
             </>
           )}
@@ -330,13 +335,22 @@ export default function EditorVehiculo({
         {/* Desglose por eje */}
         {draft.medidas_por_eje && (
           <div className="mt-3 rounded-lg border border-slate-700 p-3">
-            <div className="mb-2 text-[11px] font-bold uppercase text-slate-400">Medida y llanta por eje</div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase text-slate-400">Medida y llanta por eje</span>
+              {ejes.length > 1 && (ejes[0].tipo_llanta_id || ejes[0].sensor_presion != null) && (
+                <button type="button"
+                  onClick={() => setEjes((prev) => prev.map((e) => ({ ...e, tipo_llanta_id: prev[0].tipo_llanta_id, sensor_presion: prev[0].sensor_presion ?? null })))}
+                  className="rounded border border-slate-600 px-2 py-0.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700">
+                  Copiar llanta y sensor del eje 1 a todos
+                </button>
+              )}
+            </div>
             {ejes.length === 0 ? (
               <div className="text-[12px] text-slate-500">Elige una configuración de ejes para desglosar los ejes.</div>
             ) : (
               <div className="flex flex-col gap-2">
                 {ejes.map((f) => (
-                  <div key={f.eje} className="grid items-center gap-2 sm:grid-cols-[110px_1fr_1fr]">
+                  <div key={f.eje} className="grid items-center gap-2 border-t border-slate-700/60 pt-2 sm:grid-cols-[110px_220px_1fr]">
                     <span className="text-[12px] font-semibold text-slate-300">Eje {f.eje} · {f.ruedas} rueda{f.ruedas === 1 ? "" : "s"}</span>
                     <div className="flex gap-1">
                       <select className={inputCls} value={f.medida_id ?? ""} onChange={(e) => setEje(f.eje, { medida_id: e.target.value || null })}>
@@ -346,10 +360,13 @@ export default function EditorVehiculo({
                       <button type="button" onClick={() => setModalMedida(() => (id: string) => setEje(f.eje, { medida_id: id }))}
                         className="shrink-0 rounded-lg border border-emerald-600 px-2 text-sm font-bold text-emerald-300 hover:bg-emerald-600/10" title="Crear nueva medida">+</button>
                     </div>
-                    <select className={inputCls} value={f.tipo_llanta_id ?? ""} onChange={(e) => setEje(f.eje, { tipo_llanta_id: e.target.value || null })}>
-                      <option value="">Llanta…</option>
-                      {tiposLlanta.map((l) => <option key={l.id} value={l.id}>{tipoLlantaLabel(l)}</option>)}
-                    </select>
+                    <div className="flex flex-col gap-1">
+                      <SelectorLlanta compacto valor={f.tipo_llanta_id} tiposLlanta={tiposLlanta}
+                        onChange={(id) => setEje(f.eje, { tipo_llanta_id: id })} onCreada={(l) => setTiposLlanta((t) => [...t, l])} />
+                      <span className="flex items-center gap-2 text-[10px] text-slate-500">
+                        Sensor de presión <SensorSiNo compacto valor={f.sensor_presion ?? null} onChange={(v) => setEje(f.eje, { sensor_presion: v })} />
+                      </span>
+                    </div>
                   </div>
                 ))}
               </div>

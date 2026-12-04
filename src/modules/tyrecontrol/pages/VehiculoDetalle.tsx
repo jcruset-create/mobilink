@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import CeldaProfundidad from "../components/CeldaProfundidad";
 import { umbralDesgasteIrregular } from "../services/data";
@@ -33,6 +33,7 @@ import { BloqueRendimientoVehiculo, DialogoSeguirRendimiento } from "../componen
 import { estadoSeguimientoRendimiento } from "../services/rendimiento";
 import PlanMantenimientoVehiculo from "../components/PlanMantenimiento";
 import EditorVehiculo from "../components/EditorVehiculo";
+import { faltaEnLlanta, pasosDeLlanta } from "../utils/llanta";
 import { useTyreAuth } from "../contexts/TyreAuthContext";
 
 // Fecha + hora de una revisión: el día de fecha_revision y la hora del
@@ -260,11 +261,20 @@ export default function VehiculoDetalle() {
     return () => window.clearTimeout(t);
   }, [fichaLista, origen.irA]);
 
-  const dato = (l: string, val?: string | null) => (
+  const dato = (l: string, val?: ReactNode) => (
     <div><div className="text-[10px] text-slate-400">{l}</div><div className="text-sm text-slate-200">{val || "—"}</div></div>
   );
   const medidaLabel = (mid?: string | null) => (mid ? medidasMap.get(mid) : null) ?? "—";
+  const sensorTxt = (s?: boolean | null) => (s == null
+    ? <>Sin informar <span className="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">falta</span></>
+    : s ? "Sí" : "No");
   const llantaLabel = (lid?: string | null) => { const l = lid ? llantasMap.get(lid) : null; return l ? tipoLlantaLabel(l) : "—"; };
+  // Una llanta antigua a la que le falta algo de lo que ahora se pregunta.
+  const llantaFalta = (lid?: string | null) => { const l = lid ? llantasMap.get(lid) : null; return l ? faltaEnLlanta(pasosDeLlanta(l)) : []; };
+  const avisoLlanta = (lid?: string | null) => {
+    const f = llantaFalta(lid);
+    return f.length ? <span className="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">Falta: {f.join(", ")}</span> : null;
+  };
 
   // Una línea del histórico. Fuera del modal porque la usan los dos bloques:
   // las operaciones de cada parte y las que aún no se han agrupado.
@@ -289,6 +299,14 @@ export default function VehiculoDetalle() {
   if (!v) return <div className="text-slate-400">Cargando ficha…</div>;
 
   const configEjesLabel = [v.config_ejes?.nombre, v.config_ejes?.descripcion].filter(Boolean).join(" · ") || "—";
+
+  // Posiciones con sensor de presión: las de los ejes que lo llevan, o todas
+  // si el vehículo lo lleva y no va por ejes. Se marcan «TPMS» en el plano.
+  const conSensor = new Set<string>();
+  for (const p of posiciones) {
+    const s = v.medidas_por_eje ? ejes.find((e) => e.eje === p.eje)?.sensor_presion : v.sensor_presion;
+    if (s) conSensor.add(p.id);
+  }
 
   // Medida configurada del vehículo por posición (misma medida, o por eje),
   // para filtrar el almacén al montar en una posición vacía.
@@ -551,7 +569,8 @@ export default function VehiculoDetalle() {
           {dato("Configuración de ejes", configEjesLabel)}
           {dato("Medidas por eje", v.medidas_por_eje ? "Sí · distintas por eje" : "No · misma medida")}
           {!v.medidas_por_eje && dato("Medida de neumático", medidaLabel(v.medida_id))}
-          {!v.medidas_por_eje && dato("Tipo de llanta", llantaLabel(v.tipo_llanta_id))}
+          {!v.medidas_por_eje && dato("Llanta", <>{llantaLabel(v.tipo_llanta_id)}{avisoLlanta(v.tipo_llanta_id)}</>)}
+          {!v.medidas_por_eje && dato("Sensor de presión", sensorTxt(v.sensor_presion))}
         </div>
         {v.medidas_por_eje && ejes.length > 0 && (
           <div className="mt-3">
@@ -561,7 +580,8 @@ export default function VehiculoDetalle() {
                 <div key={e.eje} className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-2">
                   <div className="text-[12px] font-bold text-sky-300">Eje {e.eje}{e.ruedas ? ` · ${e.ruedas} ruedas` : ""}</div>
                   <div className="text-[11px] text-slate-300">{medidaLabel(e.medida_id)}</div>
-                  <div className="text-[10px] text-slate-500">{llantaLabel(e.tipo_llanta_id)}</div>
+                  <div className="text-[10px] text-slate-500">{llantaLabel(e.tipo_llanta_id)}{avisoLlanta(e.tipo_llanta_id)}</div>
+                  <div className="text-[10px] text-slate-500">Sensor de presión: {sensorTxt(e.sensor_presion)}</div>
                 </div>
               ))}
             </div>
@@ -639,6 +659,7 @@ export default function VehiculoDetalle() {
           empresaId={v.empresa_id}
           montajes={montajes}
           medidaPorPosicionId={medidaPorPosicionId}
+          conSensor={conSensor}
           matricula={v.matricula}
           kmActual={v.km_actual ?? null}
           editable={!esCliente}

@@ -1,3 +1,5 @@
+import { etiquetaLlanta, pasosDeLlanta } from "../utils/llanta";
+
 export type Rol = "administrador" | "operador" | "cliente";
 
 export interface Empresa {
@@ -502,6 +504,8 @@ export interface Vehiculo {
   medida_id?: string | null;
   tipo_llanta_id?: string | null;
   medidas_por_eje?: boolean;
+  /** Lleva sensores de presión (TPMS). null = sin informar. Con medidas por eje manda el de cada eje. */
+  sensor_presion?: boolean | null;
   revision_intervalo_dias?: number | null; // override de periodicidad por vehículo
   revision_intervalo_km?: number | null;
   // Nació en la tablet con lo mínimo (tc_alta_vehiculo_desde_parte) y le
@@ -650,21 +654,17 @@ export interface TipoLlanta {
   tapacubo?: boolean;
 }
 
-// Etiqueta legible de una llanta para desplegables y listas
+// Etiqueta legible de una llanta: «Hierro · sin tapacubo · 11.75x22.5 · desplazada · 10 aguj.».
+// Las reglas (tapacubo solo en hierro, offset solo en 11.75x22.5) viven en utils/llanta.ts.
 export function tipoLlantaLabel(l: TipoLlanta): string {
-  const partes = [
-    l.material.charAt(0).toUpperCase() + l.material.slice(1),
-    l.medida,
-  ];
-  if (l.agujeros) partes.push(`${l.agujeros} aguj.`);
-  if (l.centrado) partes.push(l.centrado);
-  partes.push(l.tapacubo ? "c/tapacubo" : "s/tapacubo");
-  return partes.join(" · ");
+  return etiquetaLlanta(pasosDeLlanta(l), l.medida);
 }
 
 // Desglose por eje de un vehículo (cuando medidas_por_eje = true)
 export interface VehiculoEje {
   eje: number; ruedas: number | null; medida_id: string | null; tipo_llanta_id: string | null;
+  /** Sensores de presión en este eje. null = sin informar. */
+  sensor_presion?: boolean | null;
 }
 
 export const ORIGEN_KM_LABELS: Record<OrigenKm, string> = {

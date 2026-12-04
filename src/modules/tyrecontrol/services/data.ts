@@ -49,7 +49,7 @@ const COLS_DELEGACION = ["empresa_id", "nombre", "direccion", "ciudad", "provinc
 const COLS_VEHICULO = [
   "empresa_id", "delegacion_id", "tipo_vehiculo_id", "matricula", "numero_unidad", "marca", "modelo", "bastidor",
   "fecha_matriculacion", "webfleet_vehicle_id", "km_actual", "origen_km", "activo", "config_ejes_id", "medida_id",
-  "tipo_llanta_id", "medidas_por_eje", "revision_intervalo_dias", "revision_intervalo_km",
+  "tipo_llanta_id", "medidas_por_eje", "sensor_presion", "revision_intervalo_dias", "revision_intervalo_km",
   // Los datos de la ficha técnica no son columnas: van a tc_vehiculo_atributos_tecnicos.
 ] as const;
 const COLS_NEUMATICO = ["empresa_id", "codigo_interno", "numero_serie", "dot", "marca", "modelo", "medida", "indice_carga", "indice_velocidad", "rfid_epc", "estado", "fecha_compra", "coste_compra", "proveedor", "referencia_almacen", "activo", "almacen_producto_id"] as const;
@@ -3457,6 +3457,17 @@ export async function crearTipoLlanta(l: {
   });
   if (error) throw new Error(error.message);
 }
+/** La fila de la combinación elegida por pasos (la base la crea si no existe). Ver utils/llanta.ts. */
+export async function llantaPorPasos(p: {
+  material: string; medida: string; tapacubo: boolean | null; centrado: string | null; agujeros: number | null;
+}): Promise<string> {
+  const { data, error } = await supabase.rpc("tc_llanta_por_pasos", {
+    p_material: p.material, p_medida: p.medida, p_tapacubo: p.tapacubo ?? false,
+    p_centrado: p.centrado, p_agujeros: p.agujeros,
+  });
+  if (error) throw new Error(error.message);
+  return data as string;
+}
 export async function desactivarTipoLlanta(id: string): Promise<void> {
   const { error } = await supabase.from("tc_tipos_llanta").update({ activo: false }).eq("id", id);
   if (error) throw new Error(error.message);
@@ -3465,7 +3476,7 @@ export async function desactivarTipoLlanta(id: string): Promise<void> {
 // ── Desglose por eje de un vehículo ──────────────────────────
 export async function listarEjesVehiculo(vehiculoId: string): Promise<VehiculoEje[]> {
   const { data, error } = await supabase.from("tc_vehiculo_ejes")
-    .select("eje, ruedas, medida_id, tipo_llanta_id").eq("vehiculo_id", vehiculoId).order("eje");
+    .select("eje, ruedas, medida_id, tipo_llanta_id, sensor_presion").eq("vehiculo_id", vehiculoId).order("eje");
   if (error) throw new Error(error.message);
   return (data ?? []) as VehiculoEje[];
 }

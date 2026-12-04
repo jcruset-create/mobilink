@@ -68,6 +68,8 @@ export interface VehiculoFlotaVias {
   pctUrbana: number | null;
   /** El gasóleo del periodo (contador del aparato de Movertis) con su fiabilidad. */
   consumo?: ConsumoPeriodo | null;
+  /** Horas de motor, en marcha y al ralentí del periodo (server/…/ralenti.ts). Solo los marcados. */
+  ralenti?: RalentiPeriodo | null;
   /** Por qué no hay datos (null si los hay). */
   estado?: { tono: "info" | "aviso" | "error"; texto: string } | null;
 }
@@ -95,8 +97,20 @@ export const porDondeRuedaVehiculo = (vehiculoId: string) =>
 export const analizarDiaVias = (vehiculoId: string, fecha: string) =>
   pedir<AnalisisDia>(`/vehiculo/${encodeURIComponent(vehiculoId)}/analizar`, { method: "POST", body: JSON.stringify({ fecha }) });
 
+export interface TramoRalenti {
+  desde: string; hasta: string; fechaDesde: string; fechaHasta: string;
+  horasMotor: number | null; horasMarcha: number | null; horasRalenti: number | null;
+  km: number | null; litros: number | null;
+  estado: "ok" | "sin_gps" | "no_fiable"; motivo: string | null;
+}
+export interface RalentiPeriodo {
+  horasMotor: number; horasMarcha: number; horasRalenti: number; pctRalenti: number | null;
+  fiabilidad: "alta" | "media" | "no_fiable" | "sin_horas_motor" | "sin_datos";
+  tramosOk: number; tramosMalos: number; tramos: TramoRalenti[];
+}
+
 export const porDondeRuedanFlota = (p: { empresaId?: string; desde: string; hasta: string }) =>
-  pedir<{ empresaId: string; desde: string; hasta: string; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias }>(
+  pedir<{ empresaId: string; desde: string; hasta: string; litrosHoraRalenti?: number; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias }>(
     `/flota?${new URLSearchParams({ ...(p.empresaId ? { empresaId: p.empresaId } : {}), desde: p.desde, hasta: p.hasta })}`,
   );
 
