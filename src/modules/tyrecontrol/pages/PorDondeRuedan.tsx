@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
+import RalentiFlota from "../components/RalentiFlota";
 import { Link, useSearchParams } from "react-router-dom";
 import { Route as IconoRuta } from "lucide-react";
 import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
@@ -47,18 +48,20 @@ export default function PorDondeRuedan() {
   // cabecera. Antes, sin nada en la URL, esta pantalla cogía la primera de la
   // lista. El periodo sí sigue en la URL.
   const { empresaId } = useEmpresaActiva();
-  const [datos, setDatos] = useState<{ empresaId: string; clave: string; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias } | null>(null);
+  const [datos, setDatos] = useState<{ empresaId: string; clave: string; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias; litrosHoraRalenti?: number } | null>(null);
   const [error, setError] = useState("");
   /** El vehículo con el consumo día a día desplegado. */
   const [abierto, setAbierto] = useState<string | null>(null);
   const clave = params.get("periodo") || "30";
+  /** Pestaña: el reparto por vías (la de siempre) o el ralentí. */
+  const vista = params.get("vista") === "ralenti" ? "ralenti" : "vias";
   const poner = (k: string, v: string) => setParams((p) => { const n = new URLSearchParams(p); n.set(k, v); return n; }, { replace: true });
 
   useEffect(() => {
     if (!empresaId) return;
     let vivo = true;
     porDondeRuedanFlota({ empresaId, ...periodo(clave) })
-      .then((r) => { if (vivo) { setDatos({ empresaId, clave, vehiculos: r.vehiculos, trabajo: r.trabajo }); setError(""); } })
+      .then((r) => { if (vivo) { setDatos({ empresaId, clave, vehiculos: r.vehiculos, trabajo: r.trabajo, litrosHoraRalenti: r.litrosHoraRalenti }); setError(""); } })
       .catch((e) => { if (vivo) setError(e?.message ?? "No se pudo cargar"); });
     return () => { vivo = false; };
   }, [empresaId, clave]);
@@ -92,6 +95,15 @@ export default function PorDondeRuedan() {
         </div>
       </div>
 
+      <div className="mb-3 flex gap-1 border-b border-slate-700">
+        {([["vias", "Por dónde ruedan"], ["ralenti", "Ralentí"]] as const).map(([k, t]) => (
+          <button key={k} id={`vista-${k}`} onClick={() => poner("vista", k)}
+            className={`-mb-px border-b-2 px-3 py-1.5 text-sm font-bold ${vista === k ? "border-sky-400 text-sky-300" : "border-transparent text-slate-400 hover:text-slate-200"}`}>
+            {t}
+          </button>
+        ))}
+      </div>
+
       {error && <div className="mb-3 rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{error}</div>}
       {cargando && <div className="text-sm text-slate-400">Cargando…</div>}
 
@@ -101,7 +113,11 @@ export default function PorDondeRuedan() {
         </div>
       )}
 
-      {!cargando && base.length > 0 && (
+      {!cargando && base.length > 0 && vista === "ralenti" && (
+        <RalentiFlota vehiculos={base} litrosHoraDefecto={datos?.litrosHoraRalenti ?? 2.5} />
+      )}
+
+      {!cargando && base.length > 0 && vista === "vias" && (
         <div className="grid gap-4">
           <div className="rounded-lg bg-slate-800 p-3">
             <div className="mb-2 flex flex-wrap items-baseline gap-2">
