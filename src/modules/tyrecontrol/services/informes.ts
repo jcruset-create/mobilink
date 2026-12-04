@@ -7,6 +7,7 @@ import {
 } from "./alertasCreibles";
 import { supabase } from "./supabase";
 import { authHeaders } from "./data";
+import type { InventarioNeumaticos } from "./inventarioNeumaticos";
 import type {
   CeldaInventario,
   FiltrosInformes, KpisInformes, EstadoFlota, DimensionTotal, MarcaMedidaTotal, ProfundidadDistribucion, Alerta,
@@ -24,6 +25,13 @@ export async function obtenerKpis(f: FiltrosInformes): Promise<KpisInformes> {
   const { data, error } = await supabase.rpc("tc_informes_kpis", params(f));
   if (error) throw new Error(error.message);
   return data as KpisInformes;
+}
+
+/** Solo superadmin: gomas por estado y vehículos con las ruedas que no cuadran. */
+export async function obtenerInventarioNeumaticos(f: FiltrosInformes): Promise<InventarioNeumaticos> {
+  const { data, error } = await supabase.rpc("tc_inventario_neumaticos", { p_empresa: f.empresaId ?? null });
+  if (error) throw new Error(error.message);
+  return data as InventarioNeumaticos;
 }
 
 export async function obtenerEstadoFlota(f: FiltrosInformes): Promise<EstadoFlota> {

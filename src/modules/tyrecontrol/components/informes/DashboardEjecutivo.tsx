@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { obtenerKpis, obtenerEstadoFlota, inventarioPor, montajesInforme } from "../../services/informes";
+import { obtenerKpis, obtenerEstadoFlota, obtenerInventarioNeumaticos, inventarioPor, montajesInforme } from "../../services/informes";
+import { agruparInventario, problemaRuedas, type InventarioNeumaticos } from "../../services/inventarioNeumaticos";
 import type { KpisInformes, EstadoFlota, DimensionTotal, FiltrosInformes, MontajesInforme } from "../../types/informes";
 import { KpiCard } from "./KpiCard";
 import { Donut, BarList } from "./charts";
@@ -24,6 +25,11 @@ export function DashboardEjecutivo({ filtros }: { filtros: FiltrosInformes }) {
   // de empresa), así que para un cliente ni siquiera sería "su" dato.
   const { perfil } = useTyreAuth();
   const esCliente = perfil?.rol === "cliente" && !perfil?.es_superadmin;
+  // Dónde están todas las gomas y las ruedas vacías: solo el superadmin
+  // (Jordi, 03/12/2026). Los demás ven los montados y su estado.
+  const esSuper = !!perfil?.es_superadmin;
+  const [inventario, setInventario] = useState<InventarioNeumaticos | null>(null);
+  const [verRuedas, setVerRuedas] = useState(false);
   const navigate = useNavigate();
   const [kpis, setKpis] = useState<KpisInformes | null>(null);
   const [flota, setFlota] = useState<EstadoFlota | null>(null);
@@ -40,8 +46,9 @@ export function DashboardEjecutivo({ filtros }: { filtros: FiltrosInformes }) {
       .then(([k, f, m, mo]) => { if (!vivo) return; setKpis(k); setFlota(f); setMedidas(m); setMontajes(mo); })
       .catch((e) => { if (vivo) setError(e?.message || "No se pudieron cargar los indicadores"); })
       .finally(() => { if (vivo) setCargando(false); });
+    if (esSuper) obtenerInventarioNeumaticos(filtros).then((i) => { if (vivo) setInventario(i); }).catch(() => { if (vivo) setInventario(null); });
     return () => { vivo = false; };
-  }, [filtros]);
+  }, [filtros, esSuper]);
 
   if (cargando && !kpis) return <div className="text-slate-400">Cargando indicadores…</div>;
   if (error) return <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200">{error}</div>;
@@ -64,16 +71,58 @@ export function DashboardEjecutivo({ filtros }: { filtros: FiltrosInformes }) {
 
       <Seccion titulo="Neumáticos">
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          <KpiCard title="Total controlados" value={kpis.neumaticos_total} onClick={irInventario} />
           <KpiCard title="Montados" value={kpis.neumaticos_montados} tono="info" onClick={irInventario} />
-          <KpiCard title="En almacén" value={kpis.neumaticos_almacen} onClick={irInventario} />
           <KpiCard title="En su mínimo" value={kpis.neumaticos_bajo_minimo} tono={kpis.neumaticos_bajo_minimo > 0 ? "danger" : "ok"} hint="Para cambiar" onClick={irAlertas} />
           <KpiCard title="Próximos a sustituir" value={kpis.neumaticos_proximos} tono={kpis.neumaticos_proximos > 0 ? "warn" : "ok"} hint="A 1 mm del mínimo o por confirmar" onClick={irAlertas} />
-          <KpiCard title="En reparación" value={kpis.neumaticos_reparacion} />
-          <KpiCard title="Descartados" value={kpis.neumaticos_descartados} />
           {!esCliente && <KpiCard title="Técnicos activos" value={kpis.tecnicos_activos} />}
         </div>
       </Seccion>
+
+      {esSuper && inventario && (() => {
+        const { total, tarjetas } = agruparInventario(inventario.por_estado);
+        const malas = inventario.vehiculos ?? [];
+        return (
+          <Seccion titulo="Dónde están las gomas · solo superadministrador">
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <KpiCard title="Total controlados" value={total} hint="Todas las gomas con ficha" onClick={irInventario} />
+              {tarjetas.filter((t) => t.grupo !== "montados").map((t) => (
+                <KpiCard key={t.grupo} title={t.nombre} value={t.n} hint={t.ayuda}
+                  tono={t.grupo === "no_localizados" && t.n > 0 ? "warn" : undefined} onClick={irInventario} />
+              ))}
+              <KpiCard title="Vehículos con ruedas vacías" value={malas.length} tono={malas.length > 0 ? "danger" : "ok"}
+                hint={malas.length ? (verRuedas ? "Pulsa para ocultar la lista" : "Pulsa para ver cuáles") : "Todas las ruedas con goma"}
+                onClick={() => setVerRuedas((x) => !x)} />
+            </div>
+            {verRuedas && malas.length > 0 && (
+              <div className="mt-2 overflow-x-auto rounded-lg border border-rose-500/40 bg-slate-900">
+                <table className="w-full text-xs">
+                  <thead className="text-[10px] uppercase text-slate-500">
+                    <tr><th className="px-3 py-1.5 text-left">Vehículo</th><th className="px-3 py-1.5 text-left">Nº</th>
+                      {!filtros.empresaId && <th className="px-3 py-1.5 text-left">Empresa</th>}
+                      <th className="px-3 py-1.5 text-right">Gomas / ruedas</th><th className="px-3 py-1.5 text-left">Qué pasa</th></tr>
+                  </thead>
+                  <tbody>
+                    {malas.map((v) => (
+                      <tr key={v.id} className="cursor-pointer border-t border-slate-700/60 hover:bg-slate-800" onClick={() => navigate(`/tyrecontrol/vehiculos/${v.id}`)}>
+                        <td className="px-3 py-1.5 font-semibold text-sky-300">{v.matricula}</td>
+                        <td className="px-3 py-1.5 text-slate-400">{v.numero_unidad ?? "—"}</td>
+                        {!filtros.empresaId && <td className="px-3 py-1.5 text-slate-400">{v.empresa ?? "—"}</td>}
+                        <td className="px-3 py-1.5 text-right tabular-nums text-slate-300">{v.montadas} / {v.posiciones}</td>
+                        <td className="px-3 py-1.5 text-slate-300">{problemaRuedas(v)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {inventario.sin_gomas > 0 && (
+                  <div className="border-t border-slate-700/60 px-3 py-1.5 text-[11px] text-slate-500">
+                    Además, {inventario.sin_gomas} vehículo(s) activos sin ninguna goma montada (sin dar de alta sus ruedas).
+                  </div>
+                )}
+              </div>
+            )}
+          </Seccion>
+        );
+      })()}
 
       <Seccion titulo="Operaciones (periodo)">
         {/* El Dashboard cuenta el trabajo del TALLER. Si en el periodo caen
