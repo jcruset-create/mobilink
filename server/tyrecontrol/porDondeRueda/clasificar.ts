@@ -179,6 +179,28 @@ export interface ResumenDia {
   kmSinVia: number;
   filas: FilaTipoVia[];
   tramos: Tramo[];
+  /**
+   * Segundos en marcha de cada hora, con la clave de la hora en UTC
+   * («2026-12-01T07»). Con las mismas reglas que `filas`. Sirve para el
+   * ralentí (ralenti.ts): las fotos del aparato no se toman a medianoche sino
+   * entre las 04:00 y las 14:00, y hay que restar el tiempo en marcha entre
+   * esas dos horas exactas, no por días enteros.
+   */
+  porHora: Record<string, number>;
+}
+
+const HORA_MS = 3600 * 1000;
+const claveHora = (ms: number) => new Date(ms).toISOString().slice(0, 13);
+
+/** Reparte `segundos` de un trozo [t0, t1] entre las horas que toca, a partes proporcionales. */
+export function repartirPorHora(t0: number, t1: number, segundos: number, acc: Record<string, number>): void {
+  if (!(segundos > 0) || !(t1 > t0)) return;
+  for (let ini = t0; ini < t1;) {
+    const fin = Math.min(t1, (Math.floor(ini / HORA_MS) + 1) * HORA_MS);
+    const k = claveHora(ini);
+    acc[k] = (acc[k] ?? 0) + (segundos * (fin - ini)) / (t1 - t0);
+    ini = fin;
+  }
 }
 
 /** Más rápido que esto entre dos puntos es un salto del GPS, no un trayecto. */
@@ -196,6 +218,7 @@ export function resumirDia(p: PuntoAsignado[]): ResumenDia {
     acum.set(k, f);
   };
   const tramos: Tramo[] = [];
+  const porHora: Record<string, number> = {};
   let total = 0;
   for (let i = 0; i < p.length; i++) {
     const b = p[i];
@@ -217,6 +240,7 @@ export function resumirDia(p: PuntoAsignado[]): ResumenDia {
     if (s > 0 && km / (s / 3600) > VELOCIDAD_IMPOSIBLE_KMH) continue;
     total += km;
     const seg = s > HUECO_TIEMPO_S ? 0 : s;
+    repartirPorHora(a.t, b.t, seg, porHora);
     const refA = refPrincipal(a.via?.ref) ?? "";
     if (a.tipo === b.tipo && refA === refB) sumar(b.tipo, refB, km, seg);
     else {
@@ -229,5 +253,6 @@ export function resumirDia(p: PuntoAsignado[]): ResumenDia {
     .filter((f) => f.km > 0)
     .sort((x, y) => y.km - x.km);
   const kmSinVia = filas.filter((f) => f.tipo === "sin_via").reduce((s, f) => s + f.km, 0);
-  return { kmPuntos: Math.round(total * 100) / 100, kmSinVia: Math.round(kmSinVia * 100) / 100, filas, tramos };
+  for (const k of Object.keys(porHora)) porHora[k] = Math.round(porHora[k]);
+  return { kmPuntos: Math.round(total * 100) / 100, kmSinVia: Math.round(kmSinVia * 100) / 100, filas, tramos, porHora };
 }

@@ -61,6 +61,9 @@ async function guardar(vehiculoId: string, empresaId: string, fecha: string, r: 
     km_puntos: r.resumen?.kmPuntos ?? null,
     km_resumen: r.kmResumen,
     km_sin_via: r.resumen?.kmSinVia ?? null,
+    // El tiempo en marcha por horas, para el ralentí (ralenti.ts). Un día sin
+    // puntos no se movió: sus horas son cero, no «sin dato».
+    mov_por_hora: r.resumen?.porHora ?? (r.estado === "sin_puntos" ? {} : null),
     error: r.error,
     procesado_at: new Date().toISOString(),
   }, { onConflict: "vehiculo_id,fecha" });

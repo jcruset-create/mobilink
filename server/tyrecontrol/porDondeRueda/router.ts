@@ -23,6 +23,7 @@ import { HORA_FIN, HORA_INICIO, ultimaVuelta } from "./worker.ts";
 import { estadoCarga, iniciarCarga, REGIONES } from "./cargaRegion.ts";
 import { consumoPeriodoPorVehiculo, consumoPorDias, type FilaLectura } from "./consumo.ts";
 import { armarInformeConsumos, type VehiculoMeta } from "./informeConsumos.ts";
+import { LITROS_HORA_RALENTI, ralentiPeriodo, type DiaGps } from "./ralenti.ts";
 import { analizarPresionConsumo, DIAS_VALIDEZ_PRESION, type ObjetivoConfig, type RevisionPresion, type VehiculoPresion } from "./presionConsumo.ts";
 
 const PAGINA = 1000;
@@ -341,6 +342,27 @@ export function createPorDondeRuedaRouter(): Router {
           dias.set(r.vehiculo_id, d);
         }
       }
+      // El ralentí (ralenti.ts): horas de motor de las fotos menos el tiempo en
+      // marcha del GPS entre ellas. Solo de los marcados, que son los que
+      // tienen el GPS analizado por horas.
+      const gpsPor = new Map<string, DiaGps[]>();
+      for (let i = 0; i < marcadosIds.length; i += 150) {
+        const { data } = await supabase.from("tc_recorrido_dia")
+          .select("vehiculo_id, fecha, estado, mov_por_hora").in("vehiculo_id", marcadosIds.slice(i, i + 150))
+          .gte("fecha", desde).lte("fecha", cierre).limit(5000);
+        for (const r of (data ?? []) as Array<DiaGps & { vehiculo_id: string }>) {
+          const l = gpsPor.get(r.vehiculo_id) ?? [];
+          l.push({ fecha: r.fecha, estado: r.estado, mov_por_hora: r.mov_por_hora ?? null });
+          gpsPor.set(r.vehiculo_id, l);
+        }
+      }
+      const lecturasPor = new Map<string, FilaLectura[]>();
+      for (const l of lecturas) {
+        const id = String(l.vehiculo_id);
+        lecturasPor.set(id, [...(lecturasPor.get(id) ?? []), l]);
+      }
+      const ralenti = new Map(marcadosIds.map((id) => [id, ralentiPeriodo(lecturasPor.get(id) ?? [], gpsPor.get(id) ?? [], desde, cierre)]));
+
       const vuelta = ultimaVuelta();
       const { count: teselas } = await supabase.from("tc_vias_osm_teselas").select("tesela", { count: "exact", head: true });
       const { data: ultimaTesela } = await supabase.from("tc_vias_osm_teselas")
@@ -348,7 +370,7 @@ export function createPorDondeRuedaRouter(): Router {
       const ventana = { desde: HORA_INICIO, hasta: HORA_FIN };
 
       res.json({
-        empresaId, desde, hasta,
+        empresaId, desde, hasta, litrosHoraRalenti: LITROS_HORA_RALENTI,
         trabajo: {
           ultimaVuelta: vuelta, ventana,
           mapa: { teselas: teselas ?? 0, ultimaCarga: (ultimaTesela as any)?.cargada_at ?? null },
@@ -356,6 +378,7 @@ export function createPorDondeRuedaRouter(): Router {
         vehiculos: ids.map((id) => ({
           vehiculoId: id, ...nombres.get(id), activo: marcadosSet.has(id),
           consumo: consumo.get(id) ?? null,
+          ralenti: ralenti.get(id) ?? null,
           ...(porVehiculo.get(id) ?? { dias: 0, km: 0, porTipo: null, pctUrbana: null }),
           estado: estadoSinDatos(dias.get(id) ?? { ok: 0, sinPuntos: 0, errores: 0, ultimoError: null }, vuelta, ventana),
         })),

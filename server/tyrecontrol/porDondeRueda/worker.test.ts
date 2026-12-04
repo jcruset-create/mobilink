@@ -27,3 +27,14 @@ describe("pendientes", () => {
       .toEqual(["a 2026-11-23", "a 2026-11-22", "b 2026-11-22"]);
   });
 });
+
+describe("días analizados antes del ralentí", () => {
+  it("un día bueno sin el tiempo en marcha por horas se rehace", () => {
+    const v = [{ vehiculo_id: "v", empresa_id: "e" }];
+    const ahora = new Date("2026-12-04T08:00:00Z");
+    const hecho = (mov: unknown) => [{ vehiculo_id: "v", fecha: "2026-12-03", estado: "ok", procesado_at: "2026-12-03T07:00:00Z", mov_por_hora: mov }];
+    expect(pendientes(v, ["2026-12-03"], hecho(null), ahora)).toHaveLength(1);
+    expect(pendientes(v, ["2026-12-03"], hecho({ "2026-12-03T07": 600 }), ahora)).toHaveLength(0);
+  });
+});
+

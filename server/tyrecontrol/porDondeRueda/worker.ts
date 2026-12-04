@@ -48,7 +48,7 @@ export function diasAMirar(ahora: Date, zona = ZONA_HORARIA_POR_DEFECTO, n = DIA
   return Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1, d - 1 - i)).toISOString().slice(0, 10));
 }
 
-export interface DiaHecho { vehiculo_id: string; fecha: string; estado: string; procesado_at: string }
+export interface DiaHecho { vehiculo_id: string; fecha: string; estado: string; procesado_at: string; mov_por_hora?: unknown }
 
 /** Qué (vehículo, día) faltan, primero los más recientes. Pura, para probarla. */
 export function pendientes(
@@ -59,6 +59,9 @@ export function pendientes(
   for (const fecha of dias) {
     for (const v of vehiculos) {
       const h = hecho.get(`${v.vehiculo_id}|${fecha}`);
+      // Un día bueno analizado antes de guardar el tiempo en marcha por horas
+      // (ralentí, 04/12/2026) se rehace una vez, dentro de los días que se miran.
+      if (h && h.estado === "ok" && h.mov_por_hora === null) { out.push({ ...v, fecha }); continue; }
       if (h && h.estado !== "error") continue;
       if (h && ahora.getTime() - Date.parse(h.procesado_at) < REINTENTO_ERROR_MS) continue;
       out.push({ ...v, fecha });
@@ -86,7 +89,7 @@ export async function tickPorDondeRueda(ahora = new Date(), forzar = false): Pro
     }
     const dias = diasAMirar(ahora);
     const { data: hechos, error: e2 } = await supabase
-      .from("tc_recorrido_dia").select("vehiculo_id, fecha, estado, procesado_at")
+      .from("tc_recorrido_dia").select("vehiculo_id, fecha, estado, procesado_at, mov_por_hora")
       .in("vehiculo_id", vehiculos.map((v) => v.vehiculo_id)).gte("fecha", dias[dias.length - 1]).limit(5000);
     if (e2) throw new Error(e2.message);
     const cola = pendientes(vehiculos, dias, (hechos ?? []) as DiaHecho[], ahora).slice(0, DIAS_POR_VUELTA);
