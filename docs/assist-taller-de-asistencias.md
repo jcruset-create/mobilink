@@ -85,3 +85,80 @@ aplican «solo tu taller». **Propuesta:** solo administradores, más una bandej
 taller del propio usuario, así que no cruza empresas. Asignar por técnico o
 furgoneta podría hacerlo si se prestan entre empresas: es otro motivo para no
 asignar automáticamente.
+
+## Fase 1.2: informe de posibles asignaciones (solo lectura, 05/12/2026)
+
+Consulta de solo lectura contra producción. **No se ha modificado ninguna
+asistencia.** Solo se sacan ids, sin datos personales.
+
+### Evidencias disponibles y grado de certeza
+
+| Evidencia | Fiabilidad | Comentario |
+|---|---|---|
+| Taller del técnico asignado (`techs.tallerId`, por `assignedTechName`) | Media | Un técnico puede atender una asistencia de otro taller |
+| Taller de la furgoneta (`roadside_vehicles.tallerId`, por Webfleet o nombre) | Media | Una furgoneta se puede prestar |
+| **Técnico y furgoneta del mismo taller** | **Alta** | Las dos evidencias independientes coinciden |
+| Usuario que la creó | — | No sirve hoy: `assist_panel_users` está vacía |
+| Origen Central (`origen = central`) | — | No dice el taller (ver la tabla de correspondencias propuesta) |
+
+Clases:
+
+- **A alta**: técnico y furgoneta del mismo taller.
+- **B media**: solo hay una de las dos evidencias.
+- **C conflicto**: técnico y furgoneta de talleres distintos.
+- **D sin evidencia**: no hay ninguna de las dos.
+
+### Resultado
+
+| Clase | Taller propuesto | Asistencias | Ids |
+|---|---|---|---|
+| A alta | 1 | 132 | 85,86,87,88,89,90,91,92,93,94,95,96,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,192,193,194,195,196,197,198,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220 |
+| B media | 1 | 1 | 199 |
+| D sin evidencia | - | 3 | 97,98,137 |
+
+No hay ningún caso de conflicto. Hoy todo apunta al taller 1. Es coherente
+con que las 84 que ya tienen taller son todas del 1.
+
+## Herramienta administrativa de revisión y asignación (diseño, sin implementar)
+
+**Dónde.** Panel de Assist → Configuración → «Asistencias sin taller». Solo
+para administradores (`esAdmin` o superadministrador).
+
+**Qué enseña.** Una fila por asistencia sin taller, con:
+
+- fecha, matrícula, cliente, técnico y furgoneta;
+- la **propuesta** y su **clase** (A, B, C o D);
+- la evidencia: «técnico → taller 1», «furgoneta → taller 1».
+
+Filtros por clase. Las de clase A salen marcadas por defecto; las demás, no.
+
+**Qué hace.**
+
+- «Asignar seleccionadas al taller X» o «Asignar esta a…» (desplegable de
+  talleres activos).
+- Cada asignación es un `UPDATE … SET "tallerId" = X WHERE id = $1 AND
+  "tallerId" IS NULL` en su propia transacción. Nunca pisa un taller ya
+  puesto, y repetirla no hace nada.
+- Exige confirmación con el número de asistencias y el taller.
+
+**Trazabilidad.** Cada asignación deja:
+
+- una línea en el diario común (`assistance_events`) con quién, cuándo, el
+  taller, la clase y la evidencia;
+- un registro en `app_auditoria` (`registrarAuditoria`) con la acción
+  `assist.taller_asignado`.
+
+**Deshacer.** Desde la misma pantalla, «Quitar taller» en las asignadas por
+esta herramienta en las últimas 24 h. Queda registrado igual.
+
+**No hace.**
+
+- No asigna nada sola.
+- No toca las que ya tienen taller.
+- No cambia el técnico, la furgoneta ni el estado.
+- No se ejecuta en producción sin la autorización de esta propuesta.
+
+**Alternativa sin herramienta (una sola vez).** Una migración versionada con
+los 132 ids de clase A, que el usuario pega a mano tras revisarlos, con la
+misma condición `"tallerId" IS NULL` y una línea en el diario por asistencia.
+Las clases B y D quedan para decidir a mano.
