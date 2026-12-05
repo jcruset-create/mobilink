@@ -71,4 +71,32 @@ describe("lector de .osm.pbf", () => {
     }
     expect(vias.map((v) => v.id)).toEqual([100]);
   });
+
+  // Cataluña de Geofabrik (05/12/2026): «Tipo de campo protobuf desconocido: 3».
+  // Saltar un campo largo (longitud de más de un byte) en MEDIO de un grupo
+  // dejaba el lector uno o dos bytes por detrás. Las pruebas de arriba no lo
+  // veían porque el campo saltado era siempre el último de su grupo.
+  it("salta campos largos sin desalinearse (DenseInfo, info de vía, nodos y vías en el mismo grupo)", () => {
+    const relleno = (n: number) => Array.from({ length: n }, (_, i) => i % 120);
+    const cadenas = ["", "highway", "primary"].flatMap((x) => bytes(1, str(x)));
+    const dense = [
+      ...empaquetado(1, deltas([5, 6]), true),
+      ...bytes(5, relleno(300)), // DenseInfo: 300 bytes, longitud de dos bytes
+      ...empaquetado(8, deltas([411_500_000, 411_600_000]), true),
+      ...empaquetado(9, deltas([12_400_000, 12_500_000]), true),
+    ];
+    const via = bytes(3, [...num(1, 7), ...empaquetado(2, [1], false), ...empaquetado(3, [2], false),
+      ...bytes(4, relleno(200)), // Info de la vía: 200 bytes
+      ...empaquetado(8, deltas([5, 6]), true)]);
+    const grupo = bytes(2, [...bytes(2, dense), ...via]); // nodos y vía en el MISMO grupo
+    const datos = new Uint8Array([...bytes(1, cadenas), ...grupo, ...num(17, 100)]);
+
+    const nodos: number[] = [];
+    const vias: ViaPbf[] = [];
+    recorrerBloque(datos, { alaVia: (v) => vias.push(v) }); // solo vías: se salta el DenseNodes entero
+    expect(vias).toEqual([{ id: 7, tags: { highway: "primary" }, refs: [5, 6] }]);
+    recorrerBloque(datos, { alNodo: (id, lat) => nodos.push(id, Math.round(lat * 10)) }); // solo nodos: se salta la vía
+    expect(nodos).toEqual([5, 412, 6, 412]);
+  });
 });
+

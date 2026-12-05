@@ -63,7 +63,14 @@ export class Proto {
   saltar(tipo: number): void {
     if (tipo === 0) this.varint();
     else if (tipo === 1) this.pos += 8;
-    else if (tipo === 2) this.pos += this.varint();
+    else if (tipo === 2) {
+      // En dos pasos A PROPÓSITO: `this.pos += this.varint()` toma `this.pos`
+      // ANTES de leer la longitud, se come los bytes del varint y deja el
+      // lector desalineado («Tipo de campo protobuf desconocido: 3»). Era el
+      // fallo de «Cargar mapa de Cataluña» (05/12/2026).
+      const len = this.varint();
+      this.pos += len;
+    }
     else if (tipo === 5) this.pos += 4;
     else throw new Error(`Tipo de campo protobuf desconocido: ${tipo}`);
   }
