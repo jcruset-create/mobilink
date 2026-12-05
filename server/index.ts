@@ -7332,7 +7332,7 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
       vanModelo,
       workshop,
       techPhone,
-      telefonoAtencion: telefonoDeAtencion(telefonoTaller, assistance.customerPhone),
+      telefonoAtencion: telefonoDeAtencion(telefonoTaller),
       ruta: rutaPendiente,
       recorrido,
       events: eventsResult.rows.map((e: any) => ({

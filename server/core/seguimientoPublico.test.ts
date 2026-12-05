@@ -146,12 +146,17 @@ describe("index.ts pasa por la lista blanca", () => {
 describe("teléfono del botón «Llamar»", () => {
   it("el del taller si está configurado", async () => {
     const { telefonoDeAtencion } = await import("./seguimientoPublico.ts");
-    expect(telefonoDeAtencion("977 000 000", "600111222")).toBe("977 000 000");
+    expect(telefonoDeAtencion("977 000 000")).toBe("977 000 000");
   });
-  it("sin teléfono de taller, el de siempre (no cambia nada hasta configurarlo)", async () => {
+  it("sin teléfono de taller no hay teléfono (y el botón se oculta)", async () => {
     const { telefonoDeAtencion } = await import("./seguimientoPublico.ts");
-    expect(telefonoDeAtencion(null, "600111222")).toBe("600111222");
-    expect(telefonoDeAtencion("  ", "600111222")).toBe("600111222");
-    expect(telefonoDeAtencion(null, "")).toBeNull();
+    expect(telefonoDeAtencion(null)).toBeNull();
+    expect(telefonoDeAtencion("  ")).toBeNull();
+  });
+  it("el teléfono del cliente no sale en el seguimiento ni lo usa el botón", () => {
+    expect(CAMPOS_SEGUIMIENTO as readonly string[]).not.toContain("customerPhone");
+    expect(JSON.stringify(asistenciaParaSeguimiento(filaCompleta))).not.toContain("600000000");
+    const pagina = leer("src/pages/RoadsideTrackingPage.tsx");
+    expect(pagina).not.toMatch(/customerPhone/);
   });
 });

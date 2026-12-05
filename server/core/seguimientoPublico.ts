@@ -50,11 +50,10 @@ export const CAMPOS_SEGUIMIENTO = [
   "etaKm",
   "etaActualizadoAt",
   /*
-   * PENDIENTE DE DECISIÓN. La página lo usa para el botón «Llamar». Quitarlo
-   * cambiaría lo que ve el cliente, así que se mantiene hasta que se autorice
-   * el cambio (ver docs/seguridad/seguimiento-publico.md).
+   * `customerPhone` ya NO sale (autorizado en la Fase 1.3): era el teléfono del
+   * propio cliente y solo lo usaba el botón «Llamar», que ahora usa
+   * `telefonoAtencion`. Ver docs/seguridad/seguimiento-publico.md.
    */
-  "customerPhone",
 ] as const;
 
 /** Informe público (`/informe/:token`). Es el informe del servicio al cliente. */
@@ -92,20 +91,17 @@ function escoger<K extends string>(fila: Record<string, unknown>, campos: readon
  *
  * Antes era siempre `customerPhone`: el teléfono del propio cliente, es decir,
  * de quien abre el enlace. Lo que el cliente necesita es a quién llamar.
- * Orden:
  *
- *   1. El teléfono del TALLER de la asistencia (`assist_talleres.telefono`),
- *      un número de empresa pensado para atender.
- *   2. Si no hay ninguno configurado, el de siempre (`customerPhone`), para no
- *      cambiar nada hasta que se configure. Hoy (05/12/2026) ningún taller
- *      tiene teléfono, así que el botón sigue igual que antes.
+ * Solo vale el teléfono del TALLER que presta la asistencia
+ * (`assist_talleres.telefono`), un número de empresa pensado para atender.
+ * Si el taller no tiene, `null` y la página oculta ese botón. El teléfono del
+ * cliente nunca se usa de respaldo (decisión de la Fase 1.3).
  *
  * El teléfono del técnico NO va aquí: ya tiene su propio botón con su propia
  * política (empresa o taller, nunca el personal; `core/telefonoEmpresa.ts`).
  */
-export function telefonoDeAtencion(telefonoTaller: unknown, customerPhone: unknown): string | null {
-  const limpio = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
-  return limpio(telefonoTaller) ?? limpio(customerPhone);
+export function telefonoDeAtencion(telefonoTaller: unknown): string | null {
+  return typeof telefonoTaller === "string" && telefonoTaller.trim() ? telefonoTaller.trim() : null;
 }
 
 export function asistenciaParaSeguimiento(fila: Record<string, unknown>) {
