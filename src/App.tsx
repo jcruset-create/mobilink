@@ -37,6 +37,7 @@ import AdminEmpresasPage from "./pages/AdminEmpresasPage";
 const ConnectProApp = lazy(() => import("./modules/connectpro/ConnectProApp"));
 // Mobilink Driver: el portal del conductor. Aparte porque lleva el mapa y no tiene sesión.
 const DriverPortalPage = lazy(() => import("./pages/DriverPortalPage"));
+import { DRIVER_UI } from "./modules/driver/activo";
 const WorkPlannerApp = lazy(() => import("./modules/workplanner/WorkPlannerApp"));
 
 import CobrosDashboard from "./modules/cobros/pages/CobrosDashboard";
@@ -187,7 +188,7 @@ export default function App() {
       <Route path="/valoracion/:token" element={<SatisfactionPublicPage />} />
       {/* Mobilink Driver: el conductor rellena lo que pide la central. Sin
           sesión; el token va en el fragmento (#), no en la ruta. */}
-      <Route path="/conductor" element={<DriverPortalPage />} />
+      {DRIVER_UI && <Route path="/conductor" element={<DriverPortalPage />} />}
       {/* Alta de un operario: el enlace que recibe por SMS. Sin sesión. */}
       <Route path="/alta/:token" element={<AltaOperarioPage />} />
       <Route path="/flota" element={<FlotaMapPage />} />

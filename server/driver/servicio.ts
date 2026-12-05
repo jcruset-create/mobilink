@@ -21,13 +21,14 @@ import type { PoolClient } from "pg";
 import db from "../db.ts";
 import { registrarEvento } from "../eventlog/servicio.ts";
 import { type AdaptadorDriver, type Ambito, type Cambio, ADAPTADORES, type Expediente, type SistemaDriver, tenantDeAmbito } from "./adaptadores.ts";
-import { almacen, huella, MAX_BYTES_FOTO, tipoDeImagen } from "./almacen.ts";
+import { almacen, huella, MAX_BYTES_FOTO, procesarFoto, tipoDeImagen } from "./almacen.ts";
 import {
   type CampoDriver, type DatosRespuesta, ETIQUETA_CAMPO, MAX_FOTOS, normalizarCampos, normalizarTelefono,
-  enmascararTelefono, validarRespuesta, valorLegible, PRESETS, type Ubicacion,
+  enmascararTelefono, validarRespuesta, valorLegible, PRESETS, type PuntoCarretera, type Ubicacion,
 } from "./campos.ts";
 import { comparar, type Decision, revisarDecisiones } from "./comparar.ts";
-import { enviarEnlace, envioRealActivo, type ResultadoEnvio } from "./envio.ts";
+import { canalesReales, envioRealGlobal } from "./activacion.ts";
+import { enviarEnlace, type ResultadoEnvio } from "./envio.ts";
 import { canalValido, idiomaValido, IDIOMAS_ACTIVOS, textoMensaje, urlPortal } from "./mensaje.ts";
 import {
   admiteLectura, admiteRespuesta, caducidadMs, claveIdempotenciaValida, estadoEfectivo, formatoValido,
@@ -76,7 +77,9 @@ function adaptador(sistema: SistemaDriver): AdaptadorDriver {
 async function expedienteOError(sistema: SistemaDriver, id: number, ambito: Ambito, cliente?: PoolClient): Promise<Expediente> {
   if (!Number.isInteger(id) || id <= 0) throw new ErrorDriver(404, "no_encontrado", "Asistencia no encontrada");
   const e = await adaptador(sistema).cargar(id, ambito, cliente);
-  if (!e) throw new ErrorDriver(404, "no_encontrado", "Asistencia no encontrada");
+  // Sin el módulo encendido para su taller o central, el expediente «no existe»
+  // para Mobilink Driver: mismo 404, para no anunciar nada.
+  if (!e || !e.activo) throw new ErrorDriver(404, "no_encontrado", "Asistencia no encontrada");
   return e;
 }
 
@@ -116,7 +119,8 @@ export async function contexto(sistema: SistemaDriver, expedienteId: number, amb
     cerrado: e.cerrado,
     presets: PRESETS,
     idiomasActivos: IDIOMAS_ACTIVOS,
-    envioReal: envioRealActivo(),
+    envioReal: envioRealGlobal(),
+    canalesReales: canalesReales(process.env, e.ajustes),
   };
 }
 
@@ -189,7 +193,10 @@ export async function crear(opts: {
   const telefono = b.telefono == null || b.telefono === "" ? null : normalizarTelefono(b.telefono);
   if (b.telefono && !telefono) throw new ErrorDriver(422, "telefono_invalido", "El teléfono no es válido");
   if (canal !== "copiar" && !telefono) throw new ErrorDriver(422, "falta_telefono", "Para enviarlo por WhatsApp o SMS hace falta el teléfono");
+  comprobarCanal(canal, e);
   const idioma = idiomaValido(b.idioma);
+  // Solo idiomas con el portal traducido de verdad; los demás no se ofrecen.
+  if (!IDIOMAS_ACTIVOS.includes(idioma)) throw new ErrorDriver(422, "idioma_no_disponible", "Ese idioma todavía no está disponible");
   const mensaje = typeof b.mensaje === "string" ? b.mensaje.trim().slice(0, 300) || null : null;
   const nombreContacto = typeof b.nombreContacto === "string" ? b.nombreContacto.trim().slice(0, 80) || null : null;
   const ahora = Date.now();
@@ -249,6 +256,19 @@ async function mandar(s: any, e: Expediente, token: string, baseUrl: string): Pr
   return envio;
 }
 
+/**
+ * Con el envío real encendido, un canal apagado (en general o para esta
+ * central) se rechaza: no se finge que se ha mandado. Con el envío real
+ * apagado, todo se simula y el panel lo dice.
+ */
+function comprobarCanal(canal: string, e: Expediente) {
+  if (canal === "copiar" || !envioRealGlobal()) return;
+  const c = canalesReales(process.env, e.ajustes);
+  if (!(c as Record<string, boolean>)[canal]) {
+    throw new ErrorDriver(422, "canal_desactivado", `El envío por ${canal === "sms" ? "SMS" : "WhatsApp"} está desactivado. Usa otro canal o copia el enlace.`);
+  }
+}
+
 /** La solicitud, solo si es de este sistema y de este ámbito. */
 async function solicitudEnAmbito(sistema: SistemaDriver, solicitudId: number, ambito: Ambito, cliente?: PoolClient, bloquear = false) {
   if (!Number.isInteger(solicitudId) || solicitudId <= 0) throw new ErrorDriver(404, "no_encontrado", "Solicitud no encontrada");
@@ -298,6 +318,7 @@ export async function reenviar(opts: {
   if (e.cerrado) throw new ErrorDriver(409, "expediente_cerrado", "La asistencia está cerrada");
   const canal = canalValido(opts.canal) ?? s.canal;
   if (canal !== "copiar" && !s.telefono) throw new ErrorDriver(422, "falta_telefono", "Esta solicitud no tiene teléfono");
+  comprobarCanal(canal, e);
   const { token, hash } = generarToken();
   const r = await db.query(
     `UPDATE driver_solicitudes
@@ -394,8 +415,10 @@ export async function incorporar(opts: {
           const u = valor as Ubicacion;
           if (u.lat != null && u.lng != null) cambios.push({ campo: "ubicacion", valor: u });
           else lineas.push(`${ETIQUETA_CAMPO.ubicacion}: ${valorLegible("ubicacion", u)}`);
+        } else if (campo === "puntoCarretera") {
+          cambios.push({ campo: "puntoCarretera", valor: valor as PuntoCarretera });
         } else {
-          cambios.push({ campo: campo as Exclude<CampoDriver, "ubicacion" | "fotos">, valor: String(valor) });
+          cambios.push({ campo: campo as Exclude<CampoDriver, "ubicacion" | "fotos" | "puntoCarretera">, valor: String(valor) });
         }
       } else if (campo === "fotos") {
         lineas.push(`${ETIQUETA_CAMPO.fotos}: ${(valor as unknown[]).length} en la solicitud #${s.id}`);
@@ -452,6 +475,12 @@ async function solicitudPorToken(token: unknown, cliente?: PoolClient, bloquear 
 /** Un único error para «no existe», «caducado» y «revocado»: no se da pistas a quien prueba tokens. */
 const ENLACE_NO_VALIDO = () => new ErrorDriver(404, "enlace_no_valido", "Este enlace no es válido o ha caducado");
 
+/** Si se apaga el módulo para ese taller o central, sus enlaces dejan de valer en el acto. */
+async function exigirModuloActivo(s: any, cliente?: PoolClient) {
+  const e = await adaptador(s.sistema).cargar(Number(s.expedienteId), { todos: true }, cliente);
+  if (!e || !e.activo) throw ENLACE_NO_VALIDO();
+}
+
 /**
  * Lo que ve el conductor al abrir el enlace.
  *
@@ -462,7 +491,7 @@ export async function verPublica(token: unknown) {
   const s = await solicitudPorToken(token);
   if (!s || !admiteLectura(s)) throw ENLACE_NO_VALIDO();
   const e = await adaptador(s.sistema).cargar(Number(s.expedienteId), { todos: true });
-  if (!e) throw ENLACE_NO_VALIDO();
+  if (!e || !e.activo) throw ENLACE_NO_VALIDO();
 
   if (s.estado === "pendiente") {
     const ahora = Date.now();
@@ -497,13 +526,19 @@ export async function verPublica(token: unknown) {
 export async function subirFoto(token: unknown, buf: Buffer | undefined) {
   const s = await solicitudPorToken(token);
   if (!s || !admiteLectura(s)) throw ENLACE_NO_VALIDO();
+  await exigirModuloActivo(s);
   if (!admiteRespuesta(s)) throw new ErrorDriver(409, "ya_respondida", "Ya has enviado tus datos");
   if (!(s.permisos ?? []).includes("fotos")) throw new ErrorDriver(403, "sin_permiso", "Este enlace no admite fotos");
   if (!buf?.length) throw new ErrorDriver(422, "sin_archivo", "No ha llegado ninguna foto");
   if (buf.length > MAX_BYTES_FOTO) throw new ErrorDriver(413, "demasiado_grande", "La foto es demasiado grande");
   const tipo = tipoDeImagen(buf);
-  if (!tipo) throw new ErrorDriver(415, "formato", "Solo se admiten fotos (JPG, PNG, WEBP o HEIC)");
+  if (!tipo) throw new ErrorDriver(415, "formato", "Solo se admiten fotos (JPG, PNG o WEBP)");
+  // HEIC: el servidor no puede quitarle los metadatos, así que no se guarda.
+  // Safari en iPhone ya la convierte a JPEG al subirla desde la página.
+  if (tipo.mime === "image/heic") throw new ErrorDriver(415, "formato_heic", "Este formato de foto no se admite. Hazla con la cámara desde esta página.");
 
+  // La huella es la del ORIGINAL: un reintento de la misma foto se reconoce
+  // aunque el JPEG procesado salga con algún byte distinto.
   const sha = huella(buf);
   const ya = await db.query(`SELECT id FROM driver_archivos WHERE "solicitudId" = $1 AND sha256 = $2`, [s.id, sha]);
   // Reintento de la misma foto tras perder la conexión: misma respuesta.
@@ -512,16 +547,19 @@ export async function subirFoto(token: unknown, buf: Buffer | undefined) {
   const n = await db.query(`SELECT COUNT(*)::int AS n FROM driver_archivos WHERE "solicitudId" = $1`, [s.id]);
   if (n.rows[0].n >= MAX_FOTOS) throw new ErrorDriver(409, "demasiadas_fotos", `Como máximo ${MAX_FOTOS} fotos`);
 
-  const ruta = `driver/${s.sistema}/${s.expedienteId}/${s.id}/${sha.slice(0, 24)}.${tipo.ext}`;
-  await almacen().guardar(ruta, buf, tipo.mime);
+  const limpia = await procesarFoto(buf);
+  if (!limpia) throw new ErrorDriver(415, "formato", "No se ha podido leer la foto. Prueba a hacerla otra vez.");
+
+  const ruta = `driver/${s.sistema}/${s.expedienteId}/${s.id}/${sha.slice(0, 24)}.jpg`;
+  await almacen().guardar(ruta, limpia, "image/jpeg");
   const r = await db.query(
     `INSERT INTO driver_archivos ("solicitudId", ruta, mime, bytes, sha256, "creadoAtMs")
-     VALUES ($1,$2,$3,$4,$5,$6)
+     VALUES ($1,$2,'image/jpeg',$3,$4,$5)
      ON CONFLICT ("solicitudId", sha256) DO UPDATE SET sha256 = EXCLUDED.sha256
      RETURNING id`,
-    [s.id, ruta, tipo.mime, buf.length, sha, Date.now()],
+    [s.id, ruta, limpia.length, sha, Date.now()],
   );
-  await evento(db, s.id, "foto", "conductor", { bytes: buf.length, mime: tipo.mime });
+  await evento(db, s.id, "foto", "conductor", { bytesOriginal: buf.length, bytes: limpia.length, origen: tipo.mime });
   return { id: Number(r.rows[0].id), repetida: false };
 }
 
@@ -537,6 +575,7 @@ export async function responder(token: unknown, clave: unknown, entrada: unknown
   const res = await enTransaccion(async (c) => {
     const s = await solicitudPorToken(token, c, true);
     if (!s) throw ENLACE_NO_VALIDO();
+    await exigirModuloActivo(s, c);
     const previa = await c.query(`SELECT "idempotencyKey", "recibidaAtMs" FROM driver_respuestas WHERE "solicitudId" = $1`, [s.id]);
     if (previa.rows[0]) {
       if (previa.rows[0].idempotencyKey === clave) {
@@ -576,6 +615,41 @@ export async function responder(token: unknown, clave: unknown, entrada: unknown
     });
   }
   return { ok: true, recibidaAtMs: res.recibidaAtMs, repetida: res.repetida };
+}
+
+/**
+ * Fotos huérfanas: las de solicitudes que nunca se contestaron y ya no se
+ * pueden contestar (revocadas, o caducadas hace más de `diasGracia` días).
+ * Nadie las va a revisar y no deben quedarse guardadas. Se borra primero el
+ * fichero y después la fila; si el almacén falla, la fila se queda para el
+ * siguiente barrido.
+ *
+ * Las fotos de solicitudes CONTESTADAS no se tocan aquí: su conservación es
+ * una decisión de negocio pendiente (docs/mobilink-driver.md).
+ */
+export async function limpiarHuerfanos(ahoraMs = Date.now(), diasGracia = 7): Promise<number> {
+  const limite = ahoraMs - diasGracia * 86_400_000;
+  const r = await db.query(
+    `SELECT f.id, f.ruta
+       FROM driver_archivos f
+       JOIN driver_solicitudes s ON s.id = f."solicitudId"
+       LEFT JOIN driver_respuestas r ON r."solicitudId" = s.id
+      WHERE r.id IS NULL
+        AND ((s."revocadaAtMs" IS NOT NULL AND s."revocadaAtMs" < $1) OR s."expiraAtMs" < $1)
+      LIMIT 500`,
+    [limite],
+  );
+  let borradas = 0;
+  for (const f of r.rows) {
+    try {
+      await almacen().borrar(f.ruta);
+      await db.query(`DELETE FROM driver_archivos WHERE id = $1`, [f.id]);
+      borradas++;
+    } catch (e: any) {
+      console.error("[Driver] no se ha podido borrar una foto huérfana:", e?.message);
+    }
+  }
+  return borradas;
 }
 
 /** Para el panel de Assist/Central: cuántas respuestas esperan revisión en una lista de expedientes. */

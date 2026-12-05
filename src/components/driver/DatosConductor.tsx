@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { apiFetch } from "../../modules/apiFetch";
 import { API_BASE } from "../../modules/workshopApi";
+import { DRIVER_UI } from "../../modules/driver/activo";
 import {
   type Accion, CAMPOS, type Campo, decisionesParaEnviar, decisionInicial, ENVIO, ESTADO_SOLICITUD, ETIQUETA_CAMPO,
   type Fila, MARCA, PRESETS, presetDe,
@@ -137,8 +138,9 @@ function ModalSolicitar(p: {
           </label>
           <label className="block"><span className={etiqueta}>Idioma del conductor</span>
             <select className={input} value={idioma} onChange={(e) => setIdioma(e.target.value)}>
-              {IDIOMAS.map(([v, n]) => (
-                <option key={v} value={v}>{n}{p.ctx.idiomasActivos.includes(v) ? "" : " (portal en inglés)"}</option>
+              {/* Solo los idiomas con el portal traducido de verdad. */}
+              {IDIOMAS.filter(([v]) => p.ctx.idiomasActivos.includes(v)).map(([v, n]) => (
+                <option key={v} value={v}>{n}</option>
               ))}
             </select>
           </label>
@@ -395,12 +397,17 @@ export default function DatosConductor(p: { sistema: Sistema; expedienteId: numb
   const [revisando, setRevisando] = useState<number | null>(null);
   const [ultimo, setUltimo] = useState<{ enlace: string; envio: { estado: string; error?: string | null } } | null>(null);
   const [copiado, setCopiado] = useState(false);
+  // 404 del contexto = el módulo no está activo para este taller o central: no se pinta nada.
+  const [oculto, setOculto] = useState(false);
   const puedeOperar = p.puedeOperar !== false;
 
   const cargar = useCallback(async () => {
+    if (!DRIVER_UI) return; // apagado: ni una petición
     try {
+      const rc = await llamar(`${API_BASE}${base}/expedientes/${p.expedienteId}/contexto`);
+      if (rc.status === 404 || !(rc.headers.get("content-type") ?? "").includes("json")) { setOculto(true); return; }
       const [c, l] = await Promise.all([
-        llamar(`${API_BASE}${base}/expedientes/${p.expedienteId}/contexto`).then((r) => json<Contexto>(r)),
+        json<Contexto>(rc),
         llamar(`${API_BASE}${base}/expedientes/${p.expedienteId}/solicitudes`).then((r) => json<{ data: Solicitud[] }>(r)),
       ]);
       setCtx(c); setLista(l.data); setError("");
@@ -422,6 +429,8 @@ export default function DatosConductor(p: { sistema: Sistema; expedienteId: numb
   };
 
   const porRevisar = useMemo(() => lista.filter((s) => s.estado === "respondida").length, [lista]);
+
+  if (!DRIVER_UI || oculto) return null;
 
   return (
     <div className="rounded-2xl border border-slate-700 bg-slate-900/60 p-4">

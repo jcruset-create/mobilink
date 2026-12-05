@@ -23,7 +23,8 @@
 import type { PoolClient } from "pg";
 
 import db from "../db.ts";
-import type { CampoDriver, Ubicacion } from "./campos.ts";
+import type { CampoDriver, PuntoCarretera, Ubicacion } from "./campos.ts";
+import { activoEnAssist, activoEnCentral, ajustesCentral, type AjustesCentral } from "./activacion.ts";
 import type { Conocidos } from "./comparar.ts";
 
 export type SistemaDriver = "assist" | "central";
@@ -47,11 +48,16 @@ export type Expediente = {
   nombreContacto: string | null;
   conocidos: Conocidos;
   cerrado: boolean;
+  /** ¿Está Mobilink Driver encendido para el taller o la central de este expediente? */
+  activo: boolean;
+  /** Solo Central: los ajustes del centro (canales). */
+  ajustes: AjustesCentral | null;
 };
 
 export type Cambio =
   | { campo: "ubicacion"; valor: Ubicacion }
-  | { campo: Exclude<CampoDriver, "ubicacion" | "fotos">; valor: string };
+  | { campo: "puntoCarretera"; valor: PuntoCarretera }
+  | { campo: Exclude<CampoDriver, "ubicacion" | "fotos" | "puntoCarretera">; valor: string };
 
 export interface AdaptadorDriver {
   sistema: SistemaDriver;
@@ -123,6 +129,8 @@ export const adaptadorAssist: AdaptadorDriver = {
         nombreConductor: a.conductorNombre || null,
       },
       cerrado: ESTADOS_CERRADOS_ASSIST.includes(a.status),
+      activo: activoEnAssist(a.tallerId == null ? null : Number(a.tallerId)),
+      ajustes: null,
     };
   },
 
@@ -165,7 +173,9 @@ function vehiculo(texto: unknown): Record<string, unknown> {
 
 export const adaptadorCentral: AdaptadorDriver = {
   sistema: "central",
-  columnas: ["ubicacion", "matricula", "matriculaRemolque"],
+  // `puntoCarretera` va a `locationDetails` (road, km, direction), el campo
+  // que ya existe para eso en Central: no se duplica nada.
+  columnas: ["ubicacion", "puntoCarretera", "matricula", "matriculaRemolque"],
 
   async cargar(id, ambito, cliente) {
     const f = filtroAmbito(ambito, `ca."controlCenterId"`, 2);
@@ -176,8 +186,8 @@ export const adaptadorCentral: AdaptadorDriver = {
      */
     const r = await q(cliente).query(
       `SELECT ca.id, ca."controlCenterId", ca.status, ca."expedientNumber", ca.uuid,
-              ca.latitude, ca.longitude, ca.address, ca.vehicle, ca."customerName", ca."customerPhone",
-              cc.name AS "centroNombre"
+              ca.latitude, ca.longitude, ca.address, ca.vehicle, ca."customerName", ca."customerPhone", ca."locationDetails",
+              cc.name AS "centroNombre", cc.settings AS "centroAjustes"
          FROM connect_assistances ca
          LEFT JOIN connect_control_centers cc ON cc.id = ca."controlCenterId"
         WHERE ca.id = $1${f.sql}`,
@@ -186,6 +196,7 @@ export const adaptadorCentral: AdaptadorDriver = {
     const a = r.rows[0];
     if (!a) return null;
     const v = vehiculo(a.vehicle);
+    const loc = vehiculo(a.locationDetails);
     return {
       sistema: "central",
       id: Number(a.id),
@@ -202,14 +213,19 @@ export const adaptadorCentral: AdaptadorDriver = {
         },
         matricula: typeof v.plate === "string" && v.plate ? v.plate : null,
         matriculaRemolque: typeof v.trailerPlate === "string" && v.trailerPlate ? v.trailerPlate : null,
+        puntoCarretera: loc.road
+          ? { carretera: String(loc.road), km: loc.km == null || loc.km === "" ? null : Number(String(loc.km).replace(",", ".")), sentido: loc.direction ? String(loc.direction) : null }
+          : null,
       },
       cerrado: ESTADOS_CERRADOS_CENTRAL.includes(a.status),
+      activo: activoEnCentral(a.centroAjustes),
+      ajustes: ajustesCentral(a.centroAjustes),
     };
   },
 
   async aplicar(cliente, id, cambios, nota, cuandoMs) {
     const prev = await cliente.query(
-      `SELECT vehicle, description FROM connect_assistances WHERE id = $1 FOR UPDATE`, [id]);
+      `SELECT vehicle, description, "locationDetails" FROM connect_assistances WHERE id = $1 FOR UPDATE`, [id]);
     if (!prev.rows[0]) return;
     const v = vehiculo(prev.rows[0].vehicle);
     let tocaVehiculo = false;
@@ -221,6 +237,13 @@ export const adaptadorCentral: AdaptadorDriver = {
         poner("latitude", c.valor.lat);
         poner("longitude", c.valor.lng);
         if (c.valor.direccion) poner("address", c.valor.direccion);
+      } else if (c.campo === "puntoCarretera") {
+        // Se conserva lo demás que hubiera (p. ej. placeRef).
+        const loc = vehiculo(prev.rows[0].locationDetails);
+        loc.road = c.valor.carretera;
+        loc.km = c.valor.km == null ? "" : String(c.valor.km);
+        loc.direction = c.valor.sentido ?? "";
+        poner(`"locationDetails"`, JSON.stringify(loc));
       } else if (c.campo === "matricula") { v.plate = c.valor; tocaVehiculo = true; }
       else if (c.campo === "matriculaRemolque") { v.trailerPlate = c.valor; tocaVehiculo = true; }
     }

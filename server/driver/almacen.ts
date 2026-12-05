@@ -15,6 +15,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import sharp from "sharp";
+
 export const MAX_BYTES_FOTO = 8 * 1024 * 1024;
 
 export type TipoImagen = { mime: string; ext: string };
@@ -32,6 +34,28 @@ export function tipoDeImagen(buf: Buffer): TipoImagen | null {
   return null;
 }
 
+/** Lado mayor de la foto guardada. Suficiente para ver una rueda o una matrícula. */
+export const LADO_MAXIMO = 2000;
+
+/**
+ * La foto tal como se guarda: girada según el EXIF, como mucho 2000 px de
+ * lado y en JPEG **sin metadatos**. `sharp` no copia el EXIF salvo que se le
+ * pida (`withMetadata`), así que se van la posición GPS, la fecha, el modelo
+ * del móvil y la miniatura incrustada. Si `sharp` no la entiende, se rechaza:
+ * no se guarda nada que no se haya podido limpiar.
+ */
+export async function procesarFoto(buf: Buffer): Promise<Buffer | null> {
+  try {
+    return await sharp(buf, { failOn: "error" })
+      .rotate()
+      .resize({ width: LADO_MAXIMO, height: LADO_MAXIMO, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 82, mozjpeg: true })
+      .toBuffer();
+  } catch {
+    return null;
+  }
+}
+
 export function huella(buf: Buffer): string {
   return createHash("sha256").update(buf).digest("hex");
 }
@@ -39,6 +63,7 @@ export function huella(buf: Buffer): string {
 export interface AlmacenFotos {
   guardar(ruta: string, buf: Buffer, mime: string): Promise<void>;
   leer(ruta: string): Promise<Buffer | null>;
+  borrar(ruta: string): Promise<void>;
 }
 
 const almacenSupabase: AlmacenFotos = {
@@ -55,6 +80,12 @@ const almacenSupabase: AlmacenFotos = {
     if (error || !data) return null;
     return Buffer.from(await data.arrayBuffer());
   },
+  async borrar(ruta) {
+    const { supabase, SUPABASE_DOCS_BUCKET } = await import("../supabase.ts");
+    const bucket = process.env.DRIVER_BUCKET || SUPABASE_DOCS_BUCKET;
+    const { error } = await supabase.storage.from(bucket).remove([ruta]);
+    if (error) throw new Error(error.message);
+  },
 };
 
 /** Para pruebas: guarda en memoria. */
@@ -63,6 +94,7 @@ export function almacenEnMemoria(): AlmacenFotos & { cuantos(): number } {
   return {
     async guardar(ruta, buf) { m.set(ruta, Buffer.from(buf)); },
     async leer(ruta) { return m.get(ruta) ?? null; },
+    async borrar(ruta) { m.delete(ruta); },
     cuantos: () => m.size,
   };
 }
@@ -82,6 +114,10 @@ function almacenEnDisco(): AlmacenFotos {
     },
     async leer(r) {
       try { return await readFile(ruta(r)); } catch { return null; }
+    },
+    async borrar(r) {
+      const { rm } = await import("node:fs/promises");
+      await rm(ruta(r), { force: true });
     },
   };
 }

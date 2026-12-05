@@ -78,11 +78,16 @@ async function crear(sistema: "assist" | "central", id: number, ambito: string |
   });
 }
 
-const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7)]);
+/** Foto de verdad con EXIF (posición GPS y modelo de móvil), generada en beforeAll. */
+let JPEG: Buffer = Buffer.alloc(0);
+let memoria: { leer(r: string): Promise<Buffer | null>; cuantos(): number };
 
 describe.skipIf(!RUN)("Mobilink Driver · aislamiento y seguridad por HTTP", () => {
   beforeAll(async () => {
     process.env.DRIVER_ENVIO_REAL = "";
+    // Encendido explícito: sin esto el módulo no existe (ver activacion.ts).
+    process.env.DRIVER_ACTIVO = "1";
+    process.env.DRIVER_ASSIST_TALLERES = `${tallerA},${tallerB}`;
     db = (await import("../db.ts")).default;
     const { initDb } = await import("../db.ts");
     const { initConnect } = await import("../connect/schema.ts");
@@ -92,7 +97,13 @@ describe.skipIf(!RUN)("Mobilink Driver · aislamiento y seguridad por HTTP", () 
     const { usarAlmacen, almacenEnMemoria } = await import("./almacen.ts");
     const { reiniciarLimites } = await import("../satisfaction/rateLimit.ts");
     await initDb(); await initConnect(); await initEventLog(); await initDriver();
-    usarAlmacen(almacenEnMemoria());
+    memoria = almacenEnMemoria();
+    usarAlmacen(memoria as any);
+    const sharp = (await import("sharp")).default;
+    JPEG = await sharp({ create: { width: 3000, height: 2000, channels: 3, background: { r: 200, g: 40, b: 40 } } })
+      .jpeg()
+      .withExif({ IFD0: { Make: "MOVIL-SECRETO", Model: "MODELO-SECRETO" }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "41/1 6/1 30/1" } })
+      .toBuffer();
     reiniciarLimites();
 
     for (const [taller, nota] of [[tallerA, "NOTA INTERNA A"], [tallerB, "NOTA INTERNA B"]] as const) {
@@ -105,8 +116,8 @@ describe.skipIf(!RUN)("Mobilink Driver · aislamiento y seguridad por HTTP", () 
     }
     for (const nombre of ["alfa", "beta"]) {
       const cc = await db.query(
-        `INSERT INTO connect_control_centers (uuid, name, "createdAtMs", "updatedAtMs")
-         VALUES ($1,$2,$3,$3) RETURNING id`, [`cc-drv-${nombre}-${sufijo}`, `Central ${nombre}`, now]);
+        `INSERT INTO connect_control_centers (uuid, name, settings, "createdAtMs", "updatedAtMs")
+         VALUES ($1,$2,'{"mobilinkDriver":{"activo":true}}',$3,$3) RETURNING id`, [`cc-drv-${nombre}-${sufijo}`, `Central ${nombre}`, now]);
       const id = Number(cc.rows[0].id);
       const asi = await db.query(
         `INSERT INTO connect_assistances ("controlCenterId", uuid, status, vehicle, "estimatedCost", "finalCost",
@@ -288,6 +299,20 @@ describe.skipIf(!RUN)("Mobilink Driver · aislamiento y seguridad por HTTP", () 
     const r = await api(`/pub/respuesta`, { method: "POST", token: tokenDe(ajena.body.enlace), idem: "clave-fotos-1", body: { datos: { fotos: [ok.body.id] } } });
     expect(r.status).toBe(422);
 
+    // Se guarda limpia: sin EXIF y con 2000 px de lado como mucho.
+    const sharp = (await import("sharp")).default;
+    expect(JPEG.toString("latin1")).toContain("MOVIL-SECRETO");
+    const fila = await db.query(`SELECT ruta FROM driver_archivos WHERE id = $1`, [ok.body.id]);
+    const guardada = (await memoria.leer(fila.rows[0].ruta))!;
+    expect(guardada.toString("latin1")).not.toContain("MOVIL-SECRETO");
+    const meta = await sharp(guardada).metadata();
+    expect(meta.exif).toBeUndefined();
+    expect(Math.max(meta.width!, meta.height!)).toBe(2000);
+
+    // HEIC no se guarda (no se le pueden quitar los metadatos).
+    const heic = Buffer.concat([Buffer.from("\0\0\0\x18ftypheic"), Buffer.alloc(100)]);
+    expect((await subir(tokenDe(conFotos.body.enlace), heic)).status).toBe(415);
+
     // Y la foto solo la sirve el operador de su ámbito.
     const enviar = await api(`/pub/respuesta`, { method: "POST", token: tokenDe(conFotos.body.enlace), idem: "clave-fotos-2", body: { datos: { fotos: [ok.body.id] } } });
     expect(enviar.status).toBe(200);
@@ -385,6 +410,182 @@ describe.skipIf(!RUN)("Mobilink Driver · aislamiento y seguridad por HTTP", () 
     expect(a.rows[0].description).toContain("Observaciones: en el arcén");
     expect(Number(a.rows[0].estimatedCost)).toBe(123.45);
     expect(Number(a.rows[0].finalCost)).toBe(678.9);
+  });
+
+  /* ── Activación ────────────────────────────────────────────────────────── */
+
+  it("taller sin el módulo encendido: 404 en el panel, y sus enlaces dejan de valer", async () => {
+    const c = await crear("assist", astA, tallerA, ["matricula"]);
+    const token = tokenDe(c.body.enlace);
+    expect((await api(`/pub/solicitud`, { token })).status).toBe(200);
+    process.env.DRIVER_ASSIST_TALLERES = String(tallerB);
+    try {
+      expect((await api(`/assist/expedientes/${astA}/contexto`, { ambito: tallerA })).status).toBe(404);
+      expect((await api(`/assist/expedientes/${astA}/contexto`, { ambito: "todos" })).status).toBe(404);
+      expect((await api(`/pub/solicitud`, { token })).status).toBe(404);
+      expect((await api(`/pub/respuesta`, { method: "POST", token, idem: "clave-apagado-1", body: { datos: { matricula: "1234ABC" } } })).status).toBe(404);
+      // El otro taller sigue funcionando.
+      expect((await api(`/assist/expedientes/${astB}/contexto`, { ambito: tallerB })).status).toBe(200);
+    } finally {
+      process.env.DRIVER_ASSIST_TALLERES = `${tallerA},${tallerB}`;
+    }
+  });
+
+  it("interruptor general apagado: nada responde aunque el taller esté en la lista", async () => {
+    process.env.DRIVER_ACTIVO = "";
+    try {
+      expect((await api(`/assist/expedientes/${astA}/contexto`, { ambito: tallerA })).status).toBe(404);
+    } finally {
+      process.env.DRIVER_ACTIVO = "1";
+    }
+  });
+
+  it("central sin el ajuste mobilinkDriver.activo: 404", async () => {
+    await db.query(`UPDATE connect_control_centers SET settings = '{}' WHERE id = $1`, [centroB]);
+    try {
+      expect((await api(`/central/expedientes/${cpB}/contexto`, { ambito: centroB })).status).toBe(404);
+      expect((await api(`/central/expedientes/${cpA}/contexto`, { ambito: centroA })).status).toBe(200);
+    } finally {
+      await db.query(`UPDATE connect_control_centers SET settings = '{"mobilinkDriver":{"activo":true}}' WHERE id = $1`, [centroB]);
+    }
+  });
+
+  it("envío real encendido con el canal apagado: 422 y no se crea nada", async () => {
+    const { usarEnviador } = await import("./envio.ts");
+    let llamadas = 0;
+    usarEnviador(async () => { llamadas++; return { estado: "enviado", sid: "SMprueba" }; });
+    process.env.DRIVER_ENVIO_REAL = "1";
+    process.env.DRIVER_CANAL_SMS = "1";
+    process.env.DRIVER_CANAL_WHATSAPP = "";
+    try {
+      const antes = await db.query(`SELECT COUNT(*)::int n FROM driver_solicitudes WHERE "expedienteId" = $1 AND sistema = 'assist'`, [astA]);
+      const wa = await crear("assist", astA, tallerA, ["matricula"]);
+      expect(wa.status).toBe(422);
+      expect(wa.body.error.code).toBe("canal_desactivado");
+      const despues = await db.query(`SELECT COUNT(*)::int n FROM driver_solicitudes WHERE "expedienteId" = $1 AND sistema = 'assist'`, [astA]);
+      expect(despues.rows[0].n).toBe(antes.rows[0].n);
+      // SMS encendido: pasa por el enviador (doble de pruebas, no Twilio).
+      const sms = await api(`/assist/expedientes/${astA}/solicitudes`, { method: "POST", ambito: tallerA, body: { campos: ["matricula"], telefono: "600112233", canal: "sms" } });
+      expect(sms.status).toBe(201);
+      expect(sms.body.envio.estado).toBe("enviado");
+      expect(llamadas).toBe(1);
+      // Y el ajuste del centro apaga un canal solo para esa central.
+      await db.query(`UPDATE connect_control_centers SET settings = '{"mobilinkDriver":{"activo":true,"sms":false}}' WHERE id = $1`, [centroA]);
+      const smsCentral = await api(`/central/expedientes/${cpA}/solicitudes`, { method: "POST", ambito: centroA, body: { campos: ["matricula"], telefono: "600112233", canal: "sms" } });
+      expect(smsCentral.status).toBe(422);
+      expect(llamadas).toBe(1);
+    } finally {
+      process.env.DRIVER_ENVIO_REAL = "";
+      process.env.DRIVER_CANAL_SMS = "";
+      usarEnviador(null);
+      await db.query(`UPDATE connect_control_centers SET settings = '{"mobilinkDriver":{"activo":true}}' WHERE id = $1`, [centroA]);
+    }
+  });
+
+  /* ── Concurrencia ──────────────────────────────────────────────────────── */
+
+  it("dos respuestas a la vez con claves distintas: una entra, la otra 409", async () => {
+    const c = await crear("assist", astA, tallerA, ["observaciones"]);
+    const t = tokenDe(c.body.enlace);
+    const [a, b] = await Promise.all([
+      api(`/pub/respuesta`, { method: "POST", token: t, idem: "concurrente-aaaa", body: { datos: { observaciones: "uno" } } }),
+      api(`/pub/respuesta`, { method: "POST", token: t, idem: "concurrente-bbbb", body: { datos: { observaciones: "dos" } } }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    const n = await db.query(`SELECT COUNT(*)::int n FROM driver_respuestas WHERE "solicitudId" = $1`, [c.body.solicitud.id]);
+    expect(n.rows[0].n).toBe(1);
+  });
+
+  it("la misma respuesta reintentada a la vez (corte de red): las dos reciben la MISMA confirmación", async () => {
+    const c = await crear("assist", astA, tallerA, ["observaciones"]);
+    const t = tokenDe(c.body.enlace);
+    const envio = () => api(`/pub/respuesta`, { method: "POST", token: t, idem: "misma-clave-1234", body: { datos: { observaciones: "x" } } });
+    const [a, b] = await Promise.all([envio(), envio()]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(a.body.recibidaAtMs).toBe(b.body.recibidaAtMs);
+    expect([a.body.repetida, b.body.repetida].sort()).toEqual([false, true]);
+  });
+
+  it("desde otro dispositivo, el enlace ya usado enseña la confirmación pero no los datos", async () => {
+    const c = await crear("assist", astA, tallerA, ["observaciones"]);
+    const t = tokenDe(c.body.enlace);
+    await api(`/pub/respuesta`, { method: "POST", token: t, idem: "otro-dispositivo-1", body: { datos: { observaciones: "SECRETO-DEL-CONDUCTOR" } } });
+    const v = await api(`/pub/solicitud`, { token: t });
+    expect(v.status).toBe(200);
+    expect(v.body.estado).toBe("respondida");
+    expect(typeof v.body.recibidaAtMs).toBe("number");
+    expect(JSON.stringify(v.body)).not.toContain("SECRETO-DEL-CONDUCTOR");
+  });
+
+  it("dos incorporaciones a la vez: solo una se aplica", async () => {
+    const c = await crear("assist", astB, tallerB, ["observaciones"]);
+    await api(`/pub/respuesta`, { method: "POST", token: tokenDe(c.body.enlace), idem: "incorp-doble-1", body: { datos: { observaciones: "nota única" } } });
+    const dec = { decisiones: [{ campo: "observaciones", accion: "aceptar" }] };
+    const [a, b] = await Promise.all([
+      api(`/assist/solicitudes/${c.body.solicitud.id}/incorporar`, { method: "POST", ambito: tallerB, body: dec }),
+      api(`/assist/solicitudes/${c.body.solicitud.id}/incorporar`, { method: "POST", ambito: tallerB, body: dec }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    const notas = await db.query(`SELECT notes FROM roadside_assistances WHERE id = $1`, [astB]);
+    expect((notas.rows[0].notes.match(/nota única/g) ?? []).length).toBe(1);
+  });
+
+  it("fotos huérfanas: se borran las de solicitudes caducadas sin respuesta, no las contestadas", async () => {
+    const { limpiarHuerfanos } = await import("./servicio.ts");
+    const subirA = async (token: string, buf: Buffer) => {
+      const fd = new FormData();
+      fd.append("foto", new Blob([new Uint8Array(buf)]), "f.jpg");
+      return (await fetch(`${base}/pub/fotos`, { method: "POST", headers: { "x-driver-token": token }, body: fd })).json() as any;
+    };
+    const sharp = (await import("sharp")).default;
+    const otraFoto = await sharp({ create: { width: 50, height: 50, channels: 3, background: { r: 1, g: 2, b: 3 } } }).jpeg().toBuffer();
+    const abandonada = await crear("assist", astA, tallerA, ["fotos"]);
+    const contestada = await crear("assist", astA, tallerA, ["fotos"]);
+    const f1 = await subirA(tokenDe(abandonada.body.enlace), otraFoto);
+    const f2 = await subirA(tokenDe(contestada.body.enlace), otraFoto);
+    await api(`/pub/respuesta`, { method: "POST", token: tokenDe(contestada.body.enlace), idem: "huerfanas-1", body: { datos: { fotos: [f2.id] } } });
+    const hace10dias = Date.now() - 10 * 86_400_000;
+    await db.query(`UPDATE driver_solicitudes SET "expiraAtMs" = $2 WHERE id = ANY($1)`, [[abandonada.body.solicitud.id, contestada.body.solicitud.id], hace10dias]);
+    const antes = memoria.cuantos();
+    expect(await limpiarHuerfanos()).toBeGreaterThanOrEqual(1);
+    const quedan = await db.query(`SELECT id FROM driver_archivos WHERE id = ANY($1)`, [[f1.id, f2.id]]);
+    expect(quedan.rows.map((r) => Number(r.id))).toEqual([f2.id]);
+    expect(memoria.cuantos()).toBeLessThan(antes);
+  });
+
+  it("Central: el punto kilométrico va a locationDetails sin perder lo que había", async () => {
+    await db.query(`UPDATE connect_assistances SET "locationDetails" = '{"road":"N-340","km":"10","direction":"Valencia","placeRef":"gasolinera"}' WHERE id = $1`, [cpB]);
+    const c = await crear("central", cpB, centroB, ["puntoCarretera", "tipoVehiculo"]);
+    await api(`/pub/respuesta`, {
+      method: "POST", token: tokenDe(c.body.enlace), idem: "punto-km-1",
+      body: { datos: { puntoCarretera: { carretera: "AP-7", km: "148,2", sentido: "Barcelona" }, tipoVehiculo: "tractora_semirremolque" } },
+    });
+    const rv = await api(`/central/solicitudes/${c.body.solicitud.id}/revision`, { ambito: centroB });
+    const fila = rv.body.filas.find((f: any) => f.campo === "puntoCarretera");
+    expect(fila.marca).toBe("discrepancia");
+    expect(fila.actual).toBe("N-340 · km 10 · sentido Valencia");
+    const ok = await api(`/central/solicitudes/${c.body.solicitud.id}/incorporar`, {
+      method: "POST", ambito: centroB,
+      body: { decisiones: [
+        { campo: "puntoCarretera", accion: "aceptar", actualVisto: fila.actual },
+        { campo: "tipoVehiculo", accion: "aceptar" },
+      ] },
+    });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const a = await db.query(`SELECT "locationDetails", description FROM connect_assistances WHERE id = $1`, [cpB]);
+    expect(JSON.parse(a.rows[0].locationDetails)).toEqual({ road: "AP-7", km: "148.2", direction: "Barcelona", placeRef: "gasolinera" });
+    expect(a.rows[0].description).toContain("Tipo de vehículo: Tractora con semirremolque");
+    // La respuesta original del conductor se conserva tal cual, para trazabilidad.
+    const orig = await db.query(`SELECT datos, decisiones FROM driver_respuestas WHERE "solicitudId" = $1`, [c.body.solicitud.id]);
+    expect(orig.rows[0].datos.puntoCarretera).toEqual({ carretera: "AP-7", km: 148.2, sentido: "Barcelona" });
+    expect(orig.rows[0].decisiones.map((d: any) => d.campo).sort()).toEqual(["puntoCarretera", "tipoVehiculo"]);
+  });
+
+  it("idioma sin traducir: no se puede elegir", async () => {
+    const r = await api(`/assist/expedientes/${astA}/solicitudes`, { method: "POST", ambito: tallerA, body: { campos: ["matricula"], canal: "copiar", idioma: "de" } });
+    expect(r.status).toBe(422);
+    expect(r.body.error.code).toBe("idioma_no_disponible");
   });
 
   it("límite de peticiones en la puerta pública", async () => {

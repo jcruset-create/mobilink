@@ -20,14 +20,18 @@
 
 export const CAMPOS_DRIVER = [
   "ubicacion",
+  "puntoCarretera",
   "matricula",
   "matriculaRemolque",
+  "tipoVehiculo",
   "tipoIncidencia",
   "puedeCircular",
+  "zonaPeligrosa",
   "vehiculoCargado",
   "mercanciasPeligrosas",
   "heridos",
   "posicionNeumatico",
+  "ruedaGemela",
   "medidaNeumatico",
   "nombreConductor",
   "telefonoContacto",
@@ -52,6 +56,12 @@ export const TIPOS_INCIDENCIA = [
 ] as const;
 export type TipoIncidencia = (typeof TIPOS_INCIDENCIA)[number];
 
+export const TIPOS_VEHICULO = [
+  "turismo", "furgoneta", "camion_rigido", "tractora", "tractora_semirremolque", "autobus", "otro",
+] as const;
+
+export const RUEDA = ["simple", "gemela", "no_se"] as const;
+
 export const SI_NO = ["si", "no"] as const;
 export const SI_NO_NOSE = ["si", "no", "no_se"] as const;
 
@@ -67,14 +77,18 @@ export const POSICIONES_NEUMATICO = [
 /** Etiqueta en castellano, para el panel y para las notas del expediente. */
 export const ETIQUETA_CAMPO: Record<CampoDriver, string> = {
   ubicacion: "Ubicación",
+  puntoCarretera: "Carretera, km y sentido",
   matricula: "Matrícula",
   matriculaRemolque: "Matrícula del remolque",
+  tipoVehiculo: "Tipo de vehículo",
   tipoIncidencia: "Tipo de incidencia",
   puedeCircular: "Puede circular",
+  zonaPeligrosa: "En zona peligrosa (carril, curva, túnel)",
   vehiculoCargado: "Vehículo cargado",
   mercanciasPeligrosas: "Mercancías peligrosas",
   heridos: "Heridos",
   posicionNeumatico: "Posición del neumático",
+  ruedaGemela: "Rueda simple o gemela",
   medidaNeumatico: "Medida del neumático",
   nombreConductor: "Nombre del conductor",
   telefonoContacto: "Teléfono de contacto",
@@ -99,6 +113,14 @@ export const ETIQUETA_VALOR: Record<string, string> = {
   trasera_derecha: "Trasera derecha",
   remolque: "Remolque",
   otra: "Otra",
+  turismo: "Turismo",
+  furgoneta: "Furgoneta",
+  camion_rigido: "Camión rígido",
+  tractora: "Tractora sola",
+  tractora_semirremolque: "Tractora con semirremolque",
+  autobus: "Autobús",
+  simple: "Simple",
+  gemela: "Gemela",
 };
 
 /* ── Presets ─────────────────────────────────────────────────────────────── */
@@ -107,12 +129,13 @@ export const PRESETS = {
   solo_ubicacion: ["ubicacion"],
   solo_matricula: ["matricula", "matriculaRemolque"],
   datos_completos: [
-    "ubicacion", "matricula", "matriculaRemolque", "tipoIncidencia", "puedeCircular",
-    "vehiculoCargado", "mercanciasPeligrosas", "heridos", "nombreConductor", "fotos", "observaciones",
+    "ubicacion", "puntoCarretera", "matricula", "matriculaRemolque", "tipoVehiculo", "tipoIncidencia",
+    "puedeCircular", "zonaPeligrosa", "vehiculoCargado", "mercanciasPeligrosas", "heridos", "nombreConductor",
+    "fotos", "observaciones",
   ],
   neumaticos: [
-    "ubicacion", "matricula", "posicionNeumatico", "medidaNeumatico", "puedeCircular",
-    "vehiculoCargado", "fotos", "observaciones",
+    "ubicacion", "matricula", "tipoVehiculo", "posicionNeumatico", "ruedaGemela", "medidaNeumatico",
+    "puedeCircular", "vehiculoCargado", "fotos", "observaciones",
   ],
 } as const satisfies Record<string, readonly CampoDriver[]>;
 
@@ -191,7 +214,14 @@ export type Ubicacion = {
   fuente: "gps" | "mapa" | "texto";
 };
 
+/** Carretera, punto kilométrico y sentido, como los dice el conductor. */
+export type PuntoCarretera = { carretera: string; km: number | null; sentido: string | null };
+
 export type DatosRespuesta = Partial<{
+  puntoCarretera: PuntoCarretera;
+  tipoVehiculo: (typeof TIPOS_VEHICULO)[number];
+  ruedaGemela: (typeof RUEDA)[number];
+  zonaPeligrosa: (typeof SI_NO_NOSE)[number];
   ubicacion: Ubicacion | { direccion: string; fuente: "texto"; lat: null; lng: null; precisionM: null };
   matricula: string;
   matriculaRemolque: string;
@@ -297,6 +327,38 @@ export function validarRespuesta(
         else datos[campo] = t;
         break;
       }
+      case "puntoCarretera": {
+        const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+        const carretera = textoLimpio(o.carretera, 20)?.toUpperCase().replace(/\s+/g, "") ?? null;
+        const kmTxt = o.km == null || o.km === "" ? null : String(o.km).replace(",", ".");
+        const km = kmTxt == null ? null : Number(kmTxt);
+        if (!carretera || !/^[A-Z0-9-]{1,20}$/.test(carretera)) { errores.puntoCarretera = "carretera_invalida"; break; }
+        if (km != null && (!Number.isFinite(km) || km < 0 || km > 2000)) { errores.puntoCarretera = "km_invalido"; break; }
+        datos.puntoCarretera = {
+          carretera,
+          km: km == null ? null : Math.round(km * 10) / 10,
+          sentido: textoLimpio(o.sentido, 40),
+        };
+        break;
+      }
+      case "tipoVehiculo": {
+        const t = deLista(v, TIPOS_VEHICULO);
+        if (!t) errores.tipoVehiculo = "valor_invalido";
+        else datos.tipoVehiculo = t;
+        break;
+      }
+      case "ruedaGemela": {
+        const t = deLista(v, RUEDA);
+        if (!t) errores.ruedaGemela = "valor_invalido";
+        else datos.ruedaGemela = t;
+        break;
+      }
+      case "zonaPeligrosa": {
+        const t = deLista(v, SI_NO_NOSE);
+        if (!t) errores.zonaPeligrosa = "valor_invalido";
+        else datos.zonaPeligrosa = t;
+        break;
+      }
       case "posicionNeumatico": {
         const t = deLista(v, POSICIONES_NEUMATICO);
         if (!t) errores.posicionNeumatico = "valor_invalido";
@@ -341,6 +403,14 @@ export function validarRespuesta(
   return { ok: true, datos, ignorados };
 }
 
+export function textoPuntoCarretera(p: Partial<PuntoCarretera> | null | undefined): string {
+  if (!p || !p.carretera) return "";
+  const partes = [p.carretera];
+  if (p.km != null) partes.push(`km ${String(p.km).replace(".", ",")}`);
+  if (p.sentido) partes.push(`sentido ${p.sentido}`);
+  return partes.join(" · ");
+}
+
 /** Texto legible de un valor de la respuesta, para el panel y para las notas del expediente. */
 export function valorLegible(campo: CampoDriver, v: unknown): string {
   if (v == null || v === "") return "";
@@ -353,6 +423,7 @@ export function valorLegible(campo: CampoDriver, v: unknown): string {
     return partes.join(" · ");
   }
   if (campo === "fotos") return `${(v as unknown[]).length} foto(s)`;
+  if (campo === "puntoCarretera") return textoPuntoCarretera(v as PuntoCarretera);
   if (typeof v === "string") return ETIQUETA_VALOR[v] ?? v;
   return String(v);
 }

@@ -13,13 +13,14 @@
  * `x-driver-token`.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { CircleMarker, MapContainer, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 
 import { API_BASE } from "../modules/workshopApi";
 import {
-  borrarBorrador, datosAEnviar, guardarBorrador, leerBorrador, nuevaClaveIdempotencia, puedeEnviar, type Valores,
+  barrerBorradores, borrarBorrador, caducidadBorrador, datosAEnviar, guardarBorrador, leerBorrador,
+  nuevaClaveIdempotencia, puedeEnviar, type Valores,
 } from "../modules/driver/borrador";
 import {
   direccion, idiomaDelNavegador, IDIOMAS_ACTIVOS, idiomaValido, NOMBRE_IDIOMA, traductor, type Clave, type Idioma, type T,
@@ -40,10 +41,24 @@ type Solicitud = {
 
 type Fase = "cargando" | "no_valido" | "seguridad" | "formulario" | "enviado";
 
-const C = {
-  fondo: "#0D1B2A", superficie: "#162232", borde: "#2D4A6A", primario: "#F0C040", texto: "#F0F4FF",
+/** Colores de la casa (flutter_app/lib/theme/app_theme.dart). */
+const OSCURO = {
+  fondo: "#0D1B2A", superficie: "#162232", borde: "#2D4A6A", primario: "#F0C040", acento: "#F0C040", textoPrimario: "#0D1B2A", texto: "#F0F4FF",
   suave: "#8BAFD4", ok: "#3DCEA8", aviso: "#F0843A", peligro: "#E2504A",
 };
+/**
+ * Modo sol: fondo blanco, texto negro y bordes gruesos. Con el sol de cara,
+ * una pantalla oscura con texto gris claro no se lee; el contraste máximo sí.
+ */
+const SOL = {
+  fondo: "#FFFFFF", superficie: "#F4F4F5", borde: "#18181B", primario: "#FACC15", acento: "#92400E", textoPrimario: "#000000", texto: "#000000",
+  suave: "#27272A", ok: "#047857", aviso: "#9A3412", peligro: "#B91C1C",
+};
+type Tema = typeof OSCURO;
+/** El tema activo llega a cada pieza por contexto. */
+const TemaCtx = createContext<Tema>(OSCURO);
+const useC = () => useContext(TemaCtx);
+const CLAVE_TEMA = "mobilinkDriverTema";
 
 const OPCIONES: Record<string, string[]> = {
   tipoIncidencia: ["pinchazo", "averia_mecanica", "bateria", "accidente", "sin_combustible", "bloqueo", "otro"],
@@ -52,6 +67,9 @@ const OPCIONES: Record<string, string[]> = {
   vehiculoCargado: ["si", "no"],
   heridos: ["si", "no"],
   posicionNeumatico: ["delantera_izquierda", "delantera_derecha", "trasera_izquierda", "trasera_derecha", "remolque", "otra"],
+  tipoVehiculo: ["turismo", "furgoneta", "camion_rigido", "tractora", "tractora_semirremolque", "autobus", "otro"],
+  ruedaGemela: ["simple", "gemela", "no_se"],
+  zonaPeligrosa: ["si", "no", "no_se"],
 };
 
 function etiquetaOpcion(t: T, v: string): string {
@@ -69,6 +87,7 @@ function leerToken(): string {
 /* ── Piezas ──────────────────────────────────────────────────────────────── */
 
 function Boton(p: { children: React.ReactNode; onClick?: () => void; activo?: boolean; tipo?: "principal" | "normal"; disabled?: boolean }) {
+  const C = useC();
   const principal = p.tipo === "principal";
   return (
     <button
@@ -78,9 +97,9 @@ function Boton(p: { children: React.ReactNode; onClick?: () => void; activo?: bo
       aria-pressed={p.activo}
       style={{
         minHeight: 56, padding: "0 18px", borderRadius: 14, fontSize: 17, fontWeight: 800, width: "100%",
-        border: `2px solid ${principal || p.activo ? C.primario : C.borde}`,
-        background: principal ? C.primario : p.activo ? "rgba(240,192,64,0.15)" : C.superficie,
-        color: principal ? C.fondo : C.texto, opacity: p.disabled ? 0.5 : 1,
+        border: `${C === SOL ? 3 : 2}px solid ${principal ? C.primario : p.activo ? C.texto : C.borde}`,
+        background: principal ? C.primario : p.activo ? (C === SOL ? "#FDE68A" : "rgba(240,192,64,0.15)") : C.superficie,
+        color: principal ? C.textoPrimario : C.texto, opacity: p.disabled ? 0.5 : 1,
       }}
     >
       {p.children}
@@ -89,6 +108,7 @@ function Boton(p: { children: React.ReactNode; onClick?: () => void; activo?: bo
 }
 
 function Tarjeta(p: { titulo: string; opcional?: string; error?: boolean; children: React.ReactNode }) {
+  const C = useC();
   return (
     <section style={{ background: C.superficie, border: `1px solid ${p.error ? C.peligro : C.borde}`, borderRadius: 18, padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
       <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900 }}>
@@ -99,10 +119,11 @@ function Tarjeta(p: { titulo: string; opcional?: string; error?: boolean; childr
   );
 }
 
-const estiloInput: React.CSSProperties = {
-  minHeight: 54, borderRadius: 12, border: `1px solid ${C.borde}`, background: C.fondo, color: C.texto,
+/** Recibe el tema: los campos tienen que cambiar con el modo sol. */
+const estiloInput = (C: Tema): React.CSSProperties => ({
+  minHeight: 54, borderRadius: 12, border: `${C === SOL ? 2 : 1}px solid ${C.borde}`, background: C === SOL ? "#FFFFFF" : C.fondo, color: C.texto,
   fontSize: 18, padding: "0 14px", width: "100%", boxSizing: "border-box",
-};
+});
 
 function Recentrar({ lat, lng }: { lat: number; lng: number }) {
   const map = useMap();
@@ -117,8 +138,10 @@ function AlTocar({ onTocar }: { onTocar: (lat: number, lng: number) => void }) {
 
 type Ubic = { lat: number | null; lng: number | null; precisionM: number | null; direccion: string | null; fuente: "gps" | "mapa" | "texto" };
 
-function CampoUbicacion({ t, valor, onCambio }: { t: T; valor: Ubic | null; onCambio: (u: Ubic | null) => void }) {
+function CampoUbicacion({ t, valor, onCambio, auto }: { t: T; valor: Ubic | null; onCambio: (u: Ubic | null) => void; auto?: boolean }) {
+  const C = useC();
   const [estado, setEstado] = useState<"" | "buscando" | "error" | "permiso">("");
+  const yaPedido = useRef(false);
   const pedirGps = () => {
     if (!navigator.geolocation) { setEstado("error"); return; }
     setEstado("buscando");
@@ -132,6 +155,12 @@ function CampoUbicacion({ t, valor, onCambio }: { t: T; valor: Ubic | null; onCa
     );
   };
   const tieneCoords = valor?.lat != null && valor?.lng != null;
+  // Si solo se pide la ubicación, se pide el GPS sin esperar a que pulse nada:
+  // una pulsación menos para quien está en el arcén.
+  useEffect(() => {
+    if (auto && !yaPedido.current && !tieneCoords) { yaPedido.current = true; pedirGps(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auto]);
   return (
     <>
       <Boton onClick={pedirGps} tipo={tieneCoords ? "normal" : "principal"}>
@@ -156,7 +185,7 @@ function CampoUbicacion({ t, valor, onCambio }: { t: T; valor: Ubic | null; onCa
         </>
       )}
       <input
-        style={estiloInput}
+        style={estiloInput(C)}
         placeholder={t("direccionPh")}
         value={valor?.direccion ?? ""}
         maxLength={300}
@@ -171,6 +200,7 @@ function CampoUbicacion({ t, valor, onCambio }: { t: T; valor: Ubic | null; onCa
 }
 
 function CampoMatricula({ t, actual, valor, onCambio }: { t: T; actual?: string; valor: string; onCambio: (v: string) => void }) {
+  const C = useC();
   const [corrigiendo, setCorrigiendo] = useState(!actual);
   if (actual && !corrigiendo) {
     return (
@@ -185,7 +215,7 @@ function CampoMatricula({ t, actual, valor, onCambio }: { t: T; actual?: string;
   }
   return (
     <input
-      style={{ ...estiloInput, textTransform: "uppercase", fontFamily: "monospace", fontWeight: 800, letterSpacing: 1 }}
+      style={{ ...estiloInput(C), textTransform: "uppercase", fontFamily: "monospace", fontWeight: 800, letterSpacing: 1 }}
       placeholder={t("escribeMatricula")}
       value={valor}
       maxLength={14}
@@ -197,13 +227,14 @@ function CampoMatricula({ t, actual, valor, onCambio }: { t: T; actual?: string;
 
 /* ── Página ──────────────────────────────────────────────────────────────── */
 
-export default function DriverPortalPage() {
+function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () => void }) {
+  const C = useC();
   const token = useMemo(() => leerToken(), []);
   const [fase, setFase] = useState<Fase>("cargando");
   const [sol, setSol] = useState<Solicitud | null>(null);
   const [idioma, setIdioma] = useState<Idioma>(() => idiomaDelNavegador() ?? "es");
   const [valores, setValores] = useState<Valores>({});
-  const [fotos, setFotos] = useState<{ id: number; nombre: string }[]>([]);
+  const [fotos, setFotos] = useState<{ id: number }[]>([]);
   const [subiendo, setSubiendo] = useState(0);
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState("");
@@ -231,6 +262,8 @@ export default function DriverPortalPage() {
   }, []);
 
   useEffect(() => {
+    // Lo caducado de cualquier solicitud anterior se va del móvil al abrir.
+    barrerBorradores();
     if (!token) { setFase("no_valido"); return; }
     (async () => {
       try {
@@ -256,8 +289,10 @@ export default function DriverPortalPage() {
 
   // Cada cambio se guarda en el móvil: si se corta, al volver sigue ahí.
   useEffect(() => {
-    if (fase === "formulario" && clave.current) guardarBorrador(token, { valores, clave: clave.current, fotos });
-  }, [valores, fotos, fase, token]);
+    if (fase === "formulario" && clave.current && sol) {
+      guardarBorrador(token, { valores, clave: clave.current, fotos, caducaAtMs: caducidadBorrador(sol.expiraAtMs) });
+    }
+  }, [valores, fotos, fase, token, sol]);
 
   const poner = (campo: string, v: unknown) => {
     setValores((prev) => ({ ...prev, [campo]: v }));
@@ -274,8 +309,8 @@ export default function DriverPortalPage() {
         fd.append("foto", f, f.name);
         const r = await peticion("/fotos", { method: "POST", body: fd });
         const j = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(j?.error?.message || t("fotoError"));
-        setFotos((prev) => prev.some((p) => p.id === j.id) ? prev : [...prev, { id: j.id, nombre: f.name }]);
+        if (!r.ok) throw new Error(j?.error?.code === "formato_heic" ? t("fotoHeic") : j?.error?.message || t("fotoError"));
+        setFotos((prev) => prev.some((p) => p.id === j.id) ? prev : [...prev, { id: j.id }]);
       } catch (e: any) {
         setError(e?.message === "Failed to fetch" ? t("errorRed") : e?.message || t("fotoError"));
       } finally {
@@ -320,6 +355,13 @@ export default function DriverPortalPage() {
   const cuerpo: React.CSSProperties = { maxWidth: 520, margin: "0 auto", display: "flex", flexDirection: "column", gap: 14 };
 
   const selectorIdioma = (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+    <button
+      type="button" onClick={conmutarSol} aria-pressed={modoSol}
+      style={{ minHeight: 40, padding: "0 12px", borderRadius: 10, border: `2px solid ${C.borde}`, background: C.superficie, color: C.texto, fontSize: 15, fontWeight: 800 }}
+    >
+      ☀️ {t("modoSol")}
+    </button>
     <label style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, color: C.suave, fontSize: 14 }}>
       {t("idioma")}
       <select
@@ -330,6 +372,7 @@ export default function DriverPortalPage() {
         {IDIOMAS_ACTIVOS.map((i) => <option key={i} value={i}>{NOMBRE_IDIOMA[i]}</option>)}
       </select>
     </label>
+    </div>
   );
 
   if (fase === "cargando") {
@@ -368,7 +411,7 @@ export default function DriverPortalPage() {
       <main style={contenedor} dir={dir}>
         <div style={cuerpo}>
           {selectorIdioma}
-          <div style={{ fontSize: 13, fontWeight: 800, color: C.primario, textTransform: "uppercase", letterSpacing: 1 }}>{sol.firma}</div>
+          <div style={{ fontSize: 13, fontWeight: 800, color: C.acento, textTransform: "uppercase", letterSpacing: 1 }}>{sol.firma}</div>
           <h1 style={{ margin: 0, fontSize: 28, fontWeight: 900 }}>⚠️ {t("seguridadTitulo")}</h1>
           <p style={{ fontSize: 18, lineHeight: 1.5, margin: 0 }}>{t("seguridadTexto")}</p>
           <div style={{ border: `2px solid ${C.peligro}`, borderRadius: 16, padding: 14, background: "rgba(226,80,74,0.1)", fontSize: 16, lineHeight: 1.45 }}>
@@ -385,13 +428,15 @@ export default function DriverPortalPage() {
 
   if (!sol) return null;
   const listo = puedeEnviar(sol.campos, valores, fotos) && subiendo === 0;
+  // Solo la ubicación: GPS automático, mapa para confirmar y un botón. Nada más.
+  const soloUbicacion = sol.campos.length === 1 && sol.campos[0] === "ubicacion";
 
   return (
     <main style={contenedor} dir={dir}>
       <div style={cuerpo}>
         {selectorIdioma}
         <div>
-          <div style={{ fontSize: 13, fontWeight: 800, color: C.primario, textTransform: "uppercase", letterSpacing: 1 }}>{t("referencia", { ref: sol.referencia })}</div>
+          <div style={{ fontSize: 13, fontWeight: 800, color: C.acento, textTransform: "uppercase", letterSpacing: 1 }}>{t("referencia", { ref: sol.referencia })}</div>
           <h1 style={{ margin: "4px 0 0", fontSize: 24, fontWeight: 900 }}>{t("tePide", { firma: sol.firma })}</h1>
         </div>
         {sol.mensaje && (
@@ -405,7 +450,24 @@ export default function DriverPortalPage() {
           if (campo === "ubicacion") {
             return (
               <Tarjeta key={campo} titulo={titulo} error={err}>
-                <CampoUbicacion t={t} valor={(valores.ubicacion as Ubic) ?? null} onCambio={(u) => poner("ubicacion", u)} />
+                {soloUbicacion && <div style={{ color: C.suave, fontSize: 15 }}>{t("ubicacionLista")}</div>}
+                <CampoUbicacion t={t} auto={soloUbicacion} valor={(valores.ubicacion as Ubic) ?? null} onCambio={(u) => poner("ubicacion", u)} />
+              </Tarjeta>
+            );
+          }
+          if (campo === "puntoCarretera") {
+            const pc = (valores.puntoCarretera as Record<string, string>) ?? {};
+            const cambiar = (k: string, v: string) => poner("puntoCarretera", { ...pc, [k]: v });
+            return (
+              <Tarjeta key={campo} titulo={titulo} opcional={t("opcional")} error={err}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <input style={{ ...estiloInput(C), textTransform: "uppercase" }} placeholder={t("carreteraPh")} maxLength={20}
+                    value={pc.carretera ?? ""} onChange={(e) => cambiar("carretera", e.target.value.toUpperCase())} />
+                  <input style={estiloInput(C)} placeholder={t("kmPh")} inputMode="decimal" maxLength={7}
+                    value={pc.km ?? ""} onChange={(e) => cambiar("km", e.target.value)} />
+                </div>
+                <input style={estiloInput(C)} placeholder={t("sentidoPh")} maxLength={40}
+                  value={pc.sentido ?? ""} onChange={(e) => cambiar("sentido", e.target.value)} />
               </Tarjeta>
             );
           }
@@ -435,14 +497,27 @@ export default function DriverPortalPage() {
               <Tarjeta key={campo} titulo={titulo} opcional={t("maxFotos", { n: sol.maxFotos })} error={err}>
                 {fotos.length > 0 && <div style={{ color: C.ok, fontWeight: 700 }}>✓ {fotos.length} / {sol.maxFotos}</div>}
                 {subiendo > 0 && <div style={{ color: C.suave }}>{t("subiendo")}</div>}
-                <label style={{ minHeight: 56, borderRadius: 14, border: `2px dashed ${C.borde}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, fontWeight: 800, cursor: "pointer", opacity: fotos.length >= sol.maxFotos ? 0.5 : 1 }}>
-                  📷 {t("anadirFoto")}
-                  <input
-                    type="file" accept="image/*" capture="environment" multiple hidden
-                    disabled={fotos.length >= sol.maxFotos}
-                    onChange={(e) => { void subirFotos(e.target.files); e.target.value = ""; }}
-                  />
-                </label>
+                {/* Dos botones: la cámara se abre directamente con el primero; el
+                    segundo deja elegir fotos ya hechas. Con uno solo, Android abre
+                    siempre la cámara e iPhone siempre pregunta. */}
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <label style={{ minHeight: 64, borderRadius: 14, background: C.primario, color: C.textoPrimario, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, fontWeight: 900, cursor: "pointer", opacity: fotos.length >= sol.maxFotos ? 0.5 : 1 }}>
+                    📷 {t("hacerFoto")}
+                    <input
+                      type="file" accept="image/*" capture="environment" hidden
+                      disabled={fotos.length >= sol.maxFotos}
+                      onChange={(e) => { void subirFotos(e.target.files); e.target.value = ""; }}
+                    />
+                  </label>
+                  <label style={{ minHeight: 64, borderRadius: 14, border: `2px solid ${C.borde}`, display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center", fontSize: 15, fontWeight: 800, cursor: "pointer", opacity: fotos.length >= sol.maxFotos ? 0.5 : 1 }}>
+                    🖼️ {t("elegirGaleria")}
+                    <input
+                      type="file" accept="image/jpeg,image/png,image/webp" multiple hidden
+                      disabled={fotos.length >= sol.maxFotos}
+                      onChange={(e) => { void subirFotos(e.target.files); e.target.value = ""; }}
+                    />
+                  </label>
+                </div>
               </Tarjeta>
             );
           }
@@ -450,7 +525,7 @@ export default function DriverPortalPage() {
             return (
               <Tarjeta key={campo} titulo={titulo} opcional={t("opcional")} error={err}>
                 <textarea
-                  style={{ ...estiloInput, minHeight: 110, padding: 12, fontSize: 17 }}
+                  style={{ ...estiloInput(C), minHeight: 110, padding: 12, fontSize: 17 }}
                   maxLength={1000}
                   placeholder={t("observacionesPh")}
                   value={String(valores.observaciones ?? "")}
@@ -462,7 +537,7 @@ export default function DriverPortalPage() {
           return (
             <Tarjeta key={campo} titulo={titulo} opcional={t("opcional")} error={err}>
               <input
-                style={estiloInput}
+                style={estiloInput(C)}
                 inputMode={campo === "telefonoContacto" ? "tel" : "text"}
                 maxLength={80}
                 value={String(valores[campo] ?? "")}
@@ -477,13 +552,27 @@ export default function DriverPortalPage() {
         )}
       </div>
 
-      <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, padding: "12px 16px calc(12px + env(safe-area-inset-bottom))", background: "rgba(13,27,42,0.96)", borderTop: `1px solid ${C.borde}` }}>
+      <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, padding: "12px 16px calc(12px + env(safe-area-inset-bottom))", background: C === SOL ? "rgba(255,255,255,0.97)" : "rgba(13,27,42,0.96)", borderTop: `1px solid ${C.borde}` }}>
         <div style={{ maxWidth: 520, margin: "0 auto" }}>
           <Boton tipo="principal" disabled={!listo || enviando} onClick={() => void enviar()}>
-            {enviando ? t("enviando") : error && !Object.keys(erroresCampo).length ? t("reintentar") : t("enviar")}
+            {enviando ? t("enviando") : error && !Object.keys(erroresCampo).length ? t("reintentar") : soloUbicacion ? t("enviarUbicacion") : t("enviar")}
           </Boton>
         </div>
       </div>
     </main>
+  );
+}
+
+/** El tema (noche o modo sol) vive aquí y baja a todo el portal por contexto. */
+export default function DriverPortalPage() {
+  const [modoSol, setModoSol] = useState<boolean>(() => { try { return localStorage.getItem(CLAVE_TEMA) === "sol"; } catch { return false; } });
+  const conmutarSol = () => setModoSol((v) => {
+    try { localStorage.setItem(CLAVE_TEMA, v ? "noche" : "sol"); } catch { /* sin almacenamiento */ }
+    return !v;
+  });
+  return (
+    <TemaCtx.Provider value={modoSol ? SOL : OSCURO}>
+      <Portal modoSol={modoSol} conmutarSol={conmutarSol} />
+    </TemaCtx.Provider>
   );
 }

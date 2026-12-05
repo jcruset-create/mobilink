@@ -6,22 +6,27 @@
  */
 
 export const CAMPOS = [
-  "ubicacion", "matricula", "matriculaRemolque", "tipoIncidencia", "puedeCircular", "vehiculoCargado",
-  "mercanciasPeligrosas", "heridos", "posicionNeumatico", "medidaNeumatico", "nombreConductor",
-  "telefonoContacto", "fotos", "observaciones",
+  "ubicacion", "puntoCarretera", "matricula", "matriculaRemolque", "tipoVehiculo", "tipoIncidencia",
+  "puedeCircular", "zonaPeligrosa", "vehiculoCargado", "mercanciasPeligrosas", "heridos",
+  "posicionNeumatico", "ruedaGemela", "medidaNeumatico", "nombreConductor", "telefonoContacto",
+  "fotos", "observaciones",
 ] as const;
 export type Campo = (typeof CAMPOS)[number];
 
 export const ETIQUETA_CAMPO: Record<Campo, string> = {
   ubicacion: "Ubicación (GPS)",
+  puntoCarretera: "Carretera, km y sentido",
   matricula: "Matrícula",
   matriculaRemolque: "Matrícula del remolque",
+  tipoVehiculo: "Tipo de vehículo",
   tipoIncidencia: "Tipo de incidencia",
   puedeCircular: "Puede circular",
+  zonaPeligrosa: "En zona peligrosa",
   vehiculoCargado: "Vehículo cargado",
   mercanciasPeligrosas: "Mercancías peligrosas",
   heridos: "Heridos",
   posicionNeumatico: "Posición del neumático",
+  ruedaGemela: "Rueda simple o gemela",
   medidaNeumatico: "Medida del neumático",
   nombreConductor: "Nombre del conductor",
   telefonoContacto: "Teléfono de contacto",
@@ -34,12 +39,14 @@ export const PRESETS: { id: string; nombre: string; campos: Campo[] | null }[] =
   { id: "solo_matricula", nombre: "Solo matrícula", campos: ["matricula", "matriculaRemolque"] },
   {
     id: "datos_completos", nombre: "Datos completos",
-    campos: ["ubicacion", "matricula", "matriculaRemolque", "tipoIncidencia", "puedeCircular", "vehiculoCargado",
-      "mercanciasPeligrosas", "heridos", "nombreConductor", "fotos", "observaciones"],
+    campos: ["ubicacion", "puntoCarretera", "matricula", "matriculaRemolque", "tipoVehiculo", "tipoIncidencia",
+      "puedeCircular", "zonaPeligrosa", "vehiculoCargado", "mercanciasPeligrosas", "heridos", "nombreConductor",
+      "fotos", "observaciones"],
   },
   {
     id: "neumaticos", nombre: "Neumáticos",
-    campos: ["ubicacion", "matricula", "posicionNeumatico", "medidaNeumatico", "puedeCircular", "vehiculoCargado", "fotos", "observaciones"],
+    campos: ["ubicacion", "matricula", "tipoVehiculo", "posicionNeumatico", "ruedaGemela", "medidaNeumatico",
+      "puedeCircular", "vehiculoCargado", "fotos", "observaciones"],
   },
   { id: "personalizada", nombre: "Personalizada", campos: null },
 ];

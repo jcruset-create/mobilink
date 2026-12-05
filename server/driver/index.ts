@@ -20,8 +20,10 @@ import type { Express, Request, RequestHandler } from "express";
 import { requireConnectRole } from "../connect/rbac.ts";
 import { ambitoAssist, ambitoCentral, type PanelUser } from "./ambito.ts";
 import { createDriverOperadorRouter, createDriverPublicoRouter } from "./router.ts";
+import { limpiarHuerfanos } from "./servicio.ts";
 
 export { initDriver } from "./schema.ts";
+export { moduloEncendido } from "./activacion.ts";
 export { ambitoAssist, ambitoCentral } from "./ambito.ts";
 
 export function montarDriver(app: Express, deps: {
@@ -30,6 +32,11 @@ export function montarDriver(app: Express, deps: {
   baseUrl: (req: Request) => string;
 }): void {
   app.use("/api/public/driver", createDriverPublicoRouter());
+
+  // Barrido de fotos huérfanas cada 6 horas. Solo existe con el módulo encendido.
+  const barrer = () => { void limpiarHuerfanos().then((n) => { if (n) console.log(`[Driver] ${n} foto(s) huérfana(s) borrada(s)`); }).catch(() => {}); };
+  setTimeout(barrer, 60_000).unref?.();
+  setInterval(barrer, 6 * 3_600_000).unref?.();
 
   app.use("/api/driver/assist", createDriverOperadorRouter({
     sistema: "assist",

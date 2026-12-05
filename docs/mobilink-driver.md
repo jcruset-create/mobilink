@@ -1,196 +1,143 @@
 # Mobilink Driver — portal de solicitud de datos al conductor
 
-Estado: **Fase 1 (MVP) implementada en rama, sin desplegar.** Envío de mensajes
-en **modo simulado** por defecto.
+Estado: **Fase 1.1 en la rama `claude/mobilink-assist-qa9wfr` (PR #867). Sin
+desplegar y apagado por defecto. Envío real desactivado.**
 
 Índice:
 
-1. Auditoría (Fase 0)
-2. Arquitectura
-3. Decisiones
+1. Resumen y principio de no regresión
+2. Activación controlada
+3. Arquitectura
 4. Modelo de datos
 5. Contratos de la API
 6. Flujos
-7. Seguridad
-8. Integraciones y configuración
-9. Pruebas
-10. Estado, pendientes y riesgos
-11. Plan para las fases siguientes y la APK
+7. Seguridad (segunda auditoría)
+8. Fotos y almacenamiento
+9. Almacenamiento en el dispositivo
+10. Información estructurada del conductor
+11. Experiencia de uso
+12. WhatsApp y SMS: configuración, plantillas y prueba controlada
+13. Pruebas
+14. Compatibilidad y no regresión
+15. Riesgos residuales y pendientes
+16. Fase 2 (diseño, sin implementar)
+17. Auditoría inicial (Fase 0)
+18. Decisiones tomadas sin aprobación expresa
 
 ---
 
-## 1. Auditoría (Fase 0)
+## 1. Resumen y principio de no regresión
 
-Qué había antes de empezar. Todo verificado leyendo el código y, para las
-cifras, con consultas de solo lectura a producción.
+Desde la ficha de una asistencia de **Assist** o de **Central Pro**, el operador
+manda al conductor un enlace. El conductor rellena en el móvil solo lo que se
+le ha pedido. La central revisa cada dato y decide qué entra en el expediente.
 
-### Lo que existía y se ha reutilizado
+El módulo es una **ampliación**:
 
-| Pieza | Dónde | Cómo se usa aquí |
-|---|---|---|
-| Patrón de adaptadores por sistema | `server/dispatch/fuentes.ts` | Mismo patrón en `driver/adaptadores.ts` |
-| Diario común de la asistencia | `server/eventlog/` (`registrarEvento`) | Hitos de la solicitud. Se añaden dos tipos: `DRIVER_INFO_RECEIVED` y `DRIVER_INFO_INCORPORATED`. La creación usa `INFORMATION_REQUESTED`, que ya existía |
-| Enlace público seguro | Encuestas: `satisfaction/servicio.ts`, `publico.ts` | Mismo diseño de token (aleatorio, hash en la base, caducidad) |
-| Limitador de peticiones e IP fiable | `satisfaction/rateLimit.ts`, `satisfaction/ipCliente.ts` | Se reutilizan tal cual, con claves propias (`drv:`) |
-| Cliente de Twilio | `server/core/twilio.ts` | Envío real de SMS y WhatsApp |
-| Subida de ficheros | `multer`, Supabase Storage | Fotos a un bucket **privado** (el de documentos) |
-| Guardas | `requireSupervisorRole` + `getAssistPanelUser` (Assist), `requireConnectRole` (Central) | Una por producto |
-| URL pública | `getPublicAppBaseUrl` (`index.ts`) | Construye el enlace |
-| Estilo del portal público | `SatisfactionPublicPage.tsx` y la paleta de `flutter_app/lib/theme/app_theme.dart` | Portal móvil oscuro con amarillo de marca |
-
-### Lo que existía y NO se ha usado, y por qué
-
-- **`trackingToken`** de `roadside_assistances`: es un UUID sin caducidad ni
-  revocación, y `GET /api/roadside-tracking/:token` devuelve casi toda la fila
-  (notas, solicitante, teléfono). Darle además permiso de escritura juntaría
-  dos permisos en un valor que ya circula sin fecha de fin.
-- **Sesión global de captura de WhatsApp** (`core/whatsappCapture.ts`): es una
-  sola a la vez. No sirve para varias solicitudes simultáneas y no se toca.
-- **`assistance_drafts`** (bandeja de WhatsApp): no tiene conversión a
-  asistencia. Es de la Fase 2.
-
-### Hallazgos que NO se han tocado (fuera de alcance, para decidir)
-
-1. `GET /api/roadside-tracking/:token` devuelve la fila casi entera de la
-   asistencia: notas internas, solicitante y teléfono.
-2. `POST /api/whatsapp/status` (callback de Twilio) no valida la firma.
-3. `GET /api/connect/bo/assistances/:id/timeline` no filtra por centro de
-   control. Cualquier usuario de Connect puede leer el historial de estados de
-   una asistencia de otra central si conoce el id.
-4. `POST /api/roadside-assistances` no fija `tallerId` ni `origen`. Muchas
-   asistencias quedan con `tallerId` nulo, y entonces solo las ve un
-   administrador.
-
-### Lo que no existía
-
-No había portal para el conductor, ni i18n en ningún sitio, ni uso de
-`navigator.geolocation`, ni tablas de conductores, flotas o pólizas.
+- no cambia tablas, columnas, estados ni contratos existentes;
+- **apagado, el sistema se comporta exactamente como antes** (comprobado en el §14);
+- las correcciones de seguridad de funcionalidades existentes van en PRs
+  separados: #868, #869, #870 y #871.
 
 ---
 
-## 2. Arquitectura
+## 2. Activación controlada
+
+Se reutiliza lo que ya existe en cada producto; no hay un sistema de
+configuración paralelo. `app_licencias` da de alta módulos por empresa y tiene
+la lista de módulos cerrada con un `CHECK`: usarla exigiría una migración en
+producción y no permitiría encender el módulo solo para un taller o una central
+de pruebas.
+
+| Capa | Dónde | Por defecto | Efecto |
+|---|---|---|---|
+| Interruptor general (servidor) | `DRIVER_ACTIVO=1` | apagado | Apagado: no se monta ninguna ruta, no se crean las tablas y no corre el barrido de fotos. |
+| Interruptor del panel (build) | `VITE_DRIVER_ACTIVO=1` | apagado | Apagado: no se pinta el botón, el bloque, la pestaña de Central ni la ruta `/conductor`, y no sale ni una petición al módulo. |
+| Talleres de Assist | `DRIVER_ASSIST_TALLERES` = ids separados por comas, `sin` (asistencias sin taller) o `todos` | vacío, ninguno | Fuera de la lista: 404 en el panel y los enlaces dejan de valer. |
+| Centrales de Central Pro | `connect_control_centers.settings.mobilinkDriver.activo = true` (mismo sitio y misma forma que `assistMirror`) | sin ajuste, apagado | Igual que arriba, por centro de control. |
+| Envío real | `DRIVER_ENVIO_REAL=1` | apagado | Apagado: todo se simula y el panel lo dice. |
+| Canal WhatsApp / SMS | `DRIVER_CANAL_WHATSAPP=1` / `DRIVER_CANAL_SMS=1` | apagados | Con el envío real encendido y el canal apagado: 422, no se finge el envío. |
+| Canal por central | `settings.mobilinkDriver.whatsapp/sms = false` | encendidos (manda el general) | Apaga un canal solo para esa central. |
+
+### Despliegue progresivo propuesto
+
+1. Merge con todo apagado. No cambia nada.
+2. `DRIVER_ACTIVO=1` y `VITE_DRIVER_ACTIVO=1`, sin talleres ni centrales: se
+   crean las 4 tablas y no aparece nada en ninguna ficha.
+3. `DRIVER_ASSIST_TALLERES=<id del taller de pruebas>` o el ajuste en **una**
+   central de pruebas. Con el canal «Copiar enlace», sin envío real.
+4. Prueba controlada con un número autorizado (§12.5).
+5. `DRIVER_ENVIO_REAL=1` + `DRIVER_CANAL_SMS=1`. WhatsApp, cuando Meta apruebe
+   la plantilla.
+6. Ampliar talleres y centrales.
+
+**Marcha atrás**: quitar el taller o la central (sus enlaces dejan de valer en
+el acto) o quitar `DRIVER_ACTIVO`. Las tablas se quedan; no molestan.
+
+Ajuste de una central (lo aplica un superadministrador; es el mismo patrón que `assistMirror`):
+
+```sql
+-- MIGRACIÓN MANUAL, solo cuando se autorice. Ejemplo para la central 7.
+UPDATE connect_control_centers
+   SET settings = jsonb_set(COALESCE(NULLIF(settings,'')::jsonb, '{}'::jsonb),
+                            '{mobilinkDriver}', '{"activo": true}'::jsonb)::text
+ WHERE id = 7;
+```
+
+---
+
+## 3. Arquitectura
 
 ```
-                 ┌───────────── Panel Assist ─────────────┐   ┌──────── Central Pro ────────┐
-                 │ DatosConductor (sistema="assist")      │   │ pestaña «Conductor»          │
-                 └──────────────┬─────────────────────────┘   └──────────────┬──────────────┘
-                   /api/driver/assist (requireSupervisorRole)   /api/connect/bo/driver (requireConnectRole operator)
-                                └───────────────┬────────────────────────────┘
-                                       createDriverOperadorRouter
-                                                │  ámbito = sesión
-                                       driver/servicio.ts ── registrarEvento (diario común)
-                                                │
-                          ┌─────────────────────┴────────────────────┐
-                 adaptadorAssist                            adaptadorCentral
-               roadside_assistances                      connect_assistances
-                                                │
-                             driver_solicitudes / respuestas / archivos / eventos
+Panel Assist  ── /api/driver/assist ───────┐   (requireSupervisorRole; ámbito = taller del usuario)
+Central Pro   ── /api/connect/bo/driver ───┤   (requireConnectRole operator; ámbito = centro de control)
+                                           ▼
+                                driver/servicio.ts ── registrarEvento (diario común)
+                                           │
+                  adaptadorAssist ─────────┴───────── adaptadorCentral
+               roadside_assistances                connect_assistances
+                                           │
+                 driver_solicitudes / respuestas / archivos / eventos
 
- Conductor (móvil) ── /conductor#<token> ── /api/public/driver (x-driver-token, sin sesión)
+Conductor ── /conductor#<token> ── /api/public/driver (cabecera x-driver-token)
 ```
 
 | Fichero | Qué hace |
 |---|---|
-| `server/driver/campos.ts` | Catálogo cerrado de campos, presets y validación de la respuesta (puro) |
-| `server/driver/tokens.ts` | Token, hash, permisos, estados y caducidad (puro) |
-| `server/driver/comparar.ts` | Compara lo del conductor con el expediente y revisa las decisiones (puro) |
-| `server/driver/mensaje.ts` | Texto del mensaje en 10 idiomas y URL del portal (puro) |
+| `server/driver/activacion.ts` | Interruptores y canales (puro) |
 | `server/driver/ambito.ts` | Ámbito a partir de la sesión (puro) |
-| `server/driver/adaptadores.ts` | Lectura y escritura de cada expediente, con el ámbito en el WHERE |
-| `server/driver/servicio.ts` | Casos de uso del operador y del conductor |
+| `server/driver/campos.ts` | Catálogo cerrado, presets y validación (puro) |
+| `server/driver/tokens.ts` | Token, hash, estados, caducidad (puro) |
+| `server/driver/comparar.ts` | Comparación con el expediente y revisión de decisiones (puro) |
+| `server/driver/mensaje.ts` | Texto del mensaje en 10 idiomas (puro) |
+| `server/driver/adaptadores.ts` | Lectura y escritura de cada sistema, con el ámbito en el WHERE |
+| `server/driver/servicio.ts` | Casos de uso y barrido de fotos huérfanas |
 | `server/driver/envio.ts` | Envío simulado o por Twilio |
-| `server/driver/almacen.ts` | Validación de imágenes por contenido y almacenamiento privado |
-| `server/driver/router.ts` | Rutas públicas y de operador |
-| `server/driver/index.ts` | Montaje y guardas de cada producto |
-| `server/driver/schema.ts` | Tablas (`prepararEsquema("Mobilink Driver")`) |
+| `server/driver/almacen.ts` | Validación por contenido, limpieza de EXIF, almacén privado |
+| `server/driver/router.ts`, `index.ts`, `schema.ts` | Rutas, montaje y tablas |
 | `src/pages/DriverPortalPage.tsx` | Portal del conductor |
-| `src/modules/driver/i18n.ts` | Diccionarios del portal |
-| `src/modules/driver/borrador.ts` | Borrador local y clave de idempotencia |
-| `src/modules/driver/campos.ts` | Etiquetas y lógica de decisiones del panel |
-| `src/components/driver/DatosConductor.tsx` | Bloque de la ficha, con los modales de solicitar y revisar |
-
----
-
-## 3. Decisiones
-
-Las tomé yo, sin aprobación previa. Todas se pueden cambiar.
-
-1. **Rama de desarrollo**: `claude/mobilink-assist-qa9wfr`. PR abierto y **sin
-   merge**.
-2. **El token va en el fragmento (`#`), no en la ruta.** No llega a los logs de
-   Render ni al `Referer`. La página lo manda en la cabecera `x-driver-token`.
-3. **Enlace de un solo uso**: una respuesta por solicitud. Si falta algo, se
-   crea otra solicitud.
-4. **Reenviar genera un enlace nuevo** e invalida el anterior. Al guardar solo
-   el hash, no existe «el mismo enlace» que reenviar.
-5. **Caducidad**: 12 h por defecto, entre 1 h y 72 h.
-6. **Dónde se incorpora cada dato**:
-
-   | Campo | Assist | Central |
-   |---|---|---|
-   | ubicación | `latitude`, `longitude`, `address`, `googleMapsUrl` | `latitude`, `longitude`, `address` |
-   | matrícula | `plate` | `vehicle.plate` |
-   | matrícula del remolque | `plateRemolque` | `vehicle.trailerPlate` |
-   | nombre del conductor | `conductorNombre` | — (va a la nota) |
-   | resto de campos | se añaden a `notes` en un bloque con fecha | se añaden a `description` |
-
-   En Central, la nota va a la descripción porque es lo que lee el taller
-   asignado, y lo que trae el conductor (avería, si puede circular…) es
-   operativo.
-7. **Las fotos se quedan en el módulo**, en un bucket privado. Se ven desde la
-   revisión y **no se copian** a `roadside_assistance_files`, porque esos
-   ficheros están en un bucket público.
-8. **Expediente cerrado** (finalizada, cancelada o llegada a taller en Assist;
-   finished o cancelled en Central): no se pueden crear solicitudes ni
-   incorporar datos.
-9. **Ámbito de Assist**, con el mismo criterio que la lista de asistencias:
-   - administrador: ve todas;
-   - con taller: solo las de su taller;
-   - sin taller y sin ser administrador: ninguna;
-   - token de administrador del panel sin sesión: todas.
-10. **Ámbito de Central**: el superadministrador ve todo. El resto, solo su
-    centro. Un usuario sin centro no ve nada, que es más estricto que algunas
-    rutas antiguas del backoffice.
-11. **Idiomas activos en el portal**: es, ca, en, fr y pt. Los otros cinco (de,
-    it, ro, pl, ar) están declarados y caen al inglés. El árabe se maquetará
-    RTL cuando tenga su diccionario. El SMS sí sale en los 10 idiomas.
-12. **Mensaje mínimo**: el SMS o WhatsApp no lleva matrícula, dirección ni
-    cliente.
-13. **Límite**: 20 solicitudes por expediente cada 24 h.
+| `src/modules/driver/*` | Idiomas, borrador, etiquetas del panel, interruptor del panel |
+| `src/components/driver/DatosConductor.tsx` | Bloque de la ficha (Assist y Central) |
 
 ---
 
 ## 4. Modelo de datos
 
-Son tablas nuevas. No se ha añadido ninguna columna a las tablas de negocio.
+Cuatro tablas **nuevas** (`CREATE TABLE IF NOT EXISTS`): aditivas, idempotentes
+y compatibles con la versión anterior. Solo se crean con `DRIVER_ACTIVO=1`. No
+se añade ni se cambia ninguna columna existente.
 
-**`driver_solicitudes`**
-
-| Columna | Contenido |
+| Tabla | Para qué |
 |---|---|
-| `id` | |
-| `tokenHash` | único |
-| `sistema` | assist o central |
-| `expedienteId` | |
-| `tenantId` | taller o centro de control |
-| `campos`, `permisos` | jsonb |
-| `telefono`, `nombreContacto`, `idioma`, `canal`, `mensaje` | |
-| `estado` | pendiente, abierta, respondida, incorporada o cancelada. «Caducada» se calcula al leer, no se guarda |
-| `creadaPor`, `creadaPorId` | |
-| `creadaAtMs`, `expiraAtMs`, `abiertaAtMs`, `respondidaAtMs`, `incorporadaAtMs` | |
-| `revocadaAtMs`, `revocadaPor` | |
-| `envioEstado`, `envioSid`, `envioError`, `envioAtMs` | |
-| `versionToken` | |
+| `driver_solicitudes` | Una por enlace. Guarda el hash del token, el sistema, el expediente, el tenant copiado del expediente, los campos pedidos, el teléfono, el idioma, el canal, el estado, las fechas de cada paso, la revocación y el resultado del envío |
+| `driver_respuestas` | La respuesta **original** del conductor (`datos`, nunca se modifica), lo que se ignoró por no haberse pedido, y las `decisiones` del operador (quién y cuándo) |
+| `driver_archivos` | Fotos: ruta en el bucket privado, tamaño y huella del original |
+| `driver_eventos` | Vida del enlace: creado, enviado, abierto, reenviado, revocado, respondido e incorporado. Solo se añaden filas |
 
-**`driver_respuestas`**: `solicitudId` (único), `idempotencyKey`, `datos`
-(jsonb, solo los campos pedidos), `ignorados`, `recibidaAtMs`, `decisiones`,
-`incorporadaPor`, `incorporadaAtMs`.
+Los hitos van además al diario común (`assistance_events`):
 
-**`driver_archivos`**: `solicitudId`, `ruta` (en el bucket privado), `mime`,
-`bytes`, `sha256`. La pareja (`solicitudId`, `sha256`) es única.
-
-**`driver_eventos`**: `solicitudId`, `tipo`, `actor`, `detalle`, `atMs`.
-Solo se añaden filas.
+- `INFORMATION_REQUESTED`, que ya existía;
+- `DRIVER_INFO_RECEIVED` y `DRIVER_INFO_INCORPORATED`, tipos nuevos añadidos al vocabulario interno sin tocar los existentes.
 
 ---
 
@@ -198,192 +145,442 @@ Solo se añaden filas.
 
 ### Operador
 
-Las rutas son las mismas en `/api/driver/assist` y en `/api/connect/bo/driver`.
-Todo lo que queda fuera del ámbito de quien pregunta devuelve **404**.
+Las mismas rutas en `/api/driver/assist` y en `/api/connect/bo/driver`. Lo que
+queda fuera del ámbito de quien pregunta, o en un taller o central apagados,
+devuelve **404**.
 
-| Método | Ruta | Cuerpo / respuesta |
+| Método | Ruta | Notas |
 |---|---|---|
-| GET | `/expedientes/:id/contexto` | referencia, firma, teléfono, nombre, cerrado, presets, idiomas activos, envío real activado |
+| GET | `/expedientes/:id/contexto` | referencia, firma, teléfono, presets, `idiomasActivos`, `envioReal`, `canalesReales` |
 | POST | `/expedientes/:id/vista-previa` | `{idioma, mensaje, horas}` → `{texto}`, con el enlace tapado |
-| GET | `/expedientes/:id/solicitudes` | `{data: Solicitud[]}`, con el teléfono enmascarado y sin hash |
-| POST | `/expedientes/:id/solicitudes` | `{campos \| preset, telefono, nombreContacto, idioma, canal, mensaje, horas}` → 201 `{solicitud, enlace, envio}`. El enlace en claro solo se devuelve aquí |
+| GET | `/expedientes/:id/solicitudes` | historial, con el teléfono enmascarado y sin hash |
+| POST | `/expedientes/:id/solicitudes` | `{campos \| preset, telefono, nombreContacto, idioma, canal, mensaje, horas}` → 201 `{solicitud, enlace, envio}`. Devuelve 422 si: `sin_campos`, `telefono_invalido`, `falta_telefono`, `idioma_no_disponible` o `canal_desactivado`. Devuelve 409 si `expediente_cerrado` y 429 si se pasa del límite diario |
 | POST | `/solicitudes/:sid/revocar` | 409 si el conductor ya ha respondido |
-| POST | `/solicitudes/:sid/reenviar` | `{canal?, horas?}` → `{solicitud, enlace, envio}` |
-| GET | `/solicitudes/:sid/revision` | `{solicitud, respuesta, filas[{campo, marca, actual, aportado, tieneColumna}], fotos, eventos}` |
-| GET | `/solicitudes/:sid/fotos/:fid` | La imagen, con `Cache-Control: private, no-store` |
-| POST | `/solicitudes/:sid/incorporar` | `{decisiones[{campo, accion: aceptar \| corregir \| descartar, valor?, actualVisto}]}`. Devuelve 422 si las decisiones no valen y 409 si el expediente ha cambiado o ya estaba incorporado |
-| GET | `/pendientes` | `{expedientes: id[]}` con respuestas por revisar |
+| POST | `/solicitudes/:sid/reenviar` | genera un **enlace nuevo** e invalida el anterior |
+| GET | `/solicitudes/:sid/revision` | `filas[{campo, marca, actual, aportado, tieneColumna}]`, fotos y eventos |
+| GET | `/solicitudes/:sid/fotos/:fid` | la imagen, con `Cache-Control: private, no-store` |
+| POST | `/solicitudes/:sid/incorporar` | `{decisiones[{campo, accion, valor?, actualVisto}]}`. Devuelve 422 si las decisiones no valen y 409 si el expediente ha cambiado o la solicitud ya está incorporada |
+| GET | `/pendientes` | expedientes con respuestas por revisar |
 
-### Público
+### Conductor
 
 Ruta base `/api/public/driver`, con la cabecera `x-driver-token`.
 
-| Método | Ruta | Cuerpo / respuesta |
+| Método | Ruta | Notas |
 |---|---|---|
-| GET | `/solicitud` | `{estado, campos, idioma, firma, referencia, mensaje, confirmar{matricula?, matriculaRemolque?}, expiraAtMs, recibidaAtMs, maxFotos}`. La primera lectura marca la solicitud como «abierta» |
-| POST | `/fotos` | multipart con el campo `foto` → `{id, repetida}`. Devuelve 403 si no se pidieron fotos, 415 si no es una imagen y 413 si pasa de 8 MB |
-| POST | `/respuesta` | cabecera `Idempotency-Key` y cuerpo `{datos}` → `{ok, recibidaAtMs, repetida}`. Devuelve 409 si ya se respondió con otra clave y 422 si los datos no valen |
+| GET | `/solicitud` | Solo los campos pedidos, la referencia, quién firma y las matrículas a confirmar. Marca la solicitud como «abierta». |
+| POST | `/fotos` | multipart `foto`. 403 si no se pidieron fotos; 415 si no es una imagen o es HEIC; 413 si pasa de 8 MB. |
+| POST | `/respuesta` | `Idempotency-Key` obligatoria. Devuelve `{ok, recibidaAtMs, repetida}`. 409 si ya se respondió con otra clave. |
 
-Un token que no existe, que ha caducado o que está revocado devuelve **el
-mismo 404** (`enlace_no_valido`).
+Un token que no existe, que ha caducado, que está revocado o cuyo taller o central está apagado devuelve **el mismo 404**.
 
 ---
 
 ## 6. Flujos
 
-1. **Solicitar.** El operador abre la ficha y pulsa «Solicitar información al
-   conductor». El teléfono y el nombre ya vienen rellenos con los del
-   expediente. Elige el idioma, el canal (WhatsApp, SMS o solo copiar el
-   enlace) y un preset (o marca los datos a mano), y puede añadir un mensaje.
-   Ve la vista previa con el texto exacto que se enviará. Se crea la solicitud
-   y se envía, o se simula el envío. El panel enseña el enlace una sola vez,
-   para copiarlo.
-2. **El conductor responde.**
-   - Abre el enlace y ve la pantalla de seguridad (lugar seguro, llamar al 112).
-   - Rellena solo las preguntas que se le han hecho: GPS con mapa y toque para
-     corregir, confirmar la matrícula, botones grandes y fotos.
-   - El borrador se guarda en el móvil mientras escribe.
-   - Al enviar, la confirmación solo aparece cuando el servidor ha guardado los
-     datos. Si se corta la red, los datos se quedan y el reintento usa la misma
-     clave de idempotencia.
-3. **Revisar e incorporar.** La ficha marca la solicitud como «Datos recibidos
-   · por revisar».
-   - La revisión muestra cada campo como confirmado, aportado, discrepancia o
-     sin respuesta.
-   - Por defecto se acepta lo confirmado y lo aportado, y se descarta lo que no
-     se contestó. Las discrepancias llegan sin decisión y hay que resolverlas a
-     mano.
-   - Todo se incorpora en una sola transacción.
-   - Queda anotado en el diario común de la asistencia y en `driver_eventos`.
+1. **Solicitar**:
+   - el operador abre «Datos del conductor» y pulsa «Solicitar información al conductor»;
+   - elige teléfono, idioma (solo los 5 traducidos), canal, preset o campos sueltos, mensaje y caducidad;
+   - antes de enviar ve la vista previa con el texto exacto;
+   - el envío sale simulado (por defecto) o real;
+   - el enlace se muestra una sola vez, para copiarlo.
+2. **Conductor**:
+   - pantalla de seguridad: «solo en un lugar seguro» y botón al 112;
+   - responde solo las preguntas que le han hecho;
+   - el borrador se guarda en el móvil;
+   - la confirmación aparece solo cuando el servidor ha guardado los datos.
+   - **Solo ubicación**: el GPS se pide automáticamente, se confirma en el mapa y se envía con un botón. Son 2 pulsaciones en total.
+3. **Revisar e incorporar**:
+   - cada campo sale como confirmado, aportado, discrepancia o sin respuesta;
+   - las discrepancias llegan **sin decisión** y hay que resolverlas a mano;
+   - si el expediente ha cambiado desde que se abrió la revisión, 409;
+   - todo se aplica en una sola transacción y queda en el diario.
 
 ---
 
-## 7. Seguridad
+## 7. Seguridad (segunda auditoría)
 
-- **Token**: 256 bits, en la base solo su SHA-256, con caducidad, revocación y
-  rotación al reenviar. Lo que no tiene el formato exacto ni se busca en la
-  base.
-- **Permisos (alcance)**: `completar` siempre; `fotos` y `actualizar_ubicacion`
-  solo si se piden esos campos. `seguimiento` y `crear` están reservados para
-  fases posteriores. Lo que no se pidió se ignora y queda registrado en
-  `ignorados`.
-- **Tenant**: siempre sale del servidor. Se copia del expediente al crear la
-  solicitud y se filtra dos veces, en la solicitud y en el expediente. El
-  cuerpo de la petición nunca lo decide (hay prueba).
-- **Minimización**: la respuesta pública solo lleva lo imprescindible. El
-  mensaje no lleva datos del expediente. El panel enmascara el teléfono.
-- **Límites de peticiones**:
-  - lectura: 60 por IP cada 10 minutos;
-  - escritura: 30 por IP cada 10 minutos;
-  - 40 por solicitud cada 10 minutos.
-- **Idempotencia**: `Idempotency-Key` obligatoria en la respuesta. Una foto
-  repetida (mismo sha256) devuelve la que ya estaba.
-- **Ficheros**: se validan por los primeros bytes (JPEG, PNG, WEBP o HEIC),
-  con un máximo de 8 MB y 6 fotos. Van a un bucket privado y solo se sirven a
-  través de la guarda del operador.
-- **Cabeceras**: `Referrer-Policy: no-referrer`, `Cache-Control: no-store`,
-  `X-Robots-Tag: noindex` y `nosniff`. Además, el portal pone
-  `<meta name="referrer" content="no-referrer">`.
-- **Logs**: el registro `[REQ]` solo escribe la ruta, y el token no va en
-  ella. Comprobado en la prueba de punta a punta: el token aparece 0 veces en
-  el log. El envío registra solo el teléfono tapado y el SID, nunca el texto.
-- **Nada se sobrescribe sin decidirlo**:
-  - las discrepancias exigen una decisión;
-  - si el valor del expediente ha cambiado desde que se abrió la revisión
-    (`actualVisto`), la incorporación da 409;
-  - una solicitud solo se incorpora una vez.
+Una fila por punto revisado. Junto a cada uno, la prueba que lo cubre:
 
----
-
-## 8. Integraciones y configuración
-
-| Variable | Para qué | Por defecto |
+| Punto | Estado | Cómo se comprueba |
 |---|---|---|
-| `DRIVER_ENVIO_REAL` | `1` para enviar de verdad | sin definir, es decir, **simulado** |
-| `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` | Credenciales de Twilio (ya existen) | — |
-| `TWILIO_SMS_FROM` | Remitente de los SMS (ya existe) | — |
-| `DRIVER_WHATSAPP_CONTENT_SID` | Plantilla de WhatsApp aprobada por Meta, con dos variables: {{1}} quién lo pide y {{2}} el enlace | **pendiente**: sin ella, el WhatsApp real se rechaza con un motivo claro |
-| `DRIVER_FIRMA_ASSIST` | Nombre que firma el mensaje en Assist | «Mobilink Assist» |
-| `DRIVER_BUCKET` | Bucket privado para las fotos | `SUPABASE_DOCS_BUCKET` |
-| `DRIVER_ALMACEN=disco` | Guarda las fotos en una carpeta temporal, solo para desarrollo sin Supabase | No se usa en producción |
-| `PUBLIC_APP_URL` | Dominio del enlace (ya existe) | `https://mobilink-solutions.com` |
-
-WhatsApp solo deja escribir texto libre a quien ha escrito en las últimas 24
-horas. Por eso un conductor nuevo necesita la plantilla. El SMS no tiene esta
-restricción.
+| Entropía | 256 bits (`randomBytes(32)`, base64url) | `tokens.test.ts` |
+| Almacenamiento | Solo SHA-256. El token en claro se devuelve una vez, al crearlo | Integración: el panel nunca devuelve `tokenHash` |
+| Caducidad | 12 h por defecto y 72 h como máximo; se calcula al leer, sin depender de un barrido | Integración: caducado → 404 |
+| Revocación | Inmediata; no se puede revocar lo ya respondido | Integración |
+| Reenvío | Genera un token nuevo; el anterior deja de valer en el mismo UPDATE | Integración |
+| Uso único | Una respuesta por solicitud (UNIQUE). Otra clave → 409 | Integración |
+| Concurrencia | `SELECT … FOR UPDATE` al responder y al incorporar | Integración: dos respuestas a la vez → 200 + 409; dos incorporaciones a la vez → 200 + 409 y la nota se escribe una vez |
+| Idempotencia | `Idempotency-Key` obligatoria. El reintento con la misma clave devuelve la misma confirmación | Integración: el reintento simultáneo recibe el mismo `recibidaAtMs` |
+| Confirmación tras perder la conexión | El móvil reintenta con la misma clave (guardada en el borrador) y recibe «ya lo tengo» | Integración y punta a punta |
+| Otro navegador o dispositivo | Ve «datos recibidos» y la hora, pero **no** los datos enviados, y no puede volver a enviar | Integración |
+| Fuerza bruta | 60 lecturas y 30 escrituras por IP cada 10 min, y 40 por solicitud; 256 bits de espacio | Integración: 429 |
+| Tokens en logs | El token va en el fragmento (`#`) y en una cabecera; el log `[REQ]` solo escribe la ruta | Punta a punta: 0 apariciones en el log |
+| Datos en la URL | Ninguno: la URL pública es `/conductor#<token>` | — |
+| Aislamiento | Ámbito sacado de la sesión, en el WHERE del adaptador **y** en la solicitud (tenant copiado). Fuera de ámbito → 404 | Integración: comprobado que fallan si se quita el filtro del adaptador |
+| Tenant desde el cliente | Ignorado: sale del expediente | Integración: `tallerId` en el cuerpo no cambia nada |
+| Respuesta pública | Sin costes, notas, cliente, ids internos ni tenant | Integración: busca una lista de valores prohibidos en el JSON |
+| Cabeceras | `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Robots-Tag: noindex`, `nosniff` | Integración |
 
 ---
 
-## 9. Pruebas
+## 8. Fotos y almacenamiento
 
-Todas las cifras son de pruebas ejecutadas en esta rama.
+- **Privadas**. Bucket de documentos (`SUPABASE_DOCS_BUCKET`, o `DRIVER_BUCKET`).
+  Nunca se copian a un bucket público. Se sirven **a través del servidor**, con la
+  guarda y el ámbito del operador; no hay URLs firmadas que puedan circular.
+- **Validación por contenido**: los primeros bytes deben ser JPEG, PNG o WEBP. No
+  vale con la extensión ni con lo que diga el navegador.
+- **HEIC**: se rechaza con un mensaje claro, porque el servidor (`sharp` sin
+  libheif) no puede quitarle los metadatos. Safari en iPhone ya convierte la foto
+  a JPEG al subirla desde una página, y el botón «Hacer foto» abre la cámara.
+- **Limpieza y compresión**: se gira según el EXIF, se reduce a 2000 px de lado
+  como mucho y se guarda en JPEG **sin metadatos** (sin GPS, sin modelo de móvil
+  y sin fecha). Comprobado con una foto que llevaba GPS y modelo en el EXIF.
+- **Límites**: 8 MB por foto y 6 por solicitud. Una foto repetida (misma huella
+  del original) devuelve la que ya estaba.
+- **Huérfanas**: cada 6 horas se borran las fotos de solicitudes **sin respuesta**
+  revocadas o caducadas hace más de 7 días.
+- **Acceso desde otro tenant**: 404 (integración).
 
-| Fichero | Tipo | Qué cubre |
+**Política de conservación (pendiente de decidir).** Propuesta:
+
+- conservar las fotos de solicitudes contestadas mientras exista el expediente;
+- borrarlas a los 2 años del cierre, igual que la documentación del expediente;
+- borrar a los 30 días las fotos de respuestas descartadas por completo.
+
+Implementarlo es un barrido como el de huérfanas.
+
+**Almacenamiento público existente (auditoría, sin cambios).** Las fotos de las
+asistencias (`roadside/…` en `SUPABASE_ROADSIDE_BUCKET`) se suben con URL
+pública. El panel ya las sirve firmadas (`firmarEnFilas`), pero la URL pública
+sigue funcionando para quien la tenga. Propuesta compatible:
+
+1. Hacer el bucket privado en Supabase. Lo que ya se sirve firmado no cambia.
+2. Revisar antes los sitios que guardan o mandan la URL pública: informes PDF,
+   WhatsApp de seguimiento y la IA de lectura de matrícula.
+3. Migrarlos a URL firmada, uno por PR.
+
+---
+
+## 9. Almacenamiento en el dispositivo
+
+| Requisito | Cómo se cumple |
+|---|---|
+| Caducidad | Cada borrador caduca a las 24 h o con el enlace, lo que llegue antes. Al leerlo caducado, se borra |
+| Al completar | Se borra en cuanto el servidor confirma (también con «ya respondida») |
+| Sin mezclar solicitudes | Una clave por solicitud (`mobilink-driver:` + 12 caracteres del token) |
+| Datos mínimos | Valores escritos, clave de idempotencia e **ids** de foto. Ni imágenes ni nombres de fichero |
+| Dispositivos compartidos | Al abrir cualquier enlace se barren los borradores caducados de **todas** las solicitudes |
+| Preferencia de tema | `mobilinkDriverTema` (sol o noche). No es un dato personal |
+
+Lo prueban las pruebas de `src/modules/driver/driver.test.ts`.
+
+---
+
+## 10. Información estructurada del conductor
+
+### Los cuatro niveles
+
+| Nivel | Dónde vive |
+|---|---|
+| 1. Lo que aporta el conductor (original) | `driver_respuestas.datos`. **No se modifica nunca**, aunque se corrija después |
+| 2. Lo validado por el operador | `driver_respuestas.decisiones`: aceptar, corregir con su valor, o descartar; quién y cuándo |
+| 3. Datos operativos del expediente | Las columnas existentes de cada sistema, solo para lo aceptado |
+| 4. Información interna de Mobilink | No pasa por este módulo; ni se lee ni se publica |
+
+### Correspondencia con los campos existentes
+
+No se crea ninguna columna nueva en las tablas de negocio.
+
+| Dato del conductor | Assist (`roadside_assistances`) | Central (`connect_assistances`) |
 |---|---|---|
-| `server/driver/campos.test.ts` | unitaria | Catálogo, validación, ignorados, fotos ajenas, límites |
-| `server/driver/tokens.test.ts` | unitaria | Token, estados, caducidad, mensaje, imágenes por contenido, ámbito |
-| `server/driver/comparar.test.ts` | unitaria | Marcas, discrepancias, conflicto por cambio, decisiones |
-| `server/driver/aislamiento.http.integration.test.ts` | integración HTTP contra PostgreSQL de pruebas (16 casos) | Aislamiento entre talleres, entre centrales y entre productos; tenant que no se acepta del cuerpo; respuesta pública sin costes ni notas; 404 idéntico; rotación al reenviar; apertura; idempotencia; fotos; incorporación con conflicto; Central sin tocar los costes; límite de peticiones |
-| `src/modules/driver/driver.test.ts` | unitaria del frontend | Borrador, clave de idempotencia, idiomas, decisiones del panel |
+| Ubicación y precisión GPS | `latitude`, `longitude`, `address`, `googleMapsUrl` (la precisión queda en el nivel 1) | `latitude`, `longitude`, `address` |
+| Carretera, km y sentido | — (nota) | **`locationDetails.road/km/direction`**, el campo que ya existe; se conserva `placeRef` |
+| Matrícula de la tractora | `plate` | `vehicle.plate` |
+| Matrícula del remolque | `plateRemolque` | `vehicle.trailerPlate` |
+| Nombre del conductor | `conductorNombre` | — (nota) |
+| Tipo de vehículo, tipo de incidencia, estado de movilidad, zona peligrosa, heridos, carga, ADR, posición de rueda, simple o gemela, medida, observaciones | — (nota en `notes`) | — (nota en `description`) |
 
-**Comprobación de las pruebas de aislamiento**: se quitó el filtro de tenant
-del adaptador y fallaron las dos pruebas de expediente ajeno. Las de solicitud
-ajena siguieron pasando porque las frena la segunda barrera, el tenant
-guardado en la propia solicitud.
+### Propuesta para no depender de la nota
 
-**Prueba de punta a punta** (manual, con Playwright): servidor real contra la
-base de pruebas y portal en un iPhone 13 emulado. Recorrido completo:
-seguridad, GPS, matrícula, foto, corte de red, recuperación del borrador,
-confirmación, reapertura que vuelve a mostrar la confirmación (sin poder repetir el envío) y enlace falso.
+Pendiente de aprobación, porque amplía el modelo.
 
-Comando:
-
-```bash
-RUN_DB_TESTS=1 DATABASE_URL=postgres://…/mobilink_test SUPABASE_URL=https://dummy.supabase.co \
-SUPABASE_SERVICE_ROLE_KEY=dummy npx vitest run server/driver src/modules/driver
-```
-
----
-
-## 10. Estado, pendientes y riesgos
-
-Hecho: la Fase 1 completa en la rama, sin desplegar y sin enviar ningún
-mensaje real.
-
-Pendiente:
-
-- La plantilla de WhatsApp (`DRIVER_WHATSAPP_CONTENT_SID`) y decidir cuándo
-  activar `DRIVER_ENVIO_REAL`.
-- Los diccionarios de, it, ro, pl y ar del portal.
-- Avisar a la lista de activas cuando llegue una respuesta (`/pendientes` ya
-  existe; falta pintarlo en las listas).
-- Mapa en la revisión: hoy se compara con enlaces a Google Maps.
-- Decidir qué se hace con los 4 hallazgos de la auditoría (§1).
-
-Riesgos:
-
-- La primera vez que arranque en producción se crearán 4 tablas nuevas
-  (`CREATE TABLE IF NOT EXISTS`, sin tocar las existentes).
-- Assist: una asistencia sin `tallerId` solo la ve un administrador. Es el
-  criterio de la lista, pero es un caso frecuente.
-- La nota se añade a `notes` en Assist. El seguimiento público de Assist
-  devuelve hoy `notes` (hallazgo 1), así que lo que aporte el conductor se
-  vería en su propio enlace de seguimiento.
+1. **Sin tocar las tablas de negocio**: una vista
+   `driver_datos_validados(sistema, expedienteId, campo, valor, validadoPor, validadoAtMs)`
+   construida desde `driver_respuestas.decisiones`. La ficha, los informes y las
+   estadísticas leen de ahí los datos estructurados. La nota queda solo como
+   resumen legible.
+2. **Catálogos existentes**: hacer corresponder `tipoIncidencia` con
+   `connect_service_types` (Central) y con los `tiposAsistencia` del back office
+   de Assist. Así el dato validado puede proponer el tipo de servicio sin
+   escribirlo solo.
+3. Solo si algún dato tiene que filtrarse o agregarse con frecuencia (por
+   ejemplo «ADR» o «remolque»), proponer su columna en el expediente con una
+   migración versionada.
 
 ---
 
-## 11. Plan para las fases siguientes y la APK
+## 11. Experiencia de uso
 
-- **Fase 2 — solicitud sin expediente.** Un enlace o QR general crea un
-  borrador «por validar» en la misma lista de activas, nunca en una bandeja
-  aparte. Hace falta el permiso `crear` y que el tenant salga del enlace, no
-  del conductor.
-- **Fase 3 — seguimiento.** Permiso `seguimiento` en el mismo token, con una
-  respuesta de lista blanca como la del seguimiento de OTF. No reutiliza
-  `roadside-tracking`.
-- **Fase 4 — QR del vehículo y enlaces permanentes.** Token por vehículo con
-  rotación y revocación. Al usarse, emite un token de solicitud de un solo uso.
-- **Fase 5 — APK Flutter.** Usará la misma API pública. Lo que se reutiliza:
-  - el contrato de la API, tal cual;
-  - las claves de `src/modules/driver/i18n.ts`, exportables a ARB;
-  - la idempotencia por clave en el dispositivo.
+Revisada con emulación de iPhone 13 (Safari/WebKit no disponible: Chromium con
+el perfil del iPhone) y de Pixel 7 (Chrome Android). **No se ha probado en
+dispositivos físicos.**
+
+| Punto | Resultado |
+|---|---|
+| Botones | Al menos 56 px de alto, a lo ancho y con la acción principal abajo (al alcance del pulgar) |
+| Luz solar | **Modo sol**: fondo blanco, texto negro y bordes de 2–3 px. Se recuerda en el móvil |
+| Pulsaciones | Solo ubicación: 2 (entrar y enviar). El GPS se pide sin pulsar nada |
+| GPS denegado | Aviso claro y campo para escribir la ubicación |
+| Ubicación manual | Texto libre, más carretera, km y sentido si se piden |
+| Conexión lenta | **Primera carga de 19 s en 3G simulada** (ver riesgos) |
+| Recuperación | Borrador y clave de idempotencia: corte de red → datos intactos → reintento seguro |
+| Fotos | «Hacer foto» abre la **cámara directamente** (`capture`). «Elegir de la galería» va aparte |
+| Campos | Solo los pedidos. Sin pasos intermedios |
+| Idiomas | es, ca, en, fr, pt. Los otros cinco no se ofrecen, ni en el portal ni en el panel |
+
+---
+
+## 12. WhatsApp y SMS: configuración, plantillas y prueba controlada
+
+> **Nada de esto está activado.** `DRIVER_ENVIO_REAL` sigue sin definir.
+
+### 12.1 Variables
+
+| Variable | Valor | Notas |
+|---|---|---|
+| `DRIVER_ENVIO_REAL` | `1` | Freno general del envío real |
+| `DRIVER_CANAL_SMS` | `1` | Activa el SMS |
+| `DRIVER_CANAL_WHATSAPP` | `1` | Activa WhatsApp. Necesita la plantilla |
+| `DRIVER_WHATSAPP_CONTENT_SID` | `HX…` | SID de la plantilla aprobada (Twilio Content API) |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | — | Ya existen |
+| Remitente de WhatsApp | — | El de siempre (`numeroWhatsAppEmisor()`, `core/twilio.ts`) |
+| `TWILIO_SMS_FROM` | — | Remitente de SMS (ya existe; lo usan las altas de operario). Un alfanumérico tipo «Mobilink» solo si el país lo permite; en España sí, con registro |
+| `PUBLIC_APP_URL` | `https://mobilink-solutions.com` | Dominio de los enlaces. Si no es un dominio propio, se usa ese canónico |
+| `DRIVER_FIRMA_ASSIST` | `Mobilink Assist` | Quién firma en Assist. En Central firma el nombre del centro |
+
+### 12.2 Plantillas para Meta
+
+Para cada idioma activo hay que crear una plantilla con el mismo nombre en Twilio
+Content Template Builder y mandarla a aprobar.
+
+- Nombre: `mobilink_driver_solicitud`. Categoría **Utility**.
+- Variables: `{{1}}` quién lo pide y `{{2}}` el enlace completo.
+
+| Idioma | Cuerpo propuesto |
+|---|---|
+| es | `{{1}} necesita unos datos de tu asistencia en carretera. Rellénalos aquí: {{2}}` <br> `Solo cuando estés en un lugar seguro. Emergencias: 112.` |
+| ca | `{{1}} necessita unes dades de la teva assistència en carretera. Omple-les aquí: {{2}}` <br> `Només quan siguis en un lloc segur. Emergències: 112.` |
+| en | `{{1}} needs some details about your roadside assistance. Fill them in here: {{2}}` <br> `Only when you are somewhere safe. Emergencies: 112.` |
+| fr | `{{1}} a besoin de quelques informations sur votre assistance routière. Complétez-les ici : {{2}}` <br> `Uniquement lorsque vous êtes en sécurité. Urgences : 112.` |
+| pt | `{{1}} precisa de alguns dados da sua assistência em estrada. Preencha-os aqui: {{2}}` <br> `Apenas quando estiver num local seguro. Emergências: 112.` |
+
+Hoy el código usa **un** `DRIVER_WHATSAPP_CONTENT_SID`. Con varios idiomas habrá
+que pasar a un SID por idioma (`DRIVER_WHATSAPP_CONTENT_SID_ES`, `…_CA`, …).
+Es un cambio pequeño, pendiente para cuando estén aprobadas.
+
+Meta rechaza las plantillas «Utility» con un enlace acortado o genérico.
+`{{2}}` debe ser el dominio propio, no `onrender.com`.
+
+### 12.3 Callbacks de entrega
+
+Hoy el módulo **no** pide `statusCallback`: el panel enseña «Enviado» con el
+SID de Twilio, no «Entregado».
+
+- Opción A: añadir `statusCallback` a `/api/whatsapp/status`. Va unida al PR
+  #870 (firma) y a una columna de estado en `driver_solicitudes`.
+- Opción B: consultar el estado a Twilio, como ya hace `core/entregaSms.ts`
+  con los SMS de alta.
+
+Se recomienda la B: no depende de la firma ni toca el webhook existente.
+
+### 12.4 Entorno de pruebas
+
+- **Simulación** (por defecto): todo funciona salvo el envío; el enlace se copia
+  desde el panel.
+- **Sandbox de WhatsApp de Twilio**: solo para números que se hayan unido al
+  sandbox. Permite texto libre sin plantilla. Requiere apuntar el remitente al
+  número del sandbox **solo en un entorno de pruebas**, nunca en producción.
+
+### 12.5 Procedimiento de prueba controlada (NO ejecutado)
+
+1. Elegir **un** número de móvil autorizado y apuntarlo aquí:
+   `______________`.
+2. En producción, con autorización: `DRIVER_ACTIVO=1`,
+   `VITE_DRIVER_ACTIVO=1` y `DRIVER_ASSIST_TALLERES=<taller de pruebas>`.
+   Sin envío real.
+3. Crear una asistencia de prueba en ese taller y una solicitud con el canal
+   «Copiar enlace». Abrir el enlace en el móvil autorizado y recorrer el flujo.
+4. `DRIVER_ENVIO_REAL=1` + `DRIVER_CANAL_SMS=1`. Mandar **un** SMS al número
+   autorizado y comprobar la recepción, el enlace y el registro.
+5. Con la plantilla aprobada: `DRIVER_CANAL_WHATSAPP=1` y repetir con WhatsApp.
+6. Volver a `DRIVER_ENVIO_REAL` sin definir hasta decidir la activación
+   general.
+
+---
+
+## 13. Pruebas
+
+Todas ejecutadas en esta rama.
+
+| Fichero | Tipo | Pruebas |
+|---|---|---|
+| `server/driver/campos.test.ts` | unitaria | catálogo, validación, campos estructurados |
+| `server/driver/tokens.test.ts` | unitaria | token, estados, mensaje, imágenes, ámbito |
+| `server/driver/comparar.test.ts` | unitaria | marcas y decisiones |
+| `server/driver/activacion.test.ts` | unitaria | interruptores y canales |
+| `server/driver/aislamiento.http.integration.test.ts` | integración HTTP contra PostgreSQL de pruebas | aislamiento, público, activación, canales, concurrencia, fotos (EXIF, HEIC, huérfanas), `locationDetails`, idiomas, límite de peticiones |
+| `src/modules/driver/driver.test.ts` | unitaria del frontend | borrador (caducidad, barrido, no mezclar), idiomas, decisiones |
+
+Total del módulo: **95 pruebas** (79 de servidor, de ellas 27 de integración
+por HTTP, y 16 del frontend), todas en verde.
+
+**Punta a punta, con emulación (Playwright)**:
+
+- servidor real contra la base de pruebas;
+- portal en iPhone 13 y Pixel 7: solo ubicación, datos completos con el GPS
+  denegado, modo sol, foto, catalán y 3G lenta;
+- componente real del operador: historial, solicitar con vista previa y revisión.
+
+---
+
+## 14. Compatibilidad y no regresión
+
+Comprobado, no supuesto:
+
+| Comprobación | Resultado |
+|---|---|
+| Rutas del módulo con `DRIVER_ACTIVO` sin definir | Misma respuesta que `main` (*fallback* SPA) en las tres rutas probadas |
+| Capturas del panel (`/`, `/conductor#…`, `/seguimiento/:token`, `/connect-pro`), `main` frente a la rama apagada | **Idénticas píxel a píxel**, y 0 peticiones al módulo |
+| Esquema con el módulo apagado | No se crean las tablas `driver_*` |
+| Suite completa, `main` (referencia, sin cambios) | 9288 pasan, 3 fallan: 2 de caja (*timeout* de PDF y Excel) y 1 de Self Storage (intermitente) |
+| Suite completa, esta rama | 9384 pasan, 2 fallan: las mismas 2 de caja |
+| Pruebas que pasan en `main` y no en la rama | **0** |
+
+Cambios fuera de `server/driver` y `src/*/driver`, todos inertes con el módulo apagado:
+
+- `server/index.ts`: montaje y esquema, condicionados a `DRIVER_ACTIVO`.
+- `server/eventlog/tipos.ts`: dos tipos nuevos en el vocabulario. Aditivo.
+- `src/components/TimelineAsistencia.tsx`: el color de esos dos tipos.
+- `src/App.tsx`, `RoadsideAssistanceView.tsx` y `connectpro/pages/FichaAsistencia.tsx`:
+  piezas condicionadas a `VITE_DRIVER_ACTIVO`.
+- `tsconfig.server.json`: añade `server/driver/**`.
+
+**Límite de la comprobación.** Las vistas del panel que exigen sesión no se han
+podido capturar en `main` frente a la rama: no hay Supabase en este entorno. Su
+equivalencia se apoya en que cada pieza nueva está detrás de `DRIVER_UI &&`.
+
+---
+
+## 15. Riesgos residuales y pendientes
+
+1. **Carga en 3G**: la primera carga del portal tarda unos 19 s en 3G
+   simulada, porque arrastra el *bundle* principal del panel. Propuesta: una
+   entrada de Vite propia para `/conductor` (HTML y JS mínimos). No se ha
+   hecho para no tocar la configuración de build común sin autorización.
+2. **Dispositivos físicos**: no probados. Falta una prueba con Safari real en
+   iPhone y con Chrome en Android, sobre todo de la cámara y del GPS.
+3. **HEIC**: rechazado. Si algún navegador lo manda tal cual, el conductor verá
+   el aviso y tendrá que usar «Hacer foto».
+4. **Assist sin taller**: con `DRIVER_ASSIST_TALLERES=<id>`, las asistencias sin
+   taller (hoy la mayoría, PR #871) quedan fuera salvo que se añada `sin`.
+5. **Seguimiento público de Assist**: mientras no se mergee el #868, lo que se
+   anote en `notes` se ve en el enlace de seguimiento. **Recomendación: no
+   activar Mobilink Driver en Assist hasta mergear el #868.**
+6. **WhatsApp**: hace falta la plantilla aprobada; hay un solo SID de plantilla (§12.2).
+7. **Conservación de fotos**: pendiente de decidir (§8).
+8. **Estado de entrega del mensaje**: no se consulta (§12.3).
+
+---
+
+## 16. Fase 2 (diseño, sin implementar)
+
+**Objetivo.** El conductor llama, el operador escribe su teléfono y le manda
+el enlace **sin crear antes la asistencia**. La asistencia se crea después,
+revisada y con los servicios de siempre.
+
+### ¿Sirve `driver_solicitudes`?
+
+Sí, sin un modelo paralelo de «presolicitudes». Cambios aditivos:
+
+- `expedienteId` pasa a admitir NULL. Hay que quitar el NOT NULL, lo que requiere
+  una migración versionada; es compatible porque solo se relaja.
+- Columna `origen`: `expediente` (Fase 1) o `llamada` (Fase 2).
+- Columna `expedienteCreadoId`: la asistencia que se creó a partir de ella.
+- El **tenant** se fija al crear la solicitud, a partir de la sesión del
+  operador (su taller o su centro). Nunca lo decide el conductor.
+- Permiso `crear` en la solicitud.
+
+### Flujo
+
+1. **Panel → «Nueva solicitud por teléfono»**: teléfono, idioma, preset (por
+   defecto ubicación + matrícula + incidencia). Se crea la solicitud con
+   `origen=llamada`.
+2. El conductor responde con el mismo portal y el mismo token.
+3. **Bandeja**: en la lista de activas de cada producto, marcada «Por validar»,
+   como en el boceto aprobado. No es una bandeja aparte.
+4. **Revisión**: los mismos campos con sus marcas. «Crear asistencia» llama al
+   **servicio de creación existente**:
+   - Assist: la misma lógica de `POST /api/roadside-assistances`, extraída a una
+     función sin cambiar su comportamiento;
+   - Central: la misma que `POST /assistances` del backoffice.
+   En los dos casos queda en **borrador o pendiente**, sin asignar proveedor ni
+   técnico: crear la solicitud **no** moviliza a nadie.
+5. Tras crearla, la solicitud pasa a `incorporada` con `expedienteCreadoId`.
+
+### Casos previstos
+
+| Caso | Tratamiento |
+|---|---|
+| Abandonadas | Caducan como hoy. A las 24 h salen de la bandeja; sus fotos, por el barrido de huérfanas |
+| Duplicadas | Al revisar, aviso si hay otra solicitud abierta o una asistencia activa con el mismo teléfono o la misma matrícula en las últimas 24 h, con opción de **vincular** en lugar de crear |
+| Identificar al cliente | Por el teléfono contra los clientes y contactos de Central (`connect_clients`, `connect_workshop_contacts`) y por el `solicitante` de Assist. Se **propone**; el operador confirma |
+| Identificar el vehículo | Por la matrícula contra la flota conocida (TyreControl `tc_vehiculos`, en solo lectura). Se propone |
+| Vincular a una asistencia existente | «Vincular a…»: la solicitud pasa a `origen=expediente` con ese `expedienteId` y sigue el flujo de la Fase 1 |
+| Conversión idempotente | `UNIQUE (expedienteCreadoId)` más un bloqueo `FOR UPDATE` de la solicitud: dos pulsaciones crean **una** asistencia |
+| Trazabilidad | `driver_eventos` (creada, respondida, convertida o vinculada) y `ASSISTANCE_CREATED` en el diario, con `via: mobilink_driver` |
+
+---
+
+## 17. Auditoría inicial (Fase 0)
+
+Resumen; el detalle está en el historial de este documento.
+
+- **Reutilizado**:
+  - el patrón de adaptadores (`dispatch/fuentes.ts`);
+  - el diario común (`eventlog`);
+  - el diseño de enlace seguro de las encuestas;
+  - el limitador de peticiones e `ipDe`;
+  - Twilio (`core/twilio.ts`);
+  - las guardas de cada producto;
+  - `getPublicAppBaseUrl`;
+  - la paleta de la casa.
+- **No reutilizado**:
+  - el `trackingToken`, porque no caduca, no se revoca y su seguimiento exponía la fila;
+  - la sesión global de captura de WhatsApp, que es una sola a la vez.
+- **Hallazgos de seguridad corregidos en PRs separados**:
+  - **#868**: el seguimiento y el informe públicos devolvían la fila completa → lista blanca.
+  - **#869**: el historial y otras 22 rutas de Central Pro no comprobaban el centro de control.
+  - **#870**: dos callbacks de estado de Twilio sin firma → firma en modo registro, con paso a exigir.
+  - **#871**: asistencias creadas sin taller → regla inequívoca y propuesta de regularización.
+
+---
+
+## 18. Decisiones tomadas sin aprobación expresa
+
+1. **Activación**: variables de entorno, ajuste por centro en `settings` y
+   lista de talleres. No `app_licencias`, que exigiría una migración (§2).
+2. **Interruptor del panel en build** (`VITE_DRIVER_ACTIVO`), además del del
+   servidor, para que apagado no salga ni una petición.
+3. **HEIC rechazado**, en lugar de guardarlo con sus metadatos.
+4. **Fotos a 2000 px en JPEG calidad 82**, sin EXIF.
+5. **Barrido de huérfanas** a los 7 días de caducar, cada 6 h.
+6. **Borrador**: caduca a las 24 h como mucho.
+7. **Campos nuevos**: carretera/km/sentido, tipo de vehículo, rueda simple o
+   gemela y zona peligrosa. El punto kilométrico va a `locationDetails` en
+   Central, el campo equivalente que ya existía.
+8. **Idioma no traducido** → 422 en el servidor; además, no se ofrece.
+9. **Envío real con un canal apagado** → 422, no se simula en silencio.
+10. **Expediente cerrado**: no se piden ni se incorporan datos.
+11. **Lo ya respondido no se revoca**: se revisa o se descarta campo a campo.

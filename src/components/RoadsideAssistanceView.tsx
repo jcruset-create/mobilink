@@ -95,6 +95,7 @@ import { filtrar as filtrarAsistencias, hayCriterios, operariosDe, SIN_OPERARIO 
 import SubcontratacionExterna from "./SubcontratacionExterna";
 import TimelineAsistencia from "./TimelineAsistencia";
 import DatosConductor from "./driver/DatosConductor";
+import { DRIVER_UI } from "../modules/driver/activo";
 import MovimientosFurgonetaModal from "./MovimientosFurgonetaModal";
 import KilometrosDelRastro from "./KilometrosDelRastro";
 import ExpedienteAdministrativo from "./ExpedienteAdministrativo";
@@ -3061,14 +3062,14 @@ export default function RoadsideAssistanceView({
                         Informe PDF
                       </button>
 
-                      <button
+                      {DRIVER_UI && <button
                         type="button"
                         onClick={() => setConductorDe(assistance)}
                         title="Pedir al conductor ubicación, matrícula, fotos… por un enlace (Mobilink Driver)"
                         className="inline-flex items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm font-bold text-amber-200 hover:bg-amber-500/20"
                       >
                         📲 Datos del conductor
-                      </button>
+                      </button>}
 
                       {assistance.webfleetVehicleId && (
                         <button
@@ -4075,7 +4076,7 @@ export default function RoadsideAssistanceView({
 
                 {/* Mobilink Driver: lo que el conductor manda por su enlace,
                     justo antes del historial donde queda anotado. */}
-                {editingAssistance && (
+                {DRIVER_UI && editingAssistance && (
                   <div className="md:col-span-2">
                     <DatosConductor sistema="assist" expedienteId={editingAssistance.id} />
                   </div>
@@ -4430,7 +4431,7 @@ export default function RoadsideAssistanceView({
         </div>
       )}
 
-      {conductorDe && (
+      {DRIVER_UI && conductorDe && (
         <div className="fixed inset-0 z-[1100] flex items-start justify-center overflow-y-auto bg-black/60 p-4" onClick={() => setConductorDe(null)}>
           <div className="w-full max-w-3xl" onClick={(e) => e.stopPropagation()}>
             <div className="mb-2 flex items-center justify-between text-slate-100">

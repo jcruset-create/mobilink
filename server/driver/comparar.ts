@@ -17,13 +17,14 @@
  * delante, y si ya no coincide con el del expediente se rechaza con 409.
  */
 
-import { type CampoDriver, type DatosRespuesta, type Ubicacion, valorLegible } from "./campos.ts";
+import { type CampoDriver, type DatosRespuesta, type PuntoCarretera, textoPuntoCarretera, type Ubicacion, valorLegible } from "./campos.ts";
 
 export type MarcaCampo = "confirmado" | "aportado" | "discrepancia" | "pendiente";
 
 /** Lo que el expediente ya sabe, en el mismo formato que la respuesta. */
 export type Conocidos = Partial<{
   ubicacion: { lat: number | null; lng: number | null; direccion: string | null };
+  puntoCarretera: PuntoCarretera | null;
   matricula: string | null;
   matriculaRemolque: string | null;
   nombreConductor: string | null;
@@ -41,7 +42,7 @@ export type FilaComparacion = {
 
 /** Campos que PUEDEN tener columna propia; cada adaptador dice cuáles tiene. El resto se anota. */
 export const CAMPOS_CON_COLUMNA: readonly CampoDriver[] = [
-  "ubicacion", "matricula", "matriculaRemolque", "nombreConductor", "telefonoContacto",
+  "ubicacion", "puntoCarretera", "matricula", "matriculaRemolque", "nombreConductor", "telefonoContacto",
 ];
 
 /** Distancia en metros entre dos puntos (haversine). */
@@ -69,6 +70,7 @@ export function actualLegible(campo: CampoDriver, c: Conocidos): string {
     if (u.lat != null && u.lng != null) partes.push(`${Number(u.lat).toFixed(5)}, ${Number(u.lng).toFixed(5)}`);
     return partes.join(" · ");
   }
+  if (campo === "puntoCarretera") return textoPuntoCarretera(c.puntoCarretera);
   const v = (c as Record<string, unknown>)[campo];
   return v == null ? "" : String(v);
 }
@@ -89,6 +91,11 @@ function marcaDe(campo: CampoDriver, c: Conocidos, aportado: unknown, columnas: 
     return "discrepancia";
   }
 
+  if (campo === "puntoCarretera") {
+    const a = textoPuntoCarretera(c.puntoCarretera);
+    if (!a) return "aportado";
+    return limpio(a) === limpio(textoPuntoCarretera(aportado as PuntoCarretera)) ? "confirmado" : "discrepancia";
+  }
   const actual = (c as Record<string, unknown>)[campo];
   if (actual == null || String(actual).trim() === "") return "aportado";
   if (campo === "nombreConductor") {
@@ -166,7 +173,7 @@ export function revisarDecisiones(
     if (d.accion === "corregir") {
       const valor = typeof d.valor === "string" ? d.valor.trim().slice(0, 300) : "";
       if (!valor) { errores.push({ campo: fila.campo, motivo: "valor_vacio" }); continue; }
-      if (fila.campo === "ubicacion" || fila.campo === "fotos") { errores.push({ campo: fila.campo, motivo: "no_corregible" }); continue; }
+      if (fila.campo === "ubicacion" || fila.campo === "fotos" || fila.campo === "puntoCarretera") { errores.push({ campo: fila.campo, motivo: "no_corregible" }); continue; }
     }
     const ahora = actualLegible(fila.campo, conocidosAhora);
     if (fila.tieneColumna && String(d.actualVisto ?? "") !== ahora) {

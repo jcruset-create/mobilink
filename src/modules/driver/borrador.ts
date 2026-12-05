@@ -9,6 +9,17 @@
  *     primer envío sí llegó y lo que se perdió fue la respuesta, el servidor
  *     contesta «ya lo tengo» en vez de duplicar o de dar error.
  *
+ * Y lo que NO se queda en un móvil que puede ser compartido (la cabina de un
+ * camión de flota la usan varios conductores):
+ *
+ *   · cada borrador caduca: a las 24 horas o cuando caduque el enlace, lo que
+ *     llegue antes. Al abrir el portal se barren los caducados de CUALQUIER
+ *     solicitud, no solo de la actual;
+ *   · al confirmarse el envío se borra en el acto;
+ *   · cada solicitud tiene su clave: no se mezclan;
+ *   · de las fotos solo se guarda el id que dio el servidor, no la imagen ni
+ *     el nombre del fichero.
+ *
  * Todo con try/catch: en modo privado o con el almacenamiento bloqueado el
  * portal funciona igual, solo que sin recuperar.
  */
@@ -18,12 +29,22 @@ export type Valores = Record<string, unknown>;
 export type Borrador = {
   valores: Valores;
   clave: string;
-  fotos: { id: number; nombre: string }[];
+  fotos: { id: number }[];
+  /** Cuándo deja de valer este borrador (ms). */
+  caducaAtMs: number;
 };
+
+const PREFIJO = "mobilink-driver:";
+export const VIDA_MAXIMA_MS = 24 * 3_600_000;
 
 /** La clave del borrador: un trozo del token, no el token entero. */
 export function claveAlmacen(token: string): string {
-  return `mobilink-driver:${token.slice(0, 12)}`;
+  return `${PREFIJO}${token.slice(0, 12)}`;
+}
+
+/** Hasta cuándo puede vivir un borrador de un enlace que caduca a esta hora. */
+export function caducidadBorrador(expiraEnlaceMs: number, ahoraMs = Date.now()): number {
+  return Math.min(ahoraMs + VIDA_MAXIMA_MS, expiraEnlaceMs);
 }
 
 export function nuevaClaveIdempotencia(): string {
@@ -32,24 +53,61 @@ export function nuevaClaveIdempotencia(): string {
   return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export function leerBorrador(token: string): Borrador | null {
+function parsear(raw: string | null, ahoraMs: number): Borrador | null {
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(claveAlmacen(token));
-    if (!raw) return null;
     const b = JSON.parse(raw);
     if (!b || typeof b !== "object" || typeof b.clave !== "string") return null;
-    return { valores: b.valores ?? {}, clave: b.clave, fotos: Array.isArray(b.fotos) ? b.fotos : [] };
+    if (typeof b.caducaAtMs !== "number" || b.caducaAtMs <= ahoraMs) return null;
+    return {
+      valores: b.valores && typeof b.valores === "object" ? b.valores : {},
+      clave: b.clave,
+      fotos: Array.isArray(b.fotos) ? b.fotos.filter((f: any) => Number.isInteger(f?.id)).map((f: any) => ({ id: f.id })) : [],
+      caducaAtMs: b.caducaAtMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function leerBorrador(token: string, ahoraMs = Date.now()): Borrador | null {
+  try {
+    const clave = claveAlmacen(token);
+    const b = parsear(localStorage.getItem(clave), ahoraMs);
+    // Caducado o ilegible: fuera, no se deja en el móvil.
+    if (!b) localStorage.removeItem(clave);
+    return b;
   } catch {
     return null;
   }
 }
 
 export function guardarBorrador(token: string, b: Borrador): void {
-  try { localStorage.setItem(claveAlmacen(token), JSON.stringify(b)); } catch { /* sin almacenamiento */ }
+  try {
+    localStorage.setItem(claveAlmacen(token), JSON.stringify({
+      valores: b.valores, clave: b.clave, fotos: b.fotos.map((f) => ({ id: f.id })), caducaAtMs: b.caducaAtMs,
+    }));
+  } catch { /* sin almacenamiento */ }
 }
 
 export function borrarBorrador(token: string): void {
   try { localStorage.removeItem(claveAlmacen(token)); } catch { /* sin almacenamiento */ }
+}
+
+/** Barre los borradores caducados de cualquier solicitud. Devuelve cuántos ha quitado. */
+export function barrerBorradores(ahoraMs = Date.now()): number {
+  let n = 0;
+  try {
+    const claves: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(PREFIJO)) claves.push(k);
+    }
+    for (const k of claves) {
+      if (!parsear(localStorage.getItem(k), ahoraMs)) { localStorage.removeItem(k); n++; }
+    }
+  } catch { /* sin almacenamiento */ }
+  return n;
 }
 
 /** Solo lo pedido y con contenido: el servidor ignoraría lo demás, pero mejor no mandarlo. */
@@ -62,6 +120,10 @@ export function datosAEnviar(campos: readonly string[], valores: Valores, fotos:
     }
     const v = valores[c];
     if (v == null || v === "") continue;
+    if (c === "puntoCarretera") {
+      const p = v as Record<string, unknown>;
+      if (!String(p.carretera ?? "").trim()) continue;
+    }
     out[c] = v;
   }
   return out;

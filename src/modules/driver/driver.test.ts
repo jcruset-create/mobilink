@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { claveAlmacen, datosAEnviar, guardarBorrador, leerBorrador, nuevaClaveIdempotencia, puedeEnviar } from "./borrador";
+import { barrerBorradores, caducidadBorrador, claveAlmacen, datosAEnviar, guardarBorrador, leerBorrador, nuevaClaveIdempotencia, puedeEnviar, VIDA_MAXIMA_MS } from "./borrador";
 import { decisionesParaEnviar, decisionInicial, presetDe, PRESETS, type Fila } from "./campos";
 import { direccion, IDIOMAS_ACTIVOS, idiomaValido, traductor } from "./i18n";
 
@@ -12,16 +12,43 @@ describe("borrador del conductor", () => {
       getItem: (k: string) => memoria.get(k) ?? null,
       setItem: (k: string, v: string) => void memoria.set(k, v),
       removeItem: (k: string) => void memoria.delete(k),
+      key: (i: number) => [...memoria.keys()][i] ?? null,
+      get length() { return memoria.size; },
     };
   });
 
   it("guarda y recupera con la MISMA clave de idempotencia", () => {
     const token = "A".repeat(43);
     const clave = nuevaClaveIdempotencia();
-    guardarBorrador(token, { valores: { matricula: "1234ABC" }, clave, fotos: [{ id: 3, nombre: "a.jpg" }] });
+    guardarBorrador(token, { valores: { matricula: "1234ABC" }, clave, fotos: [{ id: 3, nombre: "IMG_0001.jpg" } as any], caducaAtMs: Date.now() + 60_000 });
     const b = leerBorrador(token);
     expect(b?.clave).toBe(clave);
     expect(b?.valores).toEqual({ matricula: "1234ABC" });
+    // De las fotos, solo el id: el nombre del fichero no se queda en el móvil.
+    expect([...memoria.values()].join("")).not.toContain("IMG_0001");
+  });
+
+  it("caduca: a las 24 h o con el enlace, lo que llegue antes; caducado se borra al leer", () => {
+    expect(caducidadBorrador(Date.now() + 72 * 3_600_000, 1000)).toBe(1000 + VIDA_MAXIMA_MS);
+    expect(caducidadBorrador(5000, 1000)).toBe(5000);
+    const token = "D".repeat(43);
+    guardarBorrador(token, { valores: { a: 1 }, clave: "k", fotos: [], caducaAtMs: Date.now() - 1 });
+    expect(leerBorrador(token)).toBeNull();
+    expect(memoria.size).toBe(0);
+  });
+
+  it("al abrir se barren los caducados de OTRAS solicitudes, no los vigentes", () => {
+    guardarBorrador("E".repeat(43), { valores: {}, clave: "k1", fotos: [], caducaAtMs: Date.now() - 1 });
+    guardarBorrador("F".repeat(43), { valores: {}, clave: "k2", fotos: [], caducaAtMs: Date.now() + 60_000 });
+    memoria.set("otra-app", "no se toca");
+    expect(barrerBorradores()).toBe(1);
+    expect(leerBorrador("F".repeat(43))?.clave).toBe("k2");
+    expect(memoria.get("otra-app")).toBe("no se toca");
+  });
+
+  it("solicitudes distintas no se mezclan", () => {
+    guardarBorrador("G".repeat(43), { valores: { matricula: "G" }, clave: "kg", fotos: [], caducaAtMs: Date.now() + 60_000 });
+    expect(leerBorrador("H".repeat(43))).toBeNull();
   });
 
   it("la clave del almacén no lleva el token entero", () => {
@@ -32,7 +59,7 @@ describe("borrador del conductor", () => {
   it("sin almacenamiento disponible no rompe", () => {
     (globalThis as any).localStorage = { getItem: () => { throw new Error("bloqueado"); }, setItem: () => { throw new Error("x"); } };
     expect(leerBorrador("C".repeat(43))).toBeNull();
-    expect(() => guardarBorrador("C".repeat(43), { valores: {}, clave: "k", fotos: [] })).not.toThrow();
+    expect(() => guardarBorrador("C".repeat(43), { valores: {}, clave: "k", fotos: [], caducaAtMs: Date.now() + 1 })).not.toThrow();
   });
 
   it("claves de idempotencia distintas y con el formato que acepta el servidor", () => {

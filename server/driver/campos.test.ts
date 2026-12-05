@@ -106,3 +106,19 @@ describe("valorLegible", () => {
     expect(valorLegible("ubicacion", { lat: 41.1, lng: 1.2, precisionM: 8, direccion: null, fuente: "gps" })).toContain("GPS ±8 m");
   });
 });
+
+describe("campos estructurados nuevos", () => {
+  it("punto kilométrico: carretera normalizada, km con coma, sentido opcional", () => {
+    const r = validarRespuesta(["puntoCarretera"], { puntoCarretera: { carretera: " ap-7 ", km: "148,25", sentido: "Barcelona" } });
+    expect(r.ok && r.datos.puntoCarretera).toEqual({ carretera: "AP-7", km: 148.3, sentido: "Barcelona" });
+    expect(validarRespuesta(["puntoCarretera"], { puntoCarretera: { carretera: "AP-7", km: "9999" } }).ok).toBe(false);
+    expect(validarRespuesta(["puntoCarretera"], { puntoCarretera: { km: "12" } }).ok).toBe(false);
+    expect(valorLegible("puntoCarretera", { carretera: "AP-7", km: 148.3, sentido: "Barcelona" })).toBe("AP-7 · km 148,3 · sentido Barcelona");
+  });
+  it("tipo de vehículo, rueda y zona peligrosa: solo valores del catálogo", () => {
+    expect(validarRespuesta(["tipoVehiculo"], { tipoVehiculo: "tractora_semirremolque" }).ok).toBe(true);
+    expect(validarRespuesta(["tipoVehiculo"], { tipoVehiculo: "nave" }).ok).toBe(false);
+    expect(validarRespuesta(["ruedaGemela"], { ruedaGemela: "gemela" }).ok).toBe(true);
+    expect(validarRespuesta(["zonaPeligrosa"], { zonaPeligrosa: "no_se" }).ok).toBe(true);
+  });
+});
