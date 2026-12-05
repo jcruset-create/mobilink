@@ -76,6 +76,32 @@ function centroDe(req: { connectUser?: { role: string; controlCenterId: number |
  * Un id que no es un entero positivo se deja pasar: la ruta ya respondía a
  * eso como antes y aquí no hay nada que comprobar.
  */
+/**
+ * Guarda de las rutas que actúan sobre una ASIGNACIÓN por id (aceptar y
+ * rechazar): la asignación tiene que colgar de una asistencia de la central de
+ * quien llama. El superadministrador pasa; el usuario de proveedor
+ * (`provider_user`) también, porque a él ya se le comprueba la empresa.
+ */
+const asignacionDeMiCentro: RequestHandler = async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return next();
+    if ((req as { connectUser?: { role: string } }).connectUser?.role === "provider_user") return next();
+    const centro = centroDe(req);
+    if (centro == null) return next();
+    const r = await db.query(
+      `SELECT 1 FROM connect_assignments a JOIN connect_assistances ca ON ca.id = a."assistanceId"
+        WHERE a.id = $1 AND ca."controlCenterId" = $2`,
+      [id, centro],
+    );
+    if (!r.rows[0]) return err(res, 404, "not_found", "Asignación no encontrada");
+    next();
+  } catch (e: any) {
+    console.error("[Connect] asignacionDeMiCentro:", e?.message);
+    err(res, 500, "internal_error", "Error comprobando la asignación");
+  }
+};
+
 const deMiCentro: RequestHandler = async (req, res, next) => {
   try {
     const id = Number(req.params.id);
@@ -3630,7 +3656,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   // Aceptación telefónica / rechazo registrado por el operador
-  router.post("/assignments/:id/accept", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assignments/:id/accept", ...requireConnectRole("operator"), asignacionDeMiCentro, async (req, res) => {
     const u = req.connectUser!;
     try {
       await acceptAssignment(Number(req.params.id), `${u.name} (aceptación telefónica)`);
@@ -3639,7 +3665,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
     } catch (e: any) { return err(res, 409, "assignment_error", e?.message); }
   });
 
-  router.post("/assignments/:id/reject", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assignments/:id/reject", ...requireConnectRole("operator"), asignacionDeMiCentro, async (req, res) => {
     const u = req.connectUser!;
     const { reasonCode, comment } = req.body ?? {};
     if (!reasonCode) return err(res, 422, "validation_failed", "reasonCode es obligatorio");
@@ -3681,7 +3707,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
     res.json({ data: r.rows });
   });
 
-  router.post("/provider/offers/:id/accept", ...requireProviderUser(), async (req, res) => {
+  router.post("/provider/offers/:id/accept", ...requireProviderUser(), asignacionDeMiCentro, async (req, res) => {
     const u = req.connectUser!;
     const asg = await db.query(`SELECT "providerCompanyId" FROM connect_assignments WHERE id = $1`, [Number(req.params.id)]);
     if (!asg.rows[0]) return err(res, 404, "not_found", "Oferta no encontrada");
@@ -3695,7 +3721,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
     } catch (e: any) { return err(res, 409, "assignment_error", e?.message); }
   });
 
-  router.post("/provider/offers/:id/reject", ...requireProviderUser(), async (req, res) => {
+  router.post("/provider/offers/:id/reject", ...requireProviderUser(), asignacionDeMiCentro, async (req, res) => {
     const u = req.connectUser!;
     const { reasonCode, comment } = req.body ?? {};
     if (!reasonCode) return err(res, 422, "validation_failed", "El motivo de rechazo es obligatorio");
