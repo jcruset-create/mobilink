@@ -147,6 +147,7 @@ import { normalizarMatricula as normalizarMatriculaTc } from "./tyrecontrol/matr
 import { INSTRUCCION_PAIS, paisLeidoValido, paisParaGuardar } from "./matriculaPais.ts";
 import { horaCapturaValida, horaDeLaFirma } from "./horaCaptura.ts";
 import { hitosDeAsistencia, lineaDeTiempo, resumenMovimientos, ventanaDeAsistencia } from "./assist/movimientos.ts";
+import { routerAsistenciasSinTaller } from "./assist/asistenciasSinTaller.ts";
 import {
   detalleParaExcel, estadisticas as calcularEstadisticas, fichaCliente, filtrar as filtrarEstadisticas,
   nombreCliente, opcionesFiltros, porMes, type FilaEstadistica, type Filtros as FiltrosEstadistica,
@@ -6477,6 +6478,19 @@ app.patch("/api/assist-talleres/:id", requireSupervisorRole, async (req, res) =>
 });
 
 // Asignar (o quitar) el taller de un técnico
+// Revisión y asignación manual de asistencias sin taller (solo administradores).
+// No asigna nada sola: ver server/assist/asistenciasSinTaller.ts.
+app.use(routerAsistenciasSinTaller({
+  db,
+  requireAdmin: requireAdminRole,
+  quien: async (req) => {
+    const u = await getAssistPanelUser(req);
+    if (u) return { userId: u.userId, nombre: u.username, via: "sesion" };
+    return { userId: null, nombre: null, via: `rol ${(await getRoleFromRequestAsync(req)) ?? "?"}` };
+  },
+  empresaId: () => process.env.DEFAULT_EMPRESA_ID || "00000000-0000-4000-a000-000000000001",
+}));
+
 app.patch("/api/assist-talleres/tech/:name", requireSupervisorRole, async (req, res) => {
   try {
     const name = String(req.params.name);
