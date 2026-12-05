@@ -18,7 +18,7 @@ import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useM
 // El mapa (Leaflet) se descarga solo cuando hay posición que enseñar.
 const MapaUbicacion = lazy(() => import("../components/driver/MapaUbicacion"));
 
-import { API_BASE } from "../modules/workshopApi";
+import { API_BASE } from "../modules/driver/apiBase";
 import {
   barrerBorradores, borrarBorrador, caducidadBorrador, datosAEnviar, guardarBorrador, leerBorrador,
   nuevaClaveIdempotencia, puedeEnviar, type Valores,
