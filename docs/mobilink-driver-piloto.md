@@ -3,35 +3,106 @@
 > **Nada de esto se ha ejecutado en producción.** Es el procedimiento para
 > cuando se autorice. Envíos reales: **desactivados**.
 
-## 1. Entorno del piloto (sin afectar a ningún cliente)
+## 1. Entorno del piloto (Fase 1.3: sin tocar producción)
 
-El aislamiento del módulo es **por taller** (Assist) y **por central** (Central
-Pro). El piloto se hace en producción, pero sobre un taller o una central que no
-atiende a nadie:
+**Hoy no existe ningún entorno de pruebas accesible desde un móvil.** Lo
+comprobé el 05/12/2026:
 
-| Producto | Qué hace falta | Cómo |
-|---|---|---|
-| Assist | Un taller de pruebas en `assist_talleres` | Alta desde el panel de talleres, o con la migración manual de abajo. Las asistencias de prueba se crean en ese taller |
-| Central Pro | Una central de pruebas, o la única que hay con solo asistencias de prueba | `settings.mobilinkDriver.activo = true` solo en esa central |
-| Envío | Ninguno | Canal **«Copiar enlace»**. El operador pasa el enlace al móvil de pruebas a mano (correo propio, AirDrop, QR…) |
+- Render tiene un único servicio, el de producción (`render.yaml`, con
+  `autoDeploy` sobre `main`).
+- El procedimiento de staging (`scripts/staging/`) está escrito pero **nunca
+  se ha ejecutado** (`REGISTRO.md`).
+- Desde el entorno de Claude no se puede abrir un túnel público: el proxy lo
+  bloquea.
 
-```sql
--- MIGRACIÓN MANUAL (NO ejecutada). Taller de pruebas para el piloto.
-INSERT INTO assist_talleres (nombre, telefono, activo, "createdAtMs", "updatedAtMs")
-VALUES ('PRUEBAS Mobilink Driver', NULL, true,
-        (extract(epoch from now())*1000)::bigint, (extract(epoch from now())*1000)::bigint)
-RETURNING id;   -- ese id va a DRIVER_ASSIST_TALLERES
-```
+Dos requisitos condicionan las opciones:
 
-Hoy (05/12/2026) `assist_panel_users` está vacía y se entra al panel como
-superadministrador o con el token. Para crear asistencias **en el taller de
-pruebas**, el alta no deja elegir taller (PR #871). Por eso, en el piloto:
+- **HTTPS es obligatorio.** En el móvil, el GPS y la cámara solo funcionan
+  en una página segura. Una IP local con `http://` no sirve.
+- **El panel solo deja entrar con un usuario de Supabase.** Vale para Central
+  Pro (`supabase.auth.getUser`) y también para la lista de asistencias de
+  Assist (`sessionHeaders`), aunque el acceso clásico `/panel` deje entrar con
+  la contraseña. Y el acceso unificado (`/acceso`) necesita las tablas y
+  funciones de las migraciones de Supabase (`app_usuarios`,
+  `app_login_email`), que el arranque del servidor **no** crea.
 
-- o se le pone el taller a mano a la asistencia de prueba, con una migración
-  de una línea con su id;
-- o se usa `DRIVER_ASSIST_TALLERES=sin` **solo** mientras no haya ninguna
-  asistencia real sin taller abierta. **Hoy no es el caso**, así que no se
-  recomienda.
+### Alternativas (nada se ha contratado ni desplegado)
+
+| | A · Entorno de pruebas en la nube (**recomendada**) | B · En tu ordenador con túnel HTTPS | C · Producción con taller y central de prueba |
+|---|---|---|---|
+| Qué es | Proyecto **Supabase de pruebas** (base, usuarios y fotos) + **segundo servicio Render**, sin despliegue automático, sobre la rama del piloto | Servidor y Postgres en tu ordenador + túnel `cloudflared` (`https://…trycloudflare.com`) | Lo de §2 con un taller y una central «PRUEBAS» |
+| Toca producción | **No** | **No** | Sí (datos de prueba) |
+| Panel (Assist y Central) | Sí (usuario del Supabase de pruebas) | Solo con un Supabase de pruebas como el de A | Sí |
+| Coste | 0 € en planes gratuitos. **No he podido verificar los límites actuales de Render**: desde aquí no se llega a su web | 0 € | 0 € |
+| Inconvenientes | Hay que crear los dos servicios a mano. El plan gratuito de Render se duerme sin uso: el primer acceso tarda | El ordenador tiene que estar encendido. El túnel cambia de URL cada vez | **Descartada por ahora**: no se autoriza crear talleres ficticios en producción |
+| Reutiliza | Los controles de `scripts/staging` (marca `mobilink.entorno = 'pruebas'`) | Los mismos scripts del piloto | — |
+
+**Recomendación: A.** Es la única que prueba Assist y Central de verdad sin
+tocar producción. Usa el procedimiento de staging que ya existe
+(`scripts/staging/README.md`), porque **hace falta el esquema completo**:
+
+- **No basta** con una base vacía y el arranque del servidor. El arranque
+  crea las tablas del servidor (comprobado en local el 05/12/2026: base
+  nueva, arranque con el módulo encendido, semilla y circuito completo por
+  API), pero no las del acceso unificado. Sin ellas no se puede entrar al
+  panel.
+- El volcado **solo del esquema** de producción lo tiene que lanzar una
+  persona autorizada (`01-volcar-esquema.sh`). Yo no leo producción para
+  eso.
+
+### Preparación de A (una vez, cuando se autorice)
+
+Lo hace una persona con acceso a Supabase y Render. **Ninguna clave pasa por
+el chat.** Pasos 1 a 4 de `scripts/staging/REGISTRO.md` y luego lo propio del
+piloto:
+
+1. **Supabase → New project** (plan gratuito), por ejemplo
+   `mobilink-piloto`, con `pgcrypto` habilitada.
+2. Marcar y preparar la base con los scripts que ya existen:
+   - `00-inicializar-destino.sh`: marca `mobilink.entorno = 'pruebas'` y se
+     niega con producción;
+   - `01-volcar-esquema.sh`: **solo el esquema** de producción;
+   - `02-revisar-ddl.sh`;
+   - `03-levantar-staging.sh`.
+3. **Usuario de pruebas** (Supabase → Authentication → Add user):
+   - correo: `piloto@usuarios.sea`;
+   - contraseña: la que quieras **seguida de `#SEA`**. El acceso añade ese
+     sufijo (`claveInterna`), así que en `/acceso` se escribe sin él;
+   - «Auto confirm user»;
+   - apuntar su **UID**.
+4. **Supabase → Storage**: crear un bucket **privado** para las fotos.
+5. **Render → New → Web Service**, desde este repositorio:
+   - rama: la de integración del piloto;
+   - **Auto-Deploy: No**;
+   - plan gratuito;
+   - build `npm ci && npm run build`;
+   - arranque `npm start`.
+6. Variables del servicio de pruebas (nunca las de producción; la plantilla
+   base es `scripts/staging/variables-staging.env.example`):
+
+| Variable | Valor |
+|---|---|
+| `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Las del proyecto **de pruebas** |
+| `ADMIN_PASSWORD`, `ADMIN_TOKEN` | Valores **nuevos** |
+| `DRIVER_ACTIVO` | `1` |
+| `VITE_DRIVER_ACTIVO` | `1` |
+| `DRIVER_ASSIST_TALLERES` | El id que devuelve la semilla (paso 8). No cambia al resembrar |
+| `DRIVER_URL_PUBLICA` | `https://<servicio>.onrender.com`. **Sin ella, el enlace del conductor apunta al dominio de producción**, porque `*.onrender.com` se trata como interno (comprobado) |
+| `SUPABASE_DOCS_BUCKET` | El bucket privado del paso 4 |
+| `DRIVER_ENVIO_REAL`, Twilio, SMTP y demás integraciones | **Sin definir**. Sin credencial, cada integración se apaga sola |
+
+7. Desplegar a mano. El arranque completa las tablas del servidor.
+8. Sembrar los datos de prueba:
+   `psql "$DATABASE_URL" -v operador_uid=<UID del paso 3> -f scripts/piloto/semilla-piloto-driver.sql`.
+   - Se niega si la base no tiene la marca (comprobado).
+   - Crea el taller «PRUEBAS Mobilink Driver» y su asistencia «PRUEBAS
+     Conductor» (matrícula `0000PIL`, teléfono `000000000`, que no existe).
+   - Crea la central «PRUEBAS Mobilink Driver» con el módulo activado solo
+     para ella, y su asistencia.
+   - Da de alta el usuario `piloto`: superadministrador **de este entorno**,
+     y operador `cc_admin` de la central de pruebas.
+   - Devuelve el id del taller: ponerlo en `DRIVER_ASSIST_TALLERES` y
+     reiniciar.
 
 ## 2. Activación: qué hace falta para cada cosa
 
@@ -50,13 +121,10 @@ el bloque.
 
 ### Pasos del piloto
 
-1. Merge con todo apagado, cuando se autorice. No cambia nada.
-2. Crear el taller de pruebas y anotar su id.
-3. En Render: `DRIVER_ACTIVO=1`, `DRIVER_ASSIST_TALLERES=<id>` y
-   `VITE_DRIVER_ACTIVO=1`, y desplegar.
-4. Crear una asistencia de prueba en ese taller y una solicitud con «Copiar
-   enlace».
-5. Seguir el guion del §4 con un iPhone y un Android **físicos**.
+1. Preparar el entorno de pruebas A (§1). **Producción no se toca**: allí el
+   módulo sigue apagado aunque se mergee.
+2. Seguir la guía del §5 con un iPhone y un Android **físicos**, y marcar el
+   guion del §4.
 
 ## 3. Reversión (comprobada en pruebas)
 
@@ -126,3 +194,107 @@ modelo, versión del sistema y del navegador.
 
 Criterio para dar el piloto por bueno: las 26 filas en verde en los dos móviles,
 o anotada y aceptada cada excepción.
+
+## 5. Guía para probarlo personalmente desde el móvil
+
+Con el entorno A preparado (§1). Necesitas un ordenador para el panel y los
+dos móviles. **No sale ningún WhatsApp ni SMS**: el único canal es «Solo
+copiar enlace».
+
+**1. URL del entorno de pruebas.** `https://<servicio-piloto>.onrender.com`
+(el nombre que se le dé al servicio en Render). Si lleva un rato sin uso,
+tarda en despertar: la primera carga puede ser lenta, y no cuenta para la
+prueba de velocidad.
+
+**2. Entrar como operador.** En el ordenador, abrir la URL y entrar por
+**`/acceso`** con el usuario **`piloto`** y su contraseña, sin el `#SEA` (§1,
+paso 3).
+- **Assist**: desde el inicio, «Asistencias» → «Activas».
+- **Central Pro**: desde el inicio, Central. La central que verás es
+  «PRUEBAS Mobilink Driver».
+- El acceso clásico `/panel` con la contraseña de administrador **no sirve**:
+  la lista de asistencias exige la sesión de Supabase (comprobado en el
+  ensayo: da 401).
+
+**3. La asistencia de prueba.** Ya la crea la semilla: en Assist, la
+asistencia de **«PRUEBAS Conductor»** (matrícula `0000PIL`), y en Central, la
+de la central de pruebas. Para hacer más, crear una asistencia normal en
+Central de pruebas. En Assist, el alta no deja elegir taller (PR #871): una
+asistencia nueva no tendrá el taller de pruebas y el módulo no aparecerá en
+ella. Para más asistencias de Assist, se vuelve a ejecutar la semilla después
+de limpiar.
+
+**4. Pedir información al conductor.**
+- Assist: en la tarjeta de la asistencia, **«📲 Datos del conductor»**, o
+  dentro de la ficha, el bloque de Mobilink Driver. Luego **«Solicitar
+  información al conductor»**.
+- Central: ficha de la asistencia → pestaña **«Conductor»** → «Solicitar
+  información al conductor».
+- En **Canal**, «Solo copiar enlace». En **Qué pedir**, una de estas
+  combinaciones, una solicitud por prueba:
+  - solo ubicación;
+  - solo matrícula;
+  - solo fotos;
+  - todo junto (ubicación, matrícula, fotos y observaciones).
+- **«Crear enlace»**.
+
+**5. Copiar el enlace.** En la lista de solicitudes, **«Copiar enlace»**
+(cambia a «Copiado ✓»). El enlace empieza por la URL del entorno de pruebas.
+Si empieza por `mobilink-solutions.com`, falta `DRIVER_URL_PUBLICA`: **no lo
+abras** y avisa.
+
+**6. Abrirlo en el móvil.** Mándatelo a ti mismo por un canal que no sea el
+del módulo (correo propio, nota compartida, AirDrop, o un QR generado en el
+ordenador). Ábrelo en **Safari** (iPhone) o **Chrome** (Android), no dentro
+de la vista previa de otra app. En la solicitud completa, la ubicación se
+pide con «Usar mi ubicación (GPS)». En la de solo ubicación se busca sola y
+basta con «Enviar mi ubicación». Sigue el guion del §4 y anota modelo,
+versión del sistema y versión del navegador.
+
+**7. Comprobar los datos recibidos.** En el panel, en la solicitud,
+**«Revisar»**. Verás, dato a dato, lo que hay en la asistencia y lo que dice
+el conductor. Si no coinciden, elige «Aceptar», «Corregir» o «Descartar».
+Luego **«Incorporar a la asistencia»**. Comprueba que la asistencia se ha
+actualizado, que el historial lo anota y que las fotos se ven, y descarga una
+para ver que no lleva EXIF ni GPS.
+
+**8. Cerrar y borrar los datos de prueba.**
+- Durante la prueba: **«Revocar»** deja sin validez un enlace en el acto.
+- Al terminar, desde el ordenador con acceso a la base de pruebas:
+  `psql "$DATABASE_URL" -f scripts/piloto/limpiar-piloto-driver.sql`.
+  - Borra las asistencias y el operador de Central de pruebas, y todas sus
+    solicitudes, respuestas, fotos registradas y eventos.
+  - **Desactiva** la central de pruebas en vez de borrarla, porque el
+    servidor le cuelga filas en otras 25 tablas.
+  - **Conserva** el taller de pruebas, para que su id no cambie.
+  - Se niega si la base no está marcada como de pruebas.
+- Para volver a empezar, se repite la semilla (§1, paso 8).
+- Para cerrar el entorno entero: suspender el servicio de Render y pausar o
+  borrar el proyecto de Supabase de pruebas.
+
+### Ensayo de esta guía (05/12/2026, en emulación)
+
+Base local nueva y marcada como de pruebas, semilla, servidor con el módulo
+encendido (`DRIVER_ASSIST_TALLERES` = taller de pruebas) y panel compilado
+con `VITE_DRIVER_ACTIVO=1`.
+
+| Paso | Resultado |
+|---|---|
+| Semilla sin la marca de pruebas | **Se niega**, sin escribir nada |
+| Semilla con la marca, dos veces | Crea taller, asistencias, central activada y operador. La segunda vez no duplica nada |
+| Error a mitad de la semilla | Se deshace entera (es una transacción) |
+| 2 · Entrar | `/panel` con contraseña entra, pero la lista de asistencias da **401** sin sesión de Supabase. Por eso la guía usa `/acceso` |
+| 4 · Solicitudes con «copiar» | Solo ubicación, solo matrícula, solo fotos y completa: las cuatro creadas |
+| Canal WhatsApp con el teléfono `000000000` | Rechazado: no sale nada |
+| Asistencia de otro taller | 404: el módulo no aparece |
+| 5 · Enlace | Sin `DRIVER_URL_PUBLICA`, `https://mobilink-solutions.com/conductor`: **producción**. Con ella, el del entorno de pruebas |
+| 6 · Conductor (iPhone 13 emulado) | Las cuatro solicitudes llegan a «Datos recibidos». En la completa: GPS, matrícula corregida, una foto de 3000 × 2000 con EXIF y observaciones |
+| 7 · Revisión e incorporación (por API, la misma que usa el panel) | La revisión marca las discrepancias de matrícula y ubicación. Al incorporar, la asistencia queda con `1234PIL` y la posición. La foto descargada mide **2000 px y no lleva EXIF** |
+| 8 · Limpieza y resiembra | Borra solicitudes, asistencias y operador, desactiva la central y conserva el taller. La resiembra la reactiva con el mismo id de taller |
+
+**No ensayado:**
+- el acceso por `/acceso` y la pantalla de Central, porque necesitan el
+  Supabase de pruebas;
+- cualquier prueba en un móvil físico.
+
+Eso es justo lo que queda para la prueba personal.

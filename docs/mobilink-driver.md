@@ -60,6 +60,7 @@ de pruebas.
 | Talleres de Assist | `DRIVER_ASSIST_TALLERES` = ids separados por comas, `sin` (asistencias sin taller) o `todos` | vacío, ninguno | Fuera de la lista: 404 en el panel y los enlaces dejan de valer. |
 | Centrales de Central Pro | `connect_control_centers.settings.mobilinkDriver.activo = true` (mismo sitio y misma forma que `assistMirror`) | sin ajuste, apagado | Igual que arriba, por centro de control. |
 | Envío real | `DRIVER_ENVIO_REAL=1` | apagado | Apagado: todo se simula y el panel lo dice. |
+| URL del enlace (solo entornos de pruebas) | `DRIVER_URL_PUBLICA=https://…` | sin definir | Sin definir, el enlace sale de la URL pública de siempre. En un entorno de pruebas en `*.onrender.com` hace falta: si no, el enlace apuntaría al dominio de producción. Solo lo lee el enlace del conductor; solo https. |
 | Canal WhatsApp / SMS | `DRIVER_CANAL_WHATSAPP=1` / `DRIVER_CANAL_SMS=1` | apagados | Con el envío real encendido y el canal apagado: 422, no se finge el envío. |
 | Canal por central | `settings.mobilinkDriver.whatsapp/sms = false` | encendidos (manda el general) | Apaga un canal solo para esa central. |
 
