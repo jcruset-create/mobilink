@@ -7,7 +7,7 @@
  */
 
 import crypto from "node:crypto";
-import { Router, json, type Request, type Response } from "express";
+import { Router, json, type Request, type RequestHandler, type Response } from "express";
 import multer from "multer";
 import sharp from "sharp";
 import db from "../db.ts";
@@ -63,6 +63,36 @@ function centroDe(req: { connectUser?: { role: string; controlCenterId: number |
   if (!u || u.role === "superadmin") return null;
   return u.controlCenterId;
 }
+
+/**
+ * Guarda para toda ruta que actúa sobre UNA asistencia por su id.
+ *
+ * Aplica la misma regla que ya usaba la ficha (`GET /assistances/:id`): el
+ * superadministrador atraviesa centros (`centroDe` = null) y el resto solo
+ * llega a las asistencias de su centro. Lo que no es suyo es 404, no 403:
+ * no se confirma que exista.
+ *
+ * Va DESPUÉS de `requireConnectRole`, que es quien deja `req.connectUser`.
+ * Un id que no es un entero positivo se deja pasar: la ruta ya respondía a
+ * eso como antes y aquí no hay nada que comprobar.
+ */
+const deMiCentro: RequestHandler = async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return next();
+    const centro = centroDe(req);
+    if (centro == null) return next();
+    const r = await db.query(
+      `SELECT 1 FROM connect_assistances WHERE id = $1 AND "controlCenterId" = $2`,
+      [id, centro],
+    );
+    if (!r.rows[0]) return err(res, 404, "not_found", "Asistencia no encontrada");
+    next();
+  } catch (e: any) {
+    console.error("[Connect] deMiCentro:", e?.message);
+    err(res, 500, "internal_error", "Error comprobando la asistencia");
+  }
+};
 
 /**
  * El centro sobre el que se está operando, para las rutas que necesitan uno
@@ -2305,7 +2335,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
     res.json(r.rows[0]);
   });
 
-  router.get("/assistances/:id/timeline", ...requireConnectRole("analyst"), async (req, res) => {
+  router.get("/assistances/:id/timeline", ...requireConnectRole("analyst"), deMiCentro, async (req, res) => {
     const r = await db.query(
       `SELECT * FROM connect_status_history WHERE "assistanceId" = $1 ORDER BY id`,
       [Number(req.params.id)],
