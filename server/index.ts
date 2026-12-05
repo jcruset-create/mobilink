@@ -1,3 +1,7 @@
+// PRIMERO: en el entorno de pruebas (MOBILINK_ENTORNO=staging) corta toda
+// conexión saliente real antes de que se cargue ningún cliente externo. En
+// producción no hace nada. Ver core/entornoPruebas.ts.
+import { comprobarMarcaDePruebas } from "./core/entornoPruebas.ts";
 import dotenv from "dotenv";
 dotenv.config();
 import express from "express";
@@ -24900,6 +24904,10 @@ async function prepararEsquema(nombre: string, fn: () => Promise<void>): Promise
 }
 
 initDb()
+  // Red de seguridad del entorno de pruebas: si la base está marcada como de
+  // pruebas, se corta lo saliente aunque falte MOBILINK_ENTORNO. En producción
+  // la base no tiene esa marca y esto solo hace una lectura.
+  .then(() => comprobarMarcaDePruebas((sql) => db.query(sql)))
   // Taller: las tablas de mantenimiento, las de usuarios del panel y las
   // plantillas de serie. Va la primera porque no depende de nadie y porque
   // los manejadores ya no las preparan por su cuenta.
