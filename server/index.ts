@@ -25,6 +25,7 @@ import {
   telefonoDeTecnicoParaCliente,
 } from "./core/telefonoEmpresa.ts";
 import { fallaAlFirmar, firmarEnFilas, firmarUrls } from "./core/fotosFirmadas.ts";
+import { asistenciaParaInforme, asistenciaParaSeguimiento, ficherosParaSeguimiento } from "./core/seguimientoPublico.ts";
 import { descargarMedioTwilio, rescatarMedioDeTwilio } from "./core/medioTwilio.ts";
 import { elegirPosicion, horaWebfleet, type PosicionElegida } from "./core/posicionDoble.ts";
 import { crearCacheEta, ESTADOS_ETA_ESTIMADA, type EtaEstimada } from "./core/etaEstimada.ts";
@@ -7313,7 +7314,8 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
     }
 
     res.json({
-      assistance,
+      // Lista blanca: solo lo que pinta la página pública (core/seguimientoPublico.ts).
+      assistance: asistenciaParaSeguimiento(assistance as Record<string, unknown>),
       vanPlate,
       vanMarca,
       vanModelo,
@@ -7326,7 +7328,7 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
         createdAtMs: Number(e.createdAtMs),
       })),
       // Las del seguimiento también firmadas: es la página que ve el cliente.
-      files: (await firmarEnFilas(filesResult.rows)).map((f: any) => ({
+      files: (await firmarEnFilas(ficherosParaSeguimiento(filesResult.rows))).map((f: any) => ({
         id: Number(f.id),
         kind: f.kind,
         url: f.url,
@@ -7401,7 +7403,8 @@ app.get("/api/roadside-report/:token", async (req, res) => {
     ]);
 
     res.json({
-      assistance,
+      // Lista blanca: solo lo que pinta el informe público (core/seguimientoPublico.ts).
+      assistance: asistenciaParaInforme(assistance as Record<string, unknown>),
       events: eventsResult.rows.map((e: any) => ({
         status: e.status,
         createdAtMs: Number(e.createdAtMs),
