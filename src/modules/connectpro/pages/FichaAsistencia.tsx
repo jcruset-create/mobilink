@@ -16,6 +16,8 @@ import BackOfficeTab from "../components/BackOfficeTab";
 import VehiculoTab from "../components/VehiculoTab";
 import TarificacionTab from "../components/TarificacionTab";
 import SubcontratacionTab from "../components/SubcontratacionTab";
+import DatosConductor from "../../../components/driver/DatosConductor";
+import { DRIVER_UI } from "../../driver/activo";
 import { ASSISTANCE_STATUS_LABELS, ASSISTANCE_STATUS_STYLES, fmtDateTime, fmtImporte } from "../types";
 
 type Detail = {
@@ -56,7 +58,9 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
 // «Subcontratación» va detrás de «Asignación» porque es la misma pregunta
 // —a quién se le da este servicio— cuando la respuesta está fuera de la red
 // propia.
-const TABS = ["Resumen", "Back office", "Asignación", "Subcontratación", "Seguimiento", "Comunicaciones", "Tarificación", "Solicitante", "Vehículo", "Ubicación", "Timeline"] as const;
+const TODAS_LAS_TABS = ["Resumen", "Back office", "Asignación", "Subcontratación", "Seguimiento", "Comunicaciones", "Conductor", "Tarificación", "Solicitante", "Vehículo", "Ubicación", "Timeline"] as const;
+// «Conductor» (Mobilink Driver) solo con VITE_DRIVER_ACTIVO=1; apagado, las pestañas son las de siempre.
+const TABS = TODAS_LAS_TABS.filter((t) => DRIVER_UI || t !== "Conductor");
 
 export default function FichaAsistencia() {
   const { id } = useParams();
@@ -300,6 +304,9 @@ export default function FichaAsistencia() {
               )}
             </div>
           </div>
+        )}
+        {DRIVER_UI && tab === "Conductor" && (
+          <DatosConductor sistema="central" expedienteId={a.id} puedeOperar={canOperate} onIncorporado={load} />
         )}
         {tab === "Solicitante" && (
           <div>
