@@ -513,6 +513,31 @@ equivalencia se apoya en que cada pieza nueva está detrás de `DRIVER_UI &&`.
 
 ---
 
+### Fallos preexistentes de caja (no se tocan)
+
+`server/cash/cash.integration.test.ts`, el bloque «ingresos bancarios»:
+- «posición global: la caja más lo pendiente de ingresar, pieza a pieza»;
+- «posición global en PDF: las mismas cifras que la pantalla…»;
+- «posición global en Excel: las mismas cifras…».
+
+Las tres se quedan sin tiempo (límite de 5 s por prueba).
+
+- **Fallan igual en `main` puro**: comprobado el 05/12/2026 ejecutando solo
+  ese fichero sobre `origin/main` (3 fallan, 251 pasan).
+- Ni Mobilink Driver ni los PR de seguridad tocan `server/cash`.
+- Lo más probable es la base de pruebas: acumula datos de ejecuciones
+  anteriores y esas consultas recorren todas las cajas. **No se ha
+  investigado ni modificado** el módulo de caja: queda para su responsable.
+
+**Integración conjunta de la Fase 1.3** (05/12/2026, local, sin subir): main +
+#868 + #869 + #875 + #876 + #871 + #873 + #870 + #867 + #872 + #874.
+- Solo dos conflictos, de líneas `import` en `server/index.ts`. Se
+  conservaron las dos.
+- Tipos del panel y del servidor, build apagado (sin `conductor.html`) y
+  build encendido (con él): en verde.
+- **Suite completa: 9482 pasan, 3 fallan** (las tres de caja de arriba) y 54
+  se omiten.
+
 ## 15. Riesgos residuales y pendientes
 
 1. **Carga en 3G**: resuelta en el PR **#872** (entrada propia, 336 kB en lugar
