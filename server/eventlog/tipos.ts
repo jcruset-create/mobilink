@@ -4,7 +4,7 @@
  * ── Por qué son DOS vocabularios y no uno ───────────────────────────────────
  *
  * Ya existía uno: los 13 eventos estándar de `dispatch/estados.ts`, que son los
- * que viajan por el cable entre sistemas. Éste es más largo (21) y NO lo
+ * que viajan por el cable entre sistemas. Éste es más largo (23) y NO lo
  * sustituye, porque no sirven para lo mismo:
  *
  *   · El del cable es un contrato con otra empresa. Cada evento que se añade
@@ -32,6 +32,9 @@ export const TIPOS_EVENTO = [
   "ASSISTANCE_ACCEPTED",
   "ASSISTANCE_REJECTED",
   "INFORMATION_REQUESTED",
+  // Mobilink Driver: el conductor contesta por su enlace y la central decide
+  "DRIVER_INFO_RECEIVED",
+  "DRIVER_INFO_INCORPORATED",
   // Operativa
   "PROVIDER_ASSIGNED",
   "EN_ROUTE",
@@ -139,6 +142,8 @@ export const ETIQUETA: Record<TipoEvento, string> = {
   ASSISTANCE_ACCEPTED: "Aceptada",
   ASSISTANCE_REJECTED: "Rechazada",
   INFORMATION_REQUESTED: "Piden información",
+  DRIVER_INFO_RECEIVED: "Datos recibidos del conductor",
+  DRIVER_INFO_INCORPORATED: "Datos del conductor incorporados",
   PROVIDER_ASSIGNED: "Proveedor asignado",
   EN_ROUTE: "En camino",
   ON_SITE: "En la ubicación",

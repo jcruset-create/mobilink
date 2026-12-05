@@ -38,6 +38,7 @@
     "server/assist/asistenciasSinTaller.ts",
     "server/assist/asistenciasSinTaller.http.integration.test.ts",
     "server/dispatch/**/*.ts",
+    "server/driver/**/*.ts",
     "server/acuerdos/**/*.ts",
     "server/enrutado/**/*.ts",
     "server/tyrecontrol/**/*.ts",
