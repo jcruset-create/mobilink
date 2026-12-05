@@ -2138,7 +2138,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
    * Una sola consulta sirve las cinco pestañas, resumen incluido: filtrar por
    * cola en el servidor obligaría a repetirla al cambiar de pestaña.
    */
-  router.get("/assistances/queues", ...requireConnectRole("operator"), async (_req, res) => {
+  router.get("/assistances/queues", ...requireConnectRole("operator"), async (req, res) => {
     const now = Date.now();
     const r = await db.query(
       `SELECT ca.id, ca.uuid, ca.status, ca.priority, ca."serviceType", ca.address,
@@ -2172,8 +2172,11 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
             WHERE "assistanceId" = ca.id AND status = 'sent' ORDER BY id DESC LIMIT 1
          ) asg ON true
         WHERE ca.status <> ALL ($1::text[])
+          -- Solo las de la central de quien pregunta; el superadministrador
+          -- (centroDe = null) ve todas, como hasta ahora. Igual que /control-center.
+          AND ($2::int IS NULL OR ca."controlCenterId" = $2)
         ORDER BY ca."createdAtMs" ASC`,
-      [ESTADOS_CERRADOS],
+      [ESTADOS_CERRADOS, centroDe(req)],
     );
     const data = r.rows.map((a: any) => ({ ...a, ...clasificarCola(a, now) }));
     res.json({ data, generatedAtMs: now });
