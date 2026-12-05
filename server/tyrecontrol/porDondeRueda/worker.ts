@@ -98,9 +98,14 @@ export async function tickPorDondeRueda(ahora = new Date(), forzar = false): Pro
     let errorMapa: string | null = null;
     for (const p of cola) {
       try {
-        const r = await analizarDia(p.empresa_id, p.vehiculo_id, p.fecha, { esperaMs: ESPERA_CUPO_MS });
+        // Si un día se queda esperando mapa (Overpass no contesta), los demás
+        // siguen, pero ya sin pedir trozos nuevos: los que tienen su mapa
+        // cargado se hacen, y el que no, a la próxima vuelta. Antes se paraba
+        // la vuelta entera y un solo día bloqueaba a todos (05/12/2026).
+        const r = await analizarDia(p.empresa_id, p.vehiculo_id, p.fecha,
+          { esperaMs: ESPERA_CUPO_MS, ...(errorMapa ? { topeTeselas: 0 } : {}) });
         cuenta[r.estado] += 1;
-        if (r.estado === "mapa_pendiente") { errorMapa = r.error; break; } // el mapa sigue en la próxima vuelta
+        if (r.estado === "mapa_pendiente") errorMapa ??= r.error;
       } catch (e) {
         if (e instanceof ErrorRitmo) break; // sin cupo: a la próxima hora
         cuenta.error += 1;
