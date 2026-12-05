@@ -38,11 +38,29 @@ Capturas de `/seguimiento/:token` y `/informe/:token` con el servidor de
 
 ## Pendiente de autorización (no se ha tocado)
 
-1. **`customerPhone` en el seguimiento.** La página lo usa para el botón
-   «Llamar», que llama al teléfono del cliente, es decir, al de quien abre el
-   enlace. Quitarlo hace desaparecer ese botón. Alternativa propuesta: que el
-   botón llame al técnico (`techPhone`, que ya viene en la respuesta) o al
-   teléfono de la central.
+1. **El botón «Llamar» del seguimiento** (actualizado en la Fase 1.2).
+
+   **Situación.** Marcaba `customerPhone`, el teléfono del propio cliente,
+   es decir, el de quien abre el enlace. La página ya tiene otro botón,
+   «Llamar al técnico», con política aprobada: teléfono de empresa o del
+   taller, nunca el personal (`core/telefonoEmpresa.ts`).
+
+   **Cambio.** El botón marca `telefonoAtencion`, que es:
+   - el teléfono del **taller** de la asistencia (`assist_talleres.telefono`),
+     un número de empresa;
+   - si no hay ninguno, el de siempre.
+
+   **Impacto hoy: ninguno.** Consulta de producción del 05/12/2026: ningún
+   taller tiene teléfono (0 de 2), así que el botón marca lo mismo que antes.
+   Comprobado por HTTP: con teléfono de taller devuelve el del taller; sin
+   él, el de siempre.
+
+   **Pendiente de autorización.**
+   - Rellenar el teléfono de cada taller (panel de talleres).
+   - Decidir si, sin teléfono de taller, el botón debe desaparecer en lugar
+     de marcar `customerPhone`.
+   - Después, quitar `customerPhone` de la lista blanca.
+
 2. **Adjuntos del informe público.** Se siguen listando todos, sin firmar la
    URL. El informe es para el cliente y puede llevar el albarán. Propuesta:
    firmarlos como en el seguimiento y filtrar los audios.

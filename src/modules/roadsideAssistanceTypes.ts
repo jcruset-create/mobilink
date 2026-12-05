@@ -247,6 +247,8 @@ export type RoadsideTrackingResponse = {
   workshop?: { lat: number; lng: number } | null;
   /** Teléfono del técnico asignado (para que el cliente pueda llamarle). */
   techPhone?: string | null;
+  /** A quién llama el botón «Llamar»: el taller si tiene teléfono; si no, el de siempre. */
+  telefonoAtencion?: string | null;
   events: Array<{
     status: RoadsideAssistanceStatus;
     createdAtMs: number;

@@ -25,7 +25,7 @@ import {
   telefonoDeTecnicoParaCliente,
 } from "./core/telefonoEmpresa.ts";
 import { fallaAlFirmar, firmarEnFilas, firmarUrls } from "./core/fotosFirmadas.ts";
-import { asistenciaParaInforme, asistenciaParaSeguimiento, ficherosParaSeguimiento } from "./core/seguimientoPublico.ts";
+import { asistenciaParaInforme, asistenciaParaSeguimiento, ficherosParaSeguimiento, telefonoDeAtencion } from "./core/seguimientoPublico.ts";
 import { descargarMedioTwilio, rescatarMedioDeTwilio } from "./core/medioTwilio.ts";
 import { elegirPosicion, horaWebfleet, type PosicionElegida } from "./core/posicionDoble.ts";
 import { crearCacheEta, ESTADOS_ETA_ESTIMADA, type EtaEstimada } from "./core/etaEstimada.ts";
@@ -7283,6 +7283,17 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
       vanModelo = vp?.rows[0]?.modelo ?? null;
     } catch { /* sin datos de furgoneta */ }
 
+    // Teléfono para el botón «Llamar»: el del taller de la asistencia si lo
+    // tiene; si no, el de siempre (ver core/seguimientoPublico.ts).
+    let telefonoTaller: string | null = null;
+    const tallerDeLaAsistencia = assistanceResult.rows[0].tallerId;
+    if (tallerDeLaAsistencia != null) {
+      try {
+        const t = await db.query(`SELECT telefono FROM assist_talleres WHERE id = $1`, [tallerDeLaAsistencia]);
+        telefonoTaller = t.rows[0]?.telefono ?? null;
+      } catch { /* sin teléfono de taller */ }
+    }
+
     // Coordenadas del taller (destino en vuelta al taller)
     let workshop: { lat: number; lng: number } | null = null;
     try {
@@ -7321,6 +7332,7 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
       vanModelo,
       workshop,
       techPhone,
+      telefonoAtencion: telefonoDeAtencion(telefonoTaller, assistance.customerPhone),
       ruta: rutaPendiente,
       recorrido,
       events: eventsResult.rows.map((e: any) => ({

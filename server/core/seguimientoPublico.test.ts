@@ -142,3 +142,16 @@ describe("index.ts pasa por la lista blanca", () => {
     expect(c).not.toMatch(/res\.json\(\{\s*assistance\s*,/);
   });
 });
+
+describe("teléfono del botón «Llamar»", () => {
+  it("el del taller si está configurado", async () => {
+    const { telefonoDeAtencion } = await import("./seguimientoPublico.ts");
+    expect(telefonoDeAtencion("977 000 000", "600111222")).toBe("977 000 000");
+  });
+  it("sin teléfono de taller, el de siempre (no cambia nada hasta configurarlo)", async () => {
+    const { telefonoDeAtencion } = await import("./seguimientoPublico.ts");
+    expect(telefonoDeAtencion(null, "600111222")).toBe("600111222");
+    expect(telefonoDeAtencion("  ", "600111222")).toBe("600111222");
+    expect(telefonoDeAtencion(null, "")).toBeNull();
+  });
+});

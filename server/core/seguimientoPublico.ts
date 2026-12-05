@@ -87,6 +87,27 @@ function escoger<K extends string>(fila: Record<string, unknown>, campos: readon
   return out;
 }
 
+/**
+ * El teléfono al que llama el botón «Llamar» del seguimiento.
+ *
+ * Antes era siempre `customerPhone`: el teléfono del propio cliente, es decir,
+ * de quien abre el enlace. Lo que el cliente necesita es a quién llamar.
+ * Orden:
+ *
+ *   1. El teléfono del TALLER de la asistencia (`assist_talleres.telefono`),
+ *      un número de empresa pensado para atender.
+ *   2. Si no hay ninguno configurado, el de siempre (`customerPhone`), para no
+ *      cambiar nada hasta que se configure. Hoy (05/12/2026) ningún taller
+ *      tiene teléfono, así que el botón sigue igual que antes.
+ *
+ * El teléfono del técnico NO va aquí: ya tiene su propio botón con su propia
+ * política (empresa o taller, nunca el personal; `core/telefonoEmpresa.ts`).
+ */
+export function telefonoDeAtencion(telefonoTaller: unknown, customerPhone: unknown): string | null {
+  const limpio = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  return limpio(telefonoTaller) ?? limpio(customerPhone);
+}
+
 export function asistenciaParaSeguimiento(fila: Record<string, unknown>) {
   return escoger(fila, CAMPOS_SEGUIMIENTO);
 }

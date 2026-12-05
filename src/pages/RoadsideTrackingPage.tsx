@@ -606,9 +606,9 @@ export default function RoadsideTrackingPage() {
                 </a>
               )}
 
-              {assistance.customerPhone && (
+              {(data?.telefonoAtencion ?? assistance.customerPhone) && (
                 <a
-                  href={`tel:${assistance.customerPhone}`}
+                  href={`tel:${data?.telefonoAtencion ?? assistance.customerPhone}`}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-black text-slate-700 hover:bg-slate-50"
                 >
                   <Phone className="h-4 w-4" />
