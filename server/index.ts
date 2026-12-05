@@ -27,6 +27,7 @@ import {
 import { fallaAlFirmar, firmarEnFilas, firmarUrls } from "./core/fotosFirmadas.ts";
 import { asistenciaParaInforme, asistenciaParaSeguimiento, ficherosParaSeguimiento, telefonoDeAtencion } from "./core/seguimientoPublico.ts";
 import { tallerAlCrear } from "./assist/tallerAlCrear.ts";
+import { firmaTwilioEnEstado } from "./core/firmaCallbackEstado.ts";
 import { descargarMedioTwilio, rescatarMedioDeTwilio } from "./core/medioTwilio.ts";
 import { elegirPosicion, horaWebfleet, type PosicionElegida } from "./core/posicionDoble.ts";
 import { crearCacheEta, ESTADOS_ETA_ESTIMADA, type EtaEstimada } from "./core/etaEstimada.ts";
@@ -19202,6 +19203,8 @@ app.post(
 app.post(
   "/api/whatsapp/status",
   express.urlencoded({ extended: false }),
+  // Firma de Twilio: hoy solo se registra; con TWILIO_FIRMA_ESTADO=exigir, 403.
+  firmaTwilioEnEstado("/api/whatsapp/status", "estado de WhatsApp (asistencias/citas)"),
   async (req, res) => {
     try {
       const { MessageSid, MessageStatus, ErrorCode } = req.body;
@@ -23738,6 +23741,8 @@ async function procesarAvisosDiariosRecobros(hoy: string) {
 app.post(
   "/api/administracion/whatsapp-status",
   express.urlencoded({ extended: false }),
+  // Firma de Twilio: hoy solo se registra; con TWILIO_FIRMA_ESTADO=exigir, 403.
+  firmaTwilioEnEstado("/api/administracion/whatsapp-status", "estado de WhatsApp (recobros)"),
   async (req, res) => {
     try {
       const sid = String(req.body?.MessageSid || "").trim();
