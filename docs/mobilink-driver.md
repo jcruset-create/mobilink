@@ -246,7 +246,10 @@ Una fila por punto revisado. Junto a cada uno, la prueba que lo cubre:
   - **Alternativa en servidor, no incorporada**: `heic-convert`/`libheif-js`
     (libheif en WebAssembly, unos 2–3 MB, sin binarios nativos). Permitiría
     aceptar HEIC de cualquier navegador. No se añade sin autorización: es una
-    dependencia nueva y sube la memoria del proceso en un plan de 512 MB.
+    dependencia nueva. Sube la memoria del proceso al convertir; el servicio de
+    producción es plan Standard (2 GB de RAM, 1 CPU; confirmado el 05/12/2026),
+    así que la capacidad no es el impedimento, pero sí lo sería en un servicio
+    gratuito de 512 MB como el de staging.
   - **No probado en un iPhone físico** (§4 del documento del piloto, fila 10).
 - **Limpieza y compresión**: se gira según el EXIF, se reduce a 2000 px de lado
   como mucho y se guarda en JPEG **sin metadatos** (sin GPS, sin modelo de móvil
