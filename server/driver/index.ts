@@ -26,7 +26,7 @@ import { createDriverOperadorRouter, createDriverPublicoRouter } from "./router.
 import { limpiarHuerfanos } from "./servicio.ts";
 
 export { initDriver } from "./schema.ts";
-export { moduloEncendido } from "./activacion.ts";
+export { moduloEncendido, urlPublicaDriver } from "./activacion.ts";
 export { ambitoAssist, ambitoCentral } from "./ambito.ts";
 
 export function montarDriver(app: Express, deps: {

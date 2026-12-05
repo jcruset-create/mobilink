@@ -130,7 +130,7 @@ import { rasterizarPdf } from "./tyrecontrol/ficha-tecnica/pdfRasterizer.ts";
 import { claveDePin, clavesPosibles, LONGITUD_MINIMA_PIN } from "./tyrecontrol/pinApk.ts";
 import { cotejarPlano, generarPosiciones } from "./tyrecontrol/posicionesDesdeConfig.ts";
 import { initConnect, mountConnect, startConnectWorker } from "./connect/index.ts";
-import { initDriver, montarDriver, moduloEncendido as driverEncendido } from "./driver/index.ts";
+import { initDriver, montarDriver, moduloEncendido as driverEncendido, urlPublicaDriver } from "./driver/index.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
 import { createRecepcionVehiculosRouter } from "./recepcionVehiculos/router.ts";
 import { decidirConCuentaExistente, type DuenoDeCuenta } from "./core/altaUsuario.ts";
@@ -24428,7 +24428,8 @@ if (driverEncendido()) {
   montarDriver(app, {
     requireSupervisorRole,
     getAssistPanelUser,
-    baseUrl: (req) => getPublicAppBaseUrl(req),
+    // DRIVER_URL_PUBLICA solo en un entorno de pruebas (ver driver/activacion.ts).
+    baseUrl: (req) => urlPublicaDriver() ?? getPublicAppBaseUrl(req),
     distDir: path.join(__dirname, "../dist"),
   });
 }

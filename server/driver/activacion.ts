@@ -84,3 +84,18 @@ export function canalesReales(env: Env = process.env, centro?: AjustesCentral | 
 export function envioRealGlobal(env: Env = process.env): boolean {
   return String(env.DRIVER_ENVIO_REAL ?? "").trim() === "1";
 }
+
+/**
+ * URL pública del portal del conductor en un entorno de PRUEBAS.
+ *
+ * El enlace sale de `getPublicAppBaseUrl`, que trata `*.onrender.com` y
+ * `localhost` como internos y entonces usa el dominio de PRODUCCIÓN. En un
+ * entorno de pruebas eso mandaría al conductor a producción. Con
+ * `DRIVER_URL_PUBLICA=https://…` el enlace del conductor usa esa URL, y solo
+ * ese enlace: nada más del servidor la lee. Sin definir (producción), `null`
+ * y todo sigue como siempre. Solo se acepta https.
+ */
+export function urlPublicaDriver(env: Env = process.env): string | null {
+  const u = String(env.DRIVER_URL_PUBLICA ?? "").trim().replace(/\/+$/, "");
+  return /^https:\/\/[^\s/]+(\/[^\s]*)?$/i.test(u) ? u : null;
+}

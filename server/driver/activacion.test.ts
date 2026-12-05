@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { activoEnAssist, activoEnCentral, ajustesCentral, canalesReales, moduloEncendido } from "./activacion.ts";
+import { activoEnAssist, activoEnCentral, ajustesCentral, canalesReales, moduloEncendido, urlPublicaDriver } from "./activacion.ts";
 
 describe("activación de Mobilink Driver", () => {
   it("apagado por defecto: sin DRIVER_ACTIVO nada está encendido", () => {
@@ -35,5 +35,20 @@ describe("activación de Mobilink Driver", () => {
   it("una central puede apagar un canal solo para ella", () => {
     const env = { DRIVER_ENVIO_REAL: "1", DRIVER_CANAL_SMS: "1", DRIVER_CANAL_WHATSAPP: "1" };
     expect(canalesReales(env, ajustesCentral('{"mobilinkDriver":{"activo":true,"whatsapp":false}}'))).toEqual({ whatsapp: false, sms: true });
+  });
+});
+
+describe("DRIVER_URL_PUBLICA (solo entornos de pruebas)", () => {
+  it("sin definir: null, y el enlace sigue saliendo como siempre", () => {
+    expect(urlPublicaDriver({})).toBeNull();
+    expect(urlPublicaDriver({ DRIVER_URL_PUBLICA: "" })).toBeNull();
+  });
+  it("una URL https vale, sin la barra final", () => {
+    expect(urlPublicaDriver({ DRIVER_URL_PUBLICA: "https://mobilink-piloto.onrender.com/" })).toBe("https://mobilink-piloto.onrender.com");
+  });
+  it("http o basura no valen", () => {
+    expect(urlPublicaDriver({ DRIVER_URL_PUBLICA: "http://192.168.1.10:3000" })).toBeNull();
+    expect(urlPublicaDriver({ DRIVER_URL_PUBLICA: "javascript:alert(1)" })).toBeNull();
+    expect(urlPublicaDriver({ DRIVER_URL_PUBLICA: "https://a b" })).toBeNull();
   });
 });
