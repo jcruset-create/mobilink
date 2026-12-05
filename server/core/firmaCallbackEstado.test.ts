@@ -163,8 +163,39 @@ describe("recuento para verificar en Render", () => {
     anotarVeredicto("estado de prueba", true);
     anotarVeredicto("estado de prueba", false);
     const l = resumenYReiniciar();
-    expect(l).toHaveLength(1);
+    // Una línea de recuento y, como hubo una inválida, una de alerta.
+    expect(l).toHaveLength(2);
     expect(l[0]).toContain("2 válidas, 1 inválidas");
+    expect(l[1]).toContain("[Twilio][ALERTA]");
     expect(resumenYReiniciar()).toEqual([]);
+  });
+
+  it("dice con qué URL casó, qué cabeceras de host llegaron y avisa de las inválidas", async () => {
+    const { anotarVeredicto, resumenYReiniciar } = await import("./firmaCallbackEstado.ts");
+    resumenYReiniciar();
+    const d = { host: "sea-tarragona.onrender.com", reenviado: "app.mobilink.es" };
+    anotarVeredicto("estado de prueba", true, { ...d, urlValida: `https://app.mobilink.es${RUTA}?x=1` });
+    anotarVeredicto("estado de prueba", true, { ...d, urlValida: `https://app.mobilink.es${RUTA}` });
+    anotarVeredicto("estado de prueba", false, { host: "otro.test" });
+    const l = resumenYReiniciar();
+    expect(l[0]).toContain("URL que casó: https://app.mobilink.es (2)");
+    expect(l[0]).not.toContain(RUTA);
+    expect(l[0]).toContain("host=sea-tarragona.onrender.com x-forwarded-host=app.mobilink.es (2)");
+    expect(l[0]).toContain("host=otro.test x-forwarded-host=- (1)");
+    expect(l[1]).toMatch(/^\[Twilio\]\[ALERTA\] estado de prueba: 1 callbacks con firma inválida/);
+  });
+
+  it("sin inválidas no hay alerta", async () => {
+    const { anotarVeredicto, resumenYReiniciar } = await import("./firmaCallbackEstado.ts");
+    resumenYReiniciar();
+    anotarVeredicto("estado de prueba", true);
+    expect(resumenYReiniciar().some((x) => x.includes("ALERTA"))).toBe(false);
+  });
+
+  it("el veredicto dice qué URL candidata casó", () => {
+    const base = { host: "mobilink-solutions.com", reenviado: undefined, ruta: RUTA, cuerpo: CUERPO };
+    const v = veredictoFirma({ ...base, firma: firmar(`https://sea-tarragona.onrender.com${RUTA}`), modo: "exigir" });
+    expect(v.urlValida).toBe(`https://sea-tarragona.onrender.com${RUTA}`);
+    expect(veredictoFirma({ ...base, firma: "inventada", modo: "registrar" }).urlValida).toBeNull();
   });
 });

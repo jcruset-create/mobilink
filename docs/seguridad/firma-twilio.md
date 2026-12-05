@@ -60,28 +60,100 @@ Propuesta: no más de **14 días** en `registrar` tras el despliegue.
 - **Nunca** se escribe la firma, el token, el cuerpo, el teléfono ni el SID
   completo.
 
-## Cómo comprobarlo en Render (sin tocar variables)
+## Procedimiento de verificación en Render (sin tocar variables)
 
-1. Desplegar el PR. El comportamiento no cambia.
-2. Esperar a que salgan WhatsApp reales de seguimiento, cita o recobro, que ya
-   salen hoy sin que haya que forzar nada.
-3. En los logs de Render, buscar `[Twilio] firma de callbacks`.
-   - **Bien**: líneas con «N válidas, 0 inválidas», con N > 0.
-   - **Mal**: «0 válidas, M inválidas». Buscar entonces
-     `firma ausente o inválida`: la línea dice qué URLs se probaron. Comparar
-     con la URL del `statusCallback` que muestra la consola de Twilio para ese
-     SID. Si no coinciden, añadir ese host a `urlsDeFirma`
-     (`core/twilio.ts`) en un PR aparte.
-4. Criterio para pasar a `exigir`: al menos **3 días** con N > 0 y **0
-   inválidas** procedentes de Twilio. Las inválidas cuyo SID no aparece en la
-   consola de Twilio no son de Twilio; son justo las que hay que rechazar.
+Todo se hace leyendo: los logs de Render, la consola de Twilio y
+`scripts/consulta-prod.sh`, que es de solo lectura. No se cambia ninguna
+variable.
+
+### Qué escribe el servidor
+
+| Línea | Cuándo | Qué dice |
+|---|---|---|
+| `[Twilio] firma de callbacks (…), última hora: N válidas, M inválidas · modo registrar · URL que casó: https://… (n) · llegaron con: host=… x-forwarded-host=… (n)` | Cada hora, si hubo llamadas | Recuento, **URL pública con la que casó la firma** y **cabeceras de host que dejaron pasar los proxies** |
+| `[Twilio][ALERTA] …: M callbacks con firma inválida en la última hora` | Cada hora, si M > 0 | La alerta. Sale por `console.warn` |
+| `[Twilio] …: firma ausente o inválida (…) SID …XXXXXX. URLs probadas: …` | Por cada inválida | Últimos 6 caracteres del SID y las URLs probadas |
+
+Ninguna lleva la firma, el token, el cuerpo ni el teléfono. Los nombres de
+host no son datos personales. Aparte, el manejador de siempre ya escribía
+`WhatsApp status update: <SID> → <estado>` con el SID completo: es
+comportamiento previo y este PR no lo toca.
+
+### Pasos
+
+1. **Desplegar** (cuando se autorice). El comportamiento no cambia.
+2. **Firmas válidas.** En los logs de Render, buscar
+   `[Twilio] firma de callbacks`. Lo esperado: N > 0 válidas en las horas con
+   WhatsApp de seguimiento, cita o recobro.
+3. **Firmas inválidas.** Buscar `[Twilio][ALERTA]`.
+   - Si no sale, no hubo ninguna.
+   - Si sale, buscar `firma ausente o inválida` y tomar el final del SID
+     (`…XXXXXX`). Buscarlo en la consola de Twilio (Monitor → Messaging).
+     - **Está en Twilio**: es una llamada legítima que no casa. Comparar el
+       `statusCallback` de ese mensaje con las «URLs probadas». Es un fallo
+       nuestro y bloquea el paso a `exigir`.
+     - **No está en Twilio**: no es de Twilio. Es exactamente lo que `exigir`
+       rechazará.
+4. **URL pública utilizada.** En el resumen, `URL que casó:` dice qué origen
+   usa Twilio de verdad: `PUBLIC_APP_URL`, el dominio propio o el
+   `.onrender.com`. Tiene que ser uno de los que pone nuestro código en
+   `statusCallback`.
+5. **Proxies.** `llegaron con:` enseña el `host` y el `x-forwarded-host` que
+   llegan a Express por detrás de Cloudflare y Render. La validación prueba el
+   `x-forwarded-host` (o el `host`) **y** los dominios conocidos, así que
+   aunque un proxy reescriba el host, casa con el conocido. Si la URL que casa
+   es siempre la de un dominio conocido, el `host` reescrito no afecta.
+6. **Estados de entrega.** Comprobar que los estados se siguen guardando con
+   esta consulta de solo lectura
+   (`bash scripts/consulta-prod.sh consulta.sql`):
+
+   ```sql
+   -- Asistencias: estados de WhatsApp recibidos en las últimas 24 h.
+   SELECT "waStatus", count(*) FROM roadside_assistances
+   WHERE "waStatusAtMs" > (extract(epoch from now()) * 1000)::bigint - 86400000
+   GROUP BY 1;
+   -- Recobros: notificaciones con estado de Twilio.
+   SELECT twilio_status, count(*) FROM adm_notificaciones
+   WHERE twilio_sid IS NOT NULL GROUP BY 1;
+   ```
+
+   Lo esperado: siguen llegando `delivered` y `read` igual que antes del
+   despliegue.
+
+### Criterios verificables para pedir el paso a `exigir`
+
+Todos a la vez, medidos sobre producción:
+
+| # | Criterio | Cómo se mide |
+|---|---|---|
+| 1 | Al menos **3 días naturales** desplegado en `registrar` | Fecha del despliegue |
+| 2 | En esos días, **≥ 20 callbacks válidos** en total, con al menos uno de asistencias | Suma de los resúmenes horarios |
+| 3 | **0 inválidas procedentes de Twilio**: ningún SID de una `ALERTA` aparece en la consola de Twilio | Paso 3 |
+| 4 | Todas las válidas casan con un origen conocido (`PUBLIC_APP_URL`, `app.mobilink.es` o `sea-tarragona.onrender.com`) | `URL que casó:` |
+| 5 | Los estados se siguen guardando (consulta del paso 6) | SQL de solo lectura |
+
+Plazo: **no más de 14 días** en `registrar`. Si a los 14 días no hay
+suficientes WhatsApp para cumplir el criterio 2, se informa y se decide. No
+se pasa a `exigir` por el simple paso del tiempo. Cuando se cumplan, **se
+pide autorización** para cambiar la variable de producción.
+
+### Limitaciones
+
+- La «alerta» es una línea de log. No he podido comprobar si el plan de
+  Render del servicio permite reglas de alerta sobre los logs: desde este
+  entorno no hay acceso a la documentación ni al panel de Render. Hay que
+  mirarla a mano o con un filtro de logs.
+- Los contadores viven en memoria: un reinicio dentro de la hora pierde ese
+  tramo. No afecta al criterio, que se mide en días.
 
 ## Paso a `exigir` (cuando se autorice)
 
 1. En Render: `TWILIO_FIRMA_ESTADO=exigir`. Render reinicia el servicio.
-2. Durante 24 h, vigilar que el resumen siga dando «N válidas» y que el panel
-   siga actualizando los estados (entregado o leído) de los WhatsApp de
-   seguimiento.
+2. Durante 24 h:
+   - el resumen tiene que seguir dando «N válidas»;
+   - cada `ALERTA` dice ahora «RECHAZADOS»: sus SID tienen que no estar en
+     Twilio;
+   - la consulta del paso 6 tiene que seguir dando estados nuevos.
 3. **Marcha atrás**: quitar la variable. Render reinicia y vuelve a
    `registrar`. No hace falta desplegar.
 
@@ -98,5 +170,5 @@ por la librería oficial de Twilio y sin enviar nada.
 - **Por HTTP**: con `express.urlencoded`, como en `index.ts`.
 - **Estructura**: los dos endpoints de `index.ts` llevan la comprobación.
 
-Pruebas del recuento: 1 más (14 en total). Regresión: 1076 pruebas de `server/citasWhatsapp`, `server/satisfaction`,
+Pruebas del recuento, la URL que casa, las cabeceras y la alerta: 4 (17 en total). Regresión (05/12/2026, Fase 1.3): 1080 pruebas de `server/citasWhatsapp`, `server/satisfaction`,
 `server/recepciones`, `server/core` y `server/administracion`, todas en verde.

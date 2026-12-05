@@ -43,7 +43,11 @@ export function modoFirmaEstado(): ModoFirma {
   return String(process.env.TWILIO_FIRMA_ESTADO ?? "").trim().toLowerCase() === "exigir" ? "exigir" : "registrar";
 }
 
-export type Veredicto = { valida: boolean; urls: string[]; procesar: boolean };
+/**
+ * `urlValida`: la URL candidata con la que casó la firma (o `null`). Es la URL
+ * pública que Twilio usó de verdad, que es lo que hay que confirmar en Render.
+ */
+export type Veredicto = { valida: boolean; urls: string[]; procesar: boolean; urlValida: string | null };
 
 /** Decide sin Express, para poder probarlo. */
 export function veredictoFirma(p: {
@@ -55,8 +59,11 @@ export function veredictoFirma(p: {
   modo: ModoFirma;
 }): Veredicto {
   const urls = urlsDeFirma({ host: p.host ?? null, reenviado: p.reenviado ?? null }, p.ruta);
-  const valida = firmaTwilioValida({ firma: p.firma, urls, cuerpo: p.cuerpo });
-  return { valida, urls, procesar: valida || p.modo === "registrar" };
+  // Una a una, para saber CUÁL casó. Mismo validador; el resultado es el mismo
+  // que pasándolas todas juntas.
+  const urlValida = urls.find((u) => firmaTwilioValida({ firma: p.firma, urls: [u], cuerpo: p.cuerpo })) ?? null;
+  const valida = urlValida !== null;
+  return { valida, urls, procesar: valida || p.modo === "registrar", urlValida };
 }
 
 /* ── Recuento para verificar en Render ─────────────────────────────────────
@@ -66,18 +73,60 @@ export function veredictoFirma(p: {
  * ruta y se escribe un resumen cada hora (solo si hubo llamadas). Sin SID, sin
  * firma, sin teléfonos: solo números.
  */
-const recuento = new Map<string, { validas: number; invalidas: number }>();
+type Cuenta = { validas: number; invalidas: number; urls: Map<string, number>; cabeceras: Map<string, number> };
+const recuento = new Map<string, Cuenta>();
 
-export function anotarVeredicto(etiqueta: string, valida: boolean): void {
-  const r = recuento.get(etiqueta) ?? { validas: 0, invalidas: 0 };
+/** Solo el origen (`https://host`), sin ruta ni parámetros. */
+function origen(url: string): string {
+  try { return new URL(url).origin; } catch { return "?"; }
+}
+
+const sumar = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
+
+/**
+ * @param detalle  la URL con la que casó (si casó) y las cabeceras de host que
+ *                 llegaron, para ver qué dominio usa Twilio y qué pasa por los
+ *                 proxies (Cloudflare, Render). Son nombres de host: ningún
+ *                 dato personal ni secreto.
+ */
+export function anotarVeredicto(
+  etiqueta: string,
+  valida: boolean,
+  detalle: { urlValida?: string | null; host?: string; reenviado?: string } = {},
+): void {
+  const r = recuento.get(etiqueta) ?? { validas: 0, invalidas: 0, urls: new Map(), cabeceras: new Map() };
   if (valida) r.validas++; else r.invalidas++;
+  if (detalle.urlValida) sumar(r.urls, origen(detalle.urlValida));
+  if (detalle.host !== undefined || detalle.reenviado !== undefined) {
+    sumar(r.cabeceras, `host=${detalle.host ?? "-"} x-forwarded-host=${detalle.reenviado ?? "-"}`);
+  }
   recuento.set(etiqueta, r);
 }
 
-/** Devuelve las líneas del resumen y pone los contadores a cero. */
+const lista = (m: Map<string, number>) => [...m.entries()].map(([k, n]) => `${k} (${n})`).join(", ");
+
+/**
+ * Devuelve las líneas del resumen y pone los contadores a cero.
+ *
+ * Si hubo alguna inválida, añade una línea `[Twilio][ALERTA]`: es la cadena
+ * que hay que buscar (o vigilar) en los logs de Render.
+ */
 export function resumenYReiniciar(): string[] {
-  const lineas = [...recuento.entries()].map(([e, r]) =>
-    `[Twilio] firma de callbacks (${e}), última hora: ${r.validas} válidas, ${r.invalidas} inválidas · modo ${modoFirmaEstado()}`);
+  const modo = modoFirmaEstado();
+  const lineas: string[] = [];
+  for (const [e, r] of recuento.entries()) {
+    lineas.push(
+      `[Twilio] firma de callbacks (${e}), última hora: ${r.validas} válidas, ${r.invalidas} inválidas · modo ${modo}` +
+      (r.urls.size ? ` · URL que casó: ${lista(r.urls)}` : "") +
+      (r.cabeceras.size ? ` · llegaron con: ${lista(r.cabeceras)}` : ""),
+    );
+    if (r.invalidas > 0) {
+      lineas.push(
+        `[Twilio][ALERTA] ${e}: ${r.invalidas} callbacks con firma inválida en la última hora` +
+        (modo === "exigir" ? " (RECHAZADOS: esos estados no se han actualizado)." : " (procesados igual, modo registrar)."),
+      );
+    }
+  }
   recuento.clear();
   return lineas;
 }
@@ -86,7 +135,9 @@ let resumenArrancado = false;
 function arrancarResumen(): void {
   if (resumenArrancado) return;
   resumenArrancado = true;
-  setInterval(() => { for (const l of resumenYReiniciar()) console.log(l); }, 3_600_000).unref?.();
+  setInterval(() => {
+    for (const l of resumenYReiniciar()) (l.startsWith("[Twilio][ALERTA]") ? console.warn : console.log)(l);
+  }, 3_600_000).unref?.();
 }
 
 /**
@@ -108,11 +159,15 @@ export function firmaTwilioEnEstado(ruta: string, etiqueta: string): RequestHand
       cuerpo: (req.body ?? {}) as Record<string, unknown>,
       modo,
     });
-    anotarVeredicto(etiqueta, v.valida);
+    anotarVeredicto(etiqueta, v.valida, {
+      urlValida: v.urlValida,
+      host: req.get("host") ?? undefined,
+      reenviado: req.get("x-forwarded-host") ?? undefined,
+    });
     if (!v.valida) {
       // Solo los últimos 6 caracteres del SID: suficiente para cruzarlo con la
       // consola de Twilio, sin dejar el identificador entero en el log.
-      const sidCompleto = String((req.body as any)?.MessageSid ?? "");
+      const sidCompleto = String((req.body as { MessageSid?: unknown } | undefined)?.MessageSid ?? "");
       const sid = sidCompleto ? `…${sidCompleto.slice(-6)}` : "";
       console.warn(
         `[Twilio] ${etiqueta}: firma ausente o inválida (modo ${modo}${v.procesar ? ", se procesa igual" : ", rechazada"}).`,
