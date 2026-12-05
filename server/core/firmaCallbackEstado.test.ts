@@ -154,3 +154,17 @@ describe("index.ts: los dos callbacks pasan por la comprobación", () => {
     });
   }
 });
+
+describe("recuento para verificar en Render", () => {
+  it("cuenta válidas e inválidas por ruta, sin datos, y se reinicia", async () => {
+    const { anotarVeredicto, resumenYReiniciar } = await import("./firmaCallbackEstado.ts");
+    resumenYReiniciar();
+    anotarVeredicto("estado de prueba", true);
+    anotarVeredicto("estado de prueba", true);
+    anotarVeredicto("estado de prueba", false);
+    const l = resumenYReiniciar();
+    expect(l).toHaveLength(1);
+    expect(l[0]).toContain("2 válidas, 1 inválidas");
+    expect(resumenYReiniciar()).toEqual([]);
+  });
+});

@@ -41,15 +41,49 @@ actualizarse sin que nada fallara a la vista. Por eso:
 | sin definir (por defecto) | **registrar**: se comprueba la firma, se escribe en el log si es inválida (SID y URLs probadas) y se procesa igual que hoy. Cero cambio de comportamiento. |
 | `exigir` | Sin firma válida, 403 y no se toca nada. |
 
-## Activación recomendada
+## Esto es temporal
 
-1. Desplegar este PR. El comportamiento no cambia.
-2. Esperar a que se envíen y entreguen unos cuantos WhatsApp de seguimiento.
-3. Buscar en el log de Render `[Twilio] estado de WhatsApp`. Si **no** aparece
-   ninguna línea de firma inválida para llamadas reales de Twilio, la
-   validación funciona.
-4. Poner `TWILIO_FIRMA_ESTADO=exigir` en Render.
-5. Para volver atrás, quitar la variable. No hace falta desplegar.
+El modo `registrar` **no es la corrección de seguridad**: solo permite
+comprobar, sin riesgo, que la validación funciona. La corrección es `exigir`.
+Propuesta: no más de **14 días** en `registrar` tras el despliegue.
+
+## Qué se escribe en el log (y qué no)
+
+- **Cada hora**, si hubo llamadas, una línea por callback:
+  `[Twilio] firma de callbacks (estado de WhatsApp (asistencias/citas)), última hora: N válidas, M inválidas · modo registrar`
+- **Por cada firma inválida**, una línea con:
+  - el modo;
+  - si falta `TWILIO_AUTH_TOKEN` o la cabecera;
+  - los **últimos 6 caracteres** del SID del mensaje, para cruzarlo con la
+    consola de Twilio;
+  - las URLs probadas.
+- **Nunca** se escribe la firma, el token, el cuerpo, el teléfono ni el SID
+  completo.
+
+## Cómo comprobarlo en Render (sin tocar variables)
+
+1. Desplegar el PR. El comportamiento no cambia.
+2. Esperar a que salgan WhatsApp reales de seguimiento, cita o recobro, que ya
+   salen hoy sin que haya que forzar nada.
+3. En los logs de Render, buscar `[Twilio] firma de callbacks`.
+   - **Bien**: líneas con «N válidas, 0 inválidas», con N > 0.
+   - **Mal**: «0 válidas, M inválidas». Buscar entonces
+     `firma ausente o inválida`: la línea dice qué URLs se probaron. Comparar
+     con la URL del `statusCallback` que muestra la consola de Twilio para ese
+     SID. Si no coinciden, añadir ese host a `urlsDeFirma`
+     (`core/twilio.ts`) en un PR aparte.
+4. Criterio para pasar a `exigir`: al menos **3 días** con N > 0 y **0
+   inválidas** procedentes de Twilio. Las inválidas cuyo SID no aparece en la
+   consola de Twilio no son de Twilio; son justo las que hay que rechazar.
+
+## Paso a `exigir` (cuando se autorice)
+
+1. En Render: `TWILIO_FIRMA_ESTADO=exigir`. Render reinicia el servicio.
+2. Durante 24 h, vigilar que el resumen siga dando «N válidas» y que el panel
+   siga actualizando los estados (entregado o leído) de los WhatsApp de
+   seguimiento.
+3. **Marcha atrás**: quitar la variable. Render reinicia y vuelve a
+   `registrar`. No hace falta desplegar.
 
 ## Pruebas
 
@@ -64,5 +98,5 @@ por la librería oficial de Twilio y sin enviar nada.
 - **Por HTTP**: con `express.urlencoded`, como en `index.ts`.
 - **Estructura**: los dos endpoints de `index.ts` llevan la comprobación.
 
-Regresión: 1076 pruebas de `server/citasWhatsapp`, `server/satisfaction`,
+Pruebas del recuento: 1 más (14 en total). Regresión: 1076 pruebas de `server/citasWhatsapp`, `server/satisfaction`,
 `server/recepciones`, `server/core` y `server/administracion`, todas en verde.

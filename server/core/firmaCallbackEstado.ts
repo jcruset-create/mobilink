@@ -59,6 +59,36 @@ export function veredictoFirma(p: {
   return { valida, urls, procesar: valida || p.modo === "registrar" };
 }
 
+/* ── Recuento para verificar en Render ─────────────────────────────────────
+ *
+ * Para pasar a `exigir` no basta con no ver errores: hace falta saber que las
+ * llamadas de Twilio SÍ se están validando. Se cuentan válidas e inválidas por
+ * ruta y se escribe un resumen cada hora (solo si hubo llamadas). Sin SID, sin
+ * firma, sin teléfonos: solo números.
+ */
+const recuento = new Map<string, { validas: number; invalidas: number }>();
+
+export function anotarVeredicto(etiqueta: string, valida: boolean): void {
+  const r = recuento.get(etiqueta) ?? { validas: 0, invalidas: 0 };
+  if (valida) r.validas++; else r.invalidas++;
+  recuento.set(etiqueta, r);
+}
+
+/** Devuelve las líneas del resumen y pone los contadores a cero. */
+export function resumenYReiniciar(): string[] {
+  const lineas = [...recuento.entries()].map(([e, r]) =>
+    `[Twilio] firma de callbacks (${e}), última hora: ${r.validas} válidas, ${r.invalidas} inválidas · modo ${modoFirmaEstado()}`);
+  recuento.clear();
+  return lineas;
+}
+
+let resumenArrancado = false;
+function arrancarResumen(): void {
+  if (resumenArrancado) return;
+  resumenArrancado = true;
+  setInterval(() => { for (const l of resumenYReiniciar()) console.log(l); }, 3_600_000).unref?.();
+}
+
 /**
  * Middleware para poner DESPUÉS de `express.urlencoded` (la firma se calcula
  * sobre los parámetros del formulario) y ANTES del manejador de siempre.
@@ -67,6 +97,7 @@ export function veredictoFirma(p: {
  * las URLs probadas, que es lo que hace falta para diagnosticar.
  */
 export function firmaTwilioEnEstado(ruta: string, etiqueta: string): RequestHandler {
+  arrancarResumen();
   return (req, res, next) => {
     const modo = modoFirmaEstado();
     const v = veredictoFirma({
@@ -77,8 +108,12 @@ export function firmaTwilioEnEstado(ruta: string, etiqueta: string): RequestHand
       cuerpo: (req.body ?? {}) as Record<string, unknown>,
       modo,
     });
+    anotarVeredicto(etiqueta, v.valida);
     if (!v.valida) {
-      const sid = String((req.body as any)?.MessageSid ?? "").slice(0, 40);
+      // Solo los últimos 6 caracteres del SID: suficiente para cruzarlo con la
+      // consola de Twilio, sin dejar el identificador entero en el log.
+      const sidCompleto = String((req.body as any)?.MessageSid ?? "");
+      const sid = sidCompleto ? `…${sidCompleto.slice(-6)}` : "";
       console.warn(
         `[Twilio] ${etiqueta}: firma ausente o inválida (modo ${modo}${v.procesar ? ", se procesa igual" : ", rechazada"}).`,
         process.env.TWILIO_AUTH_TOKEN ? "" : "Falta TWILIO_AUTH_TOKEN.",
