@@ -83,12 +83,12 @@ Cada uno:
 
 | # | PR | Rutas | Técnica | Prioridad |
 |---|---|---|---|---|
-| 1 | `aislamiento-colas` | `GET /assistances/queues`, `/stats/*` | Filtro por `centroDe(req)`, como el tablero en el #869 | **Crítica**: datos personales en la pantalla principal |
-| 2 | `aislamiento-tarificacion` | 7 rutas `/pricing/:id*`; recortar `grossMargin` por rol en `/tire` | `deMiCentro` (el `:id` es la asistencia) | **Alta**: escritura, costes y márgenes |
+| 1 | `aislamiento-colas` · **#875, preparado** | `GET /assistances/queues` | Filtro por `centroDe(req)`, como el tablero en el #869 | **Crítica**: datos personales en la pantalla principal |
+| 2 | `aislamiento-tarificacion` · **#876, preparado** | 7 rutas `/pricing/:id*` | `deMiCentro` (el `:id` es la asistencia) | **Alta**: escritura, costes y márgenes |
 | 3 | `aislamiento-asignaciones` | `/assignments/:id/accept` y `/reject`; `/provider/offers/:id/*` para roles no proveedor; `GET /provider/offers` | Guarda nueva `asignacionDeMiCentro` (asignación → asistencia → centro) | **Alta**: escritura que cambia el taller, bloquea la tarifa y avisa al partner |
 | 4 | `aislamiento-clientes-autorizaciones` | `PATCH /clients/:id`, `PATCH /authorizations/:id`, contactos de cliente | Filtro por centro en el `UPDATE`, como ya hace `GET /clients/:id` | **Alta**: clientes y autorizaciones |
 | 5 | `aislamiento-whatsapp` | `/whatsapp-capture/:id*`, `/start` | Guarda por la asistencia de la sesión; las de `job_id` del core, solo superadmin. **Decisión de producto** para las sesiones sin asistencia | **Alta**: mensajes y datos personales |
-| 6 | `aislamiento-informes-incidencias` | `GET /reports/:kind` (5 informes), `/incidents*` | Filtro por centro en cada consulta | Media-alta |
+| 6 | `aislamiento-informes-incidencias` | `GET /reports/:kind` (5 informes), `/incidents*`, `/stats/overview` y `/stats/providers` | Filtro por centro en cada consulta | Media-alta |
 | 7 | `aislamiento-fugas-leves` | `GET /providers/:id`, `/workshops/:id/mobile-units` y `/operators`, `GET /mobile-units`, alertas, `/tariffs/versions/:id/check` y validación de ids de zona, franja y suplemento | Recortar campos de otras centrales | Media |
 | 8 | `gobierno-red-comun` | Catálogos, KPIs, `PATCH /providers/:id`, `PATCH /workshops/:id`, PIN Lite, técnicos, unidades | **Necesita decisión de negocio**: solo superadmin, o exigir una autorización activa con esa empresa | Media (alta el PIN Lite) |
 
@@ -105,6 +105,6 @@ Cada uno:
 
 ## Fuera de aislamiento, anotado
 
-- `/pricing/:id/tire` devuelve el margen a un operador (se corrige en el PR 2).
+- `/pricing/:id/tire` devuelve el margen a un operador, que no tiene `ver_margen`. **No se corrige en el PR 2**: cambiaría lo que ve hoy el operador con sus propias asistencias. Necesita decisión.
 - Fotos y eventos de unidades no respetan `sharedWithCentral`.
 - `liteCode` sale en `GET /workshops/:id` y `/providers/:id/workshops`.
