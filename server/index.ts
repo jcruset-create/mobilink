@@ -26,6 +26,7 @@ import {
 } from "./core/telefonoEmpresa.ts";
 import { fallaAlFirmar, firmarEnFilas, firmarUrls } from "./core/fotosFirmadas.ts";
 import { asistenciaParaInforme, asistenciaParaSeguimiento, ficherosParaSeguimiento, telefonoDeAtencion } from "./core/seguimientoPublico.ts";
+import { tallerAlCrear } from "./assist/tallerAlCrear.ts";
 import { descargarMedioTwilio, rescatarMedioDeTwilio } from "./core/medioTwilio.ts";
 import { elegirPosicion, horaWebfleet, type PosicionElegida } from "./core/posicionDoble.ts";
 import { crearCacheEta, ESTADOS_ETA_ESTIMADA, type EtaEstimada } from "./core/etaEstimada.ts";
@@ -10156,6 +10157,19 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
     );
 
     const assistance = normalizeRoadsideAssistanceRow(result.rows[0]);
+    /*
+     * El taller de quien la crea, si tiene uno fijo (assist/tallerAlCrear.ts).
+     * Aparte, como el país, para no renumerar el INSERT. Admin y token del
+     * panel siguen sin taller: no se adivina.
+     */
+    const tallerDelCreador = tallerAlCrear(await getAssistPanelUser(req));
+    if (tallerDelCreador != null) {
+      await db.query(
+        `UPDATE roadside_assistances SET "tallerId" = $2 WHERE id = $1 AND "tallerId" IS NULL`,
+        [assistance.id, tallerDelCreador],
+      );
+      (assistance as any).tallerId = tallerDelCreador;
+    }
     // País de la matrícula: aparte, para no renumerar el INSERT de arriba.
     if (paisMatriculaDe(body.paisMatricula)) {
       assistance.paisMatricula = paisMatriculaDe(body.paisMatricula);
