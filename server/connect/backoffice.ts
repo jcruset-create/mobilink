@@ -600,7 +600,7 @@ export function createConnectBackofficeRouter(): Router {
 
   // ── Centro de control operativo (Sprint 4) ────────────────
 
-  router.get("/control-center", ...requireConnectRole("operator"), async (_req, res) => {
+  router.get("/control-center", ...requireConnectRole("operator"), async (req, res) => {
     const now = Date.now();
     const r = await db.query(
       `SELECT ca.id, ca.uuid, ca.status, ca.priority, ca."serviceType", ca.address,
@@ -619,7 +619,11 @@ export function createConnectBackofficeRouter(): Router {
             WHERE "assistanceId" = ca.id AND status = 'sent' ORDER BY id DESC LIMIT 1
          ) asg ON true
         WHERE ca.status NOT IN ('finished', 'at_workshop', 'cancelled')
+          -- Solo las de su centro (el superadministrador, todas): las mismas
+          -- que deja abrir la ficha y que admiten las acciones (deMiCentro).
+          AND ($1::int IS NULL OR ca."controlCenterId" = $1)
         ORDER BY ca.priority = 'urgente' DESC, ca."createdAtMs" ASC`,
+      [centroDe(req)],
     );
 
     const colas: Record<Cola, any[]> = { pending: [], assigning: [], active: [], attention: [] };
@@ -631,7 +635,7 @@ export function createConnectBackofficeRouter(): Router {
   });
 
   // Mapa operativo: asistencias activas + talleres + posición de técnicos
-  router.get("/map", ...requireConnectRole("operator"), async (_req, res) => {
+  router.get("/map", ...requireConnectRole("operator"), async (req, res) => {
     const [assistances, workshops] = await Promise.all([
       db.query(
         // La posición de la unidad asignada puede venir de tres sitios, según
@@ -666,7 +670,11 @@ export function createConnectBackofficeRouter(): Router {
               LIMIT 1
            ) rv ON true
           WHERE ca.status NOT IN ('finished', 'at_workshop', 'cancelled', 'draft')
-            AND ca.latitude IS NOT NULL`,
+            AND ca.latitude IS NOT NULL
+            -- Solo las de su centro (el superadministrador, todas). Los
+            -- talleres de abajo son la red común y se siguen viendo todos.
+            AND ($1::int IS NULL OR ca."controlCenterId" = $1)`,
+        [centroDe(req)],
       ),
       db.query(
         `SELECT w.id, w.name, w.latitude, w.longitude, w."radiusKm", w."connectStatus",

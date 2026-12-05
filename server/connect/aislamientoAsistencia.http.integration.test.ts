@@ -150,6 +150,18 @@ describe.skipIf(!RUN)("Central Pro · aislamiento de las rutas por asistencia", 
       expect(Number(r.rows[0].estimatedCost)).toBe(100);
     });
 
+    it("tablero y mapa: cada central ve solo las suyas; el superadministrador, todas", async () => {
+      await db.query(`UPDATE connect_assistances SET latitude = 41.1, longitude = 1.2 WHERE id = ANY($1)`, [[asisA, asisB]]);
+      const ids = (b: any) => [...b.pending, ...b.assigning, ...b.active, ...b.attention].map((x: any) => Number(x.id));
+      const tA = await api(`/control-center`, OP_A);
+      expect(ids(tA.body)).toContain(asisA);
+      expect(ids(tA.body)).not.toContain(asisB);
+      const mA = await api(`/map`, OP_A);
+      expect(mA.body.assistances.map((x: any) => Number(x.id))).not.toContain(asisB);
+      const tS = await api(`/control-center`, SUPER);
+      expect(ids(tS.body)).toEqual(expect.arrayContaining([asisA, asisB]));
+    });
+
     it("con un expediente propio las lecturas siguen funcionando", async () => {
       for (const sub of ["", "/timeline", "/assignments", "/communications", "/backoffice"]) {
         const r = await api(`/assistances/${asisA}${sub}`, OP_A);
