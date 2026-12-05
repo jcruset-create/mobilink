@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { entornoPruebas } from "./vite.entornoPruebas";
 
 /*
  * La versión del `package.json`, incrustada en el bundle.
@@ -14,7 +15,8 @@ const VERSION = JSON.parse(readFileSync(new URL("./package.json", import.meta.ur
 
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(VERSION) },
-  plugins: [react(), tailwindcss()],
+  // entornoPruebas(): aviso visual solo con VITE_MOBILINK_ENTORNO=staging (ver vite.entornoPruebas.ts).
+  plugins: [react(), tailwindcss(), entornoPruebas()],
 
   server: {
     host: true,
