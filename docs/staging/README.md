@@ -221,6 +221,18 @@ nuevo. Para empezar de cero: borrar y crear de nuevo el proyecto de Supabase.
 
 ## 5. Coste y recursos (comprobado el 05/12/2026 en la documentación oficial)
 
+**Producción, para comparar** (no se toca): servicio `mobilink`, **plan
+Standard, 1 CPU y 2 GB de RAM, unos 25 USD al mes**, confirmado en el panel
+el 05/12/2026. Compila en el *build pipeline* del workspace: la API dice
+`buildPlan: starter`, que según la documentación son 2 CPU y 8 GB, pero falta
+confirmarlo en el panel.
+
+**Ejecución y compilación son recursos distintos.** El servicio ejecuta la
+aplicación con la RAM de su plan. El build se hace en otras máquinas, las del
+*build pipeline*, que no comparten memoria con el servicio. Staging y
+producción comparten el *build pipeline* y sus minutos, porque están en el
+mismo workspace.
+
 | Recurso | Plan | Coste | Límites |
 |---|---|---|---|
 | Render `mobilink-staging` | Free | **0 €** | 512 MB de RAM y 0,1 CPU. Se duerme tras 15 min sin tráfico (≈1 min para despertar). **750 horas gratuitas al mes por workspace**: si se agotan, Render suspende los servicios gratuitos hasta el mes siguiente. Disco efímero: lo subido al disco se pierde al reiniciar (las fotos van a Supabase Storage, no al disco) |
@@ -232,13 +244,16 @@ de Supabase va en una organización **gratuita**, y no se agotan los minutos
 de build del workspace.
 
 **Memoria en ejecución.** Medido en local, el servidor arranca con unos
-445 MB y en reposo baja a unos 320 MB: cabe en 512 MB, pero con poco margen.
+445 MB y en reposo baja a unos 320 MB.
+- **En producción (2 GB)** hay margen holgado: cuatro o cinco veces lo
+  medido.
+- **En staging (plan gratuito, 512 MB)** cabe, pero con poco margen.
 Si en staging se ven reinicios por memoria (*out of memory* en los logs), las
 alternativas son:
 
 - plan *Starter*: unos 7 $ al mes, pero con la **misma** RAM, así que no
   arregla esto;
-- plan *Standard*: unos 25 $ al mes y 2 GB, el mismo que producción.
+- plan *Standard*: unos 25 USD al mes y 2 GB, el mismo que producción.
 
 **No se contrata nada sin autorización.**
 
