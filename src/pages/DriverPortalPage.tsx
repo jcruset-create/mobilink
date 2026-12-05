@@ -13,15 +13,17 @@
  * `x-driver-token`.
  */
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { CircleMarker, MapContainer, TileLayer, useMap, useMapEvents } from "react-leaflet";
-import "leaflet/dist/leaflet.css";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+
+// El mapa (Leaflet) se descarga solo cuando hay posición que enseñar.
+const MapaUbicacion = lazy(() => import("../components/driver/MapaUbicacion"));
 
 import { API_BASE } from "../modules/workshopApi";
 import {
   barrerBorradores, borrarBorrador, caducidadBorrador, datosAEnviar, guardarBorrador, leerBorrador,
   nuevaClaveIdempotencia, puedeEnviar, type Valores,
 } from "../modules/driver/borrador";
+import { FotoNoCompatible, prepararFoto } from "../modules/driver/fotoCliente";
 import {
   direccion, idiomaDelNavegador, IDIOMAS_ACTIVOS, idiomaValido, NOMBRE_IDIOMA, traductor, type Clave, type Idioma, type T,
 } from "../modules/driver/i18n";
@@ -125,17 +127,6 @@ const estiloInput = (C: Tema): React.CSSProperties => ({
   fontSize: 18, padding: "0 14px", width: "100%", boxSizing: "border-box",
 });
 
-function Recentrar({ lat, lng }: { lat: number; lng: number }) {
-  const map = useMap();
-  useEffect(() => { map.setView([lat, lng], Math.max(map.getZoom(), 16)); }, [lat, lng, map]);
-  return null;
-}
-
-function AlTocar({ onTocar }: { onTocar: (lat: number, lng: number) => void }) {
-  useMapEvents({ click: (e) => onTocar(e.latlng.lat, e.latlng.lng) });
-  return null;
-}
-
 type Ubic = { lat: number | null; lng: number | null; precisionM: number | null; direccion: string | null; fuente: "gps" | "mapa" | "texto" };
 
 function CampoUbicacion({ t, valor, onCambio, auto }: { t: T; valor: Ubic | null; onCambio: (u: Ubic | null) => void; auto?: boolean }) {
@@ -174,12 +165,12 @@ function CampoUbicacion({ t, valor, onCambio, auto }: { t: T; valor: Ubic | null
       {tieneCoords && (
         <>
           <div style={{ height: 220, borderRadius: 14, overflow: "hidden" }}>
-            <MapContainer center={[valor!.lat!, valor!.lng!]} zoom={16} style={{ height: "100%", width: "100%" }} attributionControl={false}>
-              <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-              <CircleMarker center={[valor!.lat!, valor!.lng!]} radius={11} pathOptions={{ color: "#fff", weight: 3, fillColor: C.peligro, fillOpacity: 1 }} />
-              <Recentrar lat={valor!.lat!} lng={valor!.lng!} />
-              <AlTocar onTocar={(lat, lng) => onCambio({ ...valor!, lat, lng, precisionM: null, fuente: "mapa" })} />
-            </MapContainer>
+            <Suspense fallback={<div style={{ height: "100%", background: C.superficie }} />}>
+              <MapaUbicacion
+                lat={valor!.lat!} lng={valor!.lng!} colorPunto={C.peligro}
+                onTocar={(lat, lng) => onCambio({ ...valor!, lat, lng, precisionM: null, fuente: "mapa" })}
+              />
+            </Suspense>
           </div>
           <div style={{ color: C.suave, fontSize: 14 }}>{t("tocaMapa")}</div>
         </>
@@ -305,14 +296,17 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
       if (fotos.length + subiendo >= sol.maxFotos) break;
       setSubiendo((n) => n + 1);
       try {
+        // Reducida, enderezada y sin EXIF ya en el móvil (fotoCliente.ts).
+        const preparada = await prepararFoto(f);
         const fd = new FormData();
-        fd.append("foto", f, f.name);
+        fd.append("foto", preparada, "foto.jpg");
         const r = await peticion("/fotos", { method: "POST", body: fd });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(j?.error?.code === "formato_heic" ? t("fotoHeic") : j?.error?.message || t("fotoError"));
         setFotos((prev) => prev.some((p) => p.id === j.id) ? prev : [...prev, { id: j.id }]);
       } catch (e: any) {
-        setError(e?.message === "Failed to fetch" ? t("errorRed") : e?.message || t("fotoError"));
+        if (e instanceof FotoNoCompatible) setError(t("fotoHeic"));
+        else setError(e?.message === "Failed to fetch" ? t("errorRed") : e?.message || t("fotoError"));
       } finally {
         setSubiendo((n) => n - 1);
       }

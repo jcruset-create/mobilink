@@ -119,3 +119,18 @@ describe("revisión en el panel", () => {
     expect(presetDe(["heridos"])).toBe("personalizada");
   });
 });
+
+describe("foto preparada en el móvil", () => {
+  it("reduce a 2000 px sin agrandar y manteniendo la proporción", async () => {
+    const { medidasReducidas } = await import("./fotoCliente");
+    expect(medidasReducidas(4032, 3024)).toEqual({ ancho: 2000, alto: 1500 });
+    expect(medidasReducidas(3024, 4032)).toEqual({ ancho: 1500, alto: 2000 });
+    expect(medidasReducidas(800, 600)).toEqual({ ancho: 800, alto: 600 });
+  });
+  it("reconoce HEIC/HEIF por tipo o por nombre", async () => {
+    const { esHeic } = await import("./fotoCliente");
+    expect(esHeic("image/heic", "a")).toBe(true);
+    expect(esHeic("", "IMG_0001.HEIF")).toBe(true);
+    expect(esHeic("image/jpeg", "a.jpg")).toBe(false);
+  });
+});
