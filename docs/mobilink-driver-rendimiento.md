@@ -29,7 +29,7 @@ el móvil.
 |---|---|
 | `VITE_DRIVER_ACTIVO` sin definir (producción hoy) | **Ninguno.** El build sale **idéntico byte a byte** al del #867 (comprobado con `diff -r` de las dos carpetas `dist`) |
 | `VITE_DRIVER_ACTIVO=1` | El `index.html` del panel referencia 10 ficheros en vez de 8: el CSS de Leaflet pasa a un fichero propio y aparece un auxiliar de 1,8 kB. Mismo peso total (3455 kB). El *chunk* de entrada pasa a llamarse `main-*.js` en lugar de `index-*.js` (los nombres ya llevaban hash; nada los referencia a mano) |
-| Build en Render (512 MB) | Se añade una entrada pequeña. El build local tarda lo mismo (unos 14 s). **No se ha medido el pico de memoria en Render**; vigilar el primer despliegue con la variable puesta |
+| Build en Render (entorno de compilación, ver «Recursos» abajo) | Se añade una entrada pequeña. El build local tarda lo mismo (unos 14 s el `vite build`). Pico de memoria medido en local: ver «Memoria del build» |
 | Apps Capacitor / APK | No usan esta entrada; su build no define `VITE_DRIVER_ACTIVO` |
 | Rutas del servidor | `/conductor` solo se intercepta con `DRIVER_ACTIVO=1` y si existe el fichero |
 
@@ -73,23 +73,33 @@ Solo la fase `vite build`, que es la que más memoria pide (`tsc -b` llega a
 | #872 apagado | 1935 · 1966 · 2004 MB | **1968 MB** |
 | #872 encendido | 1973 · 1992 · 2008 MB | **1991 MB** (+19 MB, +1 %) |
 
-Conclusiones:
+Conclusiones sobre el build:
 
 - **Apagado, el #872 no cambia el build de producción.** La salida es
   idéntica byte a byte a la del #867 y la memoria es la misma, dentro del
   ruido (±40 MB).
-- **Encendido**, la segunda entrada sube el pico en torno a un 1 %, dentro del
-  ruido.
-- **El build actual de `main` ya pide unos 2 GB**, y Render lo compila hoy.
-  Eso indica que el entorno de build de Render no está limitado a los 512 MB
-  del servicio en ejecución, o que Node se adapta a menos memoria. **No lo he
-  podido comprobar**: desde este entorno no hay acceso a la documentación ni
-  al panel de Render.
-- Por eso el #872 **queda pendiente**, como se pidió. Para desbloquearlo,
-  mirar en el panel de Render el tipo de *build pipeline* del servicio y el
-  log del último build de `main` (si lo hubo, un `JavaScript heap out of
-  memory`). Si se compila con `VITE_DRIVER_ACTIVO=1` solo en el entorno de
-  pruebas, producción no se ve afectada en ningún caso.
+- **Encendido**, la segunda entrada sube el pico unos 19 MB (un 1 %), dentro
+  del ruido.
+
+## Recursos: ejecución y compilación son cosas distintas
+
+| | Qué es | Qué hay (05/12/2026) | Qué le afecta el #872 |
+|---|---|---|---|
+| **Ejecución** | La máquina del servicio `mobilink` que sirve el panel y la API | **Plan Standard: 1 CPU y 2 GB de RAM**, comprobado en el panel de Render por el responsable y por la API (`plan: standard`) | **Nada.** El #872 cambia cómo se empaqueta el JavaScript, que el servidor solo sirve como ficheros estáticos. La memoria del proceso no cambia |
+| **Compilación** | Las máquinas aparte donde Render ejecuta `npm install` y `npm run build` (su *build pipeline*). No comparten memoria con el servicio | La API de Render devuelve `buildPlan: starter` para el servicio de producción. Según la documentación oficial, el nivel *Starter* son **2 CPU y 8 GB de RAM**, y un build se cancela si los supera. **Falta confirmarlo en el panel**: Workspace → Settings → Build Pipeline | Unos 19 MB más de pico sobre unos 2 GB. Con 8 GB de techo hay margen de sobra. Si el nivel fuera otro, el margen sería el que dé ese nivel |
+
+Notas:
+
+- El comentario de `vite.config.ts` (anterior a este PR) dice que el build
+  «corre con la RAM del plan del servicio (Starter = 512 MB)». No cuadra ni
+  con el plan actual (Standard) ni con la documentación del *build pipeline*,
+  que dice que el build no usa los recursos del servicio. No se ha cambiado:
+  es código existente y no afecta al funcionamiento.
+- El **build de `main` ya pide unos 2 GB** y Render lo compila hoy, lo que
+  encaja con el nivel *Starter*.
+- **Estado del #872**: técnicamente compatible con los recursos conocidos.
+  Queda solo confirmar el nivel del *build pipeline* en el panel. Producción
+  no se ve afectada mientras `VITE_DRIVER_ACTIVO` no esté definida.
 
 ## Margen pendiente (no hecho)
 
