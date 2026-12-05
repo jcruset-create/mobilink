@@ -2561,7 +2561,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
    * una vez por candidato y guardar diez estimaciones que nadie va a mirar
    * solo ensucia la ficha.
    */
-  router.post("/pricing/:id/estimate", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/pricing/:id/estimate", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const { estimar } = await import("./pricing/service.ts");
     const r = await estimar(Number(req.params.id), {
       workshopId: req.body?.workshopId != null ? Number(req.body.workshopId) : undefined,
@@ -2575,7 +2575,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   /** Bloqueo del forfait. Idempotente: repetirlo devuelve el mismo. */
-  router.post("/pricing/:id/lock", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/pricing/:id/lock", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const { bloquear } = await import("./pricing/service.ts");
     const r = await bloquear(Number(req.params.id), {
       distanceKm: req.body?.distanceKm != null ? Number(req.body.distanceKm) : null,
@@ -2589,7 +2589,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   /** Cierre: regulariza con lo real manteniendo la regla bloqueada. */
-  router.post("/pricing/:id/finalize", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/pricing/:id/finalize", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const { finalizar } = await import("./pricing/service.ts");
     const r = await finalizar(Number(req.params.id), {
       distanceKm: req.body?.distanceKm != null ? Number(req.body.distanceKm) : null,
@@ -2613,7 +2613,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
    * según el caso, y eso tiene bastante criterio como para poder probarlo sin
    * levantar la base.
    */
-  router.get("/pricing/:id", ...requireConnectRole("analyst"), async (req, res) => {
+  router.get("/pricing/:id", ...requireConnectRole("analyst"), deMiCentro, async (req, res) => {
     const { etapasDe } = await import("./pricing/service.ts");
     const { etapaParaApi } = await import("./pricing/presenter.ts");
     const { recortarSegunRol } = await import("./pricing/permissions.ts");
@@ -2639,7 +2639,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
    * mañana se sube el nocturno, esta asistencia se sigue explicando con lo
    * que se le aplicó entonces.
    */
-  router.get("/pricing/:id/explain", ...requireConnectRole("analyst"), async (req, res) => {
+  router.get("/pricing/:id/explain", ...requireConnectRole("analyst"), deMiCentro, async (req, res) => {
     const { leerEtapa } = await import("./pricing/service.ts");
     for (const etapa of ["final", "locked", "estimate"] as const) {
       const r = await leerEtapa(Number(req.params.id), etapa);
@@ -2656,7 +2656,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
    * precio para esa medida y esa marca, el importe viene nulo y el resultado
    * marcado para revisión manual: aquí un cero se facturaría.
    */
-  router.post("/pricing/:id/tire", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/pricing/:id/tire", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const { precioNeumatico } = await import("./pricing/service.ts");
     const medida = String(req.body?.medida ?? "").trim();
     if (!medida) return err(res, 400, "medida_requerida", "Hace falta la medida del neumático");
@@ -2814,7 +2814,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   /** Los ajustes de una asistencia, para enseñarlos junto a las etapas. */
-  router.get("/pricing/:id/overrides", ...requireConnectRole("analyst"), async (req, res) => {
+  router.get("/pricing/:id/overrides", ...requireConnectRole("analyst"), deMiCentro, async (req, res) => {
     const { ajustesDe } = await import("./pricing/overrides.ts");
     res.json({ data: await ajustesDe(Number(req.params.id)) });
   });
