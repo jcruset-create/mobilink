@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+/**
+ * Arranque del servicio de PRUEBAS (Mobilink Staging), antes de `npm start`.
+ *
+ *   Comando de arranque en Render:  node scripts/staging/arranque-staging.mjs && npm start
+ *
+ * En cada arranque, y en este orden:
+ *   1. Exige MOBILINK_ENTORNO=staging. En cualquier otro servicio, sale con
+ *      error y no toca nada: así no puede ejecutarse en producción ni por error.
+ *   2. Se niega si DATABASE_URL o SUPABASE_URL son de producción.
+ *   3. Solo la primera vez (base vacía): carga el esquema desde el fichero
+ *      secreto del servicio (`/etc/secrets/esquema-produccion.jsonl.gz.b64`,
+ *      el que sale de esquema-por-catalogo.py, comprimido) con
+ *      restaurar-esquema.mjs, que además marca la base como de pruebas.
+ *   4. Siembra los datos ficticios (idempotente): el catálogo de TyreControl
+ *      (semilla-staging.sql) y los de Assist, Central y los usuarios
+ *      (semilla-mobilink-staging.sql).
+ * Si algo falla, el servicio NO arranca: mejor caído que a medias.
+ */
+
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
+
+import pg from "pg";
+
+const AQUI = path.dirname(fileURLToPath(import.meta.url));
+const REF_PRODUCCION = "qhbtpebfkckzmtdcutvv";
+const FICHERO_ESQUEMA = process.env.STAGING_ESQUEMA || "/etc/secrets/esquema-produccion.jsonl.gz.b64";
+
+function parar(msg) {
+  console.error(`[STAGING] ⛔ ${msg}`);
+  process.exit(1);
+}
+
+if (process.env.MOBILINK_ENTORNO !== "staging") parar("MOBILINK_ENTORNO no es «staging»: este arranque solo es para el servicio de pruebas.");
+for (const clave of ["DATABASE_URL", "SUPABASE_URL", "VITE_SUPABASE_URL"]) {
+  if (String(process.env[clave] ?? "").toLowerCase().includes(REF_PRODUCCION)) parar(`${clave} apunta a PRODUCCIÓN.`);
+}
+const url = process.env.DATABASE_URL;
+if (!url) parar("Falta DATABASE_URL.");
+
+const ssl = /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false };
+const db = new pg.Client({ connectionString: url, ssl });
+await db.connect();
+const n = Number((await db.query(
+  `select count(*)::int as n from pg_tables where schemaname = 'public' and tablename in ('roadside_assistances','connect_assistances','app_usuarios')`,
+)).rows[0].n);
+await db.end();
+
+// 3. Esquema, solo con la base vacía.
+if (n === 0) {
+  if (!existsSync(FICHERO_ESQUEMA)) parar(`La base está vacía y no está el fichero del esquema (${FICHERO_ESQUEMA}).`);
+  const jsonl = gunzipSync(Buffer.from(readFileSync(FICHERO_ESQUEMA, "utf8").trim(), "base64"));
+  const tmp = path.join(tmpdir(), "esquema-produccion.jsonl");
+  writeFileSync(tmp, jsonl);
+  console.log(`[STAGING] base vacía: se carga el esquema (${jsonl.length} bytes)`);
+  execFileSync(process.execPath, [path.join(AQUI, "restaurar-esquema.mjs"), tmp, "--marcar"], { stdio: "inherit" });
+} else {
+  console.log("[STAGING] el esquema ya está cargado");
+}
+
+// 4. Semillas (cada una se niega si la base no está marcada como de pruebas).
+const db2 = new pg.Client({ connectionString: url, ssl });
+await db2.connect();
+const marca = (await db2.query(`select coalesce(current_setting('mobilink.entorno', true), '') as m`)).rows[0].m;
+if (marca !== "pruebas") parar("La base no está marcada como de pruebas: no se siembra ni se arranca.");
+for (const f of ["semilla-staging.sql", "semilla-mobilink-staging.sql"]) {
+  // Sin las líneas de psql (\set …): aquí se ejecuta con el driver.
+  const sql = readFileSync(path.join(AQUI, f), "utf8").split("\n").filter((l) => !l.startsWith("\\")).join("\n");
+  try {
+    await db2.query(sql);
+    console.log(`[STAGING] semilla aplicada: ${f}`);
+  } catch (e) {
+    await db2.end();
+    parar(`La semilla ${f} ha fallado: ${e.message}`);
+  }
+}
+const resumen = (await db2.query(
+  `select (select id from assist_talleres where nombre = 'PRUEBAS Taller Norte') as taller,
+          (select count(*)::int from app_usuarios where username in ('admin.staging','operador.assist','operador.central')) as usuarios`,
+)).rows[0];
+console.log(`[STAGING] taller Norte = ${resumen.taller} · usuarios enlazados: ${resumen.usuarios} de 3`);
+await db2.end();
