@@ -24429,6 +24429,7 @@ if (driverEncendido()) {
     requireSupervisorRole,
     getAssistPanelUser,
     baseUrl: (req) => getPublicAppBaseUrl(req),
+    distDir: path.join(__dirname, "../dist"),
   });
 }
 

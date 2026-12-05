@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -59,6 +60,20 @@ export default defineConfig({
        * cambio que interesa cuando el techo es la RAM y no el reloj.
        */
       maxParallelFileOps: 3,
+      /*
+       * Mobilink Driver: SOLO con VITE_DRIVER_ACTIVO=1 se añade una segunda
+       * entrada, `conductor.html`, para que el portal del conductor no arrastre
+       * los 2 MB del panel. Sin la variable, este bloque no existe y el build
+       * sale exactamente igual que antes (mismos ficheros y mismos nombres).
+       */
+      ...(process.env.VITE_DRIVER_ACTIVO === "1"
+        ? {
+            input: {
+              main: fileURLToPath(new URL("./index.html", import.meta.url)),
+              conductor: fileURLToPath(new URL("./conductor.html", import.meta.url)),
+            },
+          }
+        : {}),
       output: {
         manualChunks: {
           react: ["react", "react-dom", "react-router-dom"],

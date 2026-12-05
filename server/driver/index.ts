@@ -15,6 +15,9 @@
  *     rutas antiguas del backoffice, a propósito).
  */
 
+import { existsSync } from "node:fs";
+import path from "node:path";
+
 import type { Express, Request, RequestHandler } from "express";
 
 import { requireConnectRole } from "../connect/rbac.ts";
@@ -30,8 +33,26 @@ export function montarDriver(app: Express, deps: {
   requireSupervisorRole: RequestHandler;
   getAssistPanelUser: (req: Request) => Promise<PanelUser>;
   baseUrl: (req: Request) => string;
+  /** Carpeta del build del panel. Si trae `conductor.html`, `/conductor` la sirve. */
+  distDir?: string;
 }): void {
   app.use("/api/public/driver", createDriverPublicoRouter());
+
+  /*
+   * El portal del conductor tiene su propia entrada de build (conductor.html),
+   * que no carga el panel. Si no existe (build antiguo), se sigue al
+   * comportamiento de siempre: la SPA del panel, que también tiene la ruta.
+   */
+  if (deps.distDir) {
+    const html = path.join(deps.distDir, "conductor.html");
+    app.get("/conductor", (_req, res, next) => {
+      if (!existsSync(html)) return next();
+      res.setHeader("Referrer-Policy", "no-referrer");
+      res.setHeader("X-Robots-Tag", "noindex, nofollow");
+      res.setHeader("Cache-Control", "no-cache");
+      res.sendFile(html);
+    });
+  }
 
   // Barrido de fotos huérfanas cada 6 horas. Solo existe con el módulo encendido.
   const barrer = () => { void limpiarHuerfanos().then((n) => { if (n) console.log(`[Driver] ${n} foto(s) huérfana(s) borrada(s)`); }).catch(() => {}); };
