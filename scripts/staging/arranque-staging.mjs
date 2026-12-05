@@ -79,6 +79,31 @@ for (const f of ["semilla-staging.sql", "semilla-mobilink-staging.sql"]) {
     parar(`La semilla ${f} ha fallado: ${e.message}`);
   }
 }
+// Buckets de almacenamiento: los mismos nombres y la misma configuración que
+// en producción (solo la configuración: ningún fichero), en el proyecto de
+// PRUEBAS. Si ya existen, no se tocan.
+const BUCKETS = [
+  ["almacen-documentos", false, 10485760, null], ["avatars", true, null, null], ["cash-documents", false, null, null],
+  ["core-documentos", false, 10485760, ["image/jpeg", "image/png", "image/webp"]], ["or-manuales-documentos", false, null, null],
+  ["recepciones-documentos", false, null, null], ["roadside", true, null, null], ["safety-docs", true, 10000000, null],
+  ["self-storage", false, null, null], ["tacografos-documents", false, null, null], ["tc-chasis", true, null, null],
+  ["tc-documentos", false, null, null], ["tc-marcas", true, null, null], ["tc-modelos-neumatico", true, null, null],
+  ["tc-operaciones", true, null, null], ["tc-revisiones-fotos", true, null, null], ["therefore-documents", false, null, null],
+  ["toolcontrol-fotos", true, null, null],
+];
+try {
+  for (const [id, publico, limite, tipos] of BUCKETS) {
+    await db2.query(
+      `insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+       values ($1, $1, $2, $3, $4) on conflict (id) do nothing`,
+      [id, publico, limite, tipos],
+    );
+  }
+  console.log(`[STAGING] buckets de almacenamiento: ${BUCKETS.length} comprobados`);
+} catch (e) {
+  console.warn(`[STAGING] aviso: no se han podido crear los buckets (${e.message}). Créalos en Supabase → Storage.`);
+}
+
 const resumen = (await db2.query(
   `select (select id from assist_talleres where nombre = 'PRUEBAS Taller Norte') as taller,
           (select count(*)::int from app_usuarios where username in ('admin.staging','operador.assist','operador.central')) as usuarios`,
