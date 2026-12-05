@@ -1,6 +1,6 @@
 # Mobilink Driver — portal de solicitud de datos al conductor
 
-Estado: **Fase 1.1 en la rama `claude/mobilink-assist-qa9wfr` (PR #867). Sin
+Estado: **Fase 1.2 en la rama `claude/mobilink-assist-qa9wfr` (PR #867). Sin
 desplegar y apagado por defecto. Envío real desactivado.**
 
 Índice:
@@ -23,6 +23,10 @@ desplegar y apagado por defecto. Envío real desactivado.**
 16. Fase 2 (diseño, sin implementar)
 17. Auditoría inicial (Fase 0)
 18. Decisiones tomadas sin aprobación expresa
+
+Documentos aparte: piloto, activación y reversión probada, y guion de pruebas
+físicas en `docs/mobilink-driver-piloto.md`; rendimiento del portal en
+`docs/mobilink-driver-rendimiento.md` (PR #872).
 
 ---
 
@@ -231,9 +235,18 @@ Una fila por punto revisado. Junto a cada uno, la prueba que lo cubre:
   guarda y el ámbito del operador; no hay URLs firmadas que puedan circular.
 - **Validación por contenido**: los primeros bytes deben ser JPEG, PNG o WEBP. No
   vale con la extensión ni con lo que diga el navegador.
-- **HEIC**: se rechaza con un mensaje claro, porque el servidor (`sharp` sin
-  libheif) no puede quitarle los metadatos. Safari en iPhone ya convierte la foto
-  a JPEG al subirla desde una página, y el botón «Hacer foto» abre la cámara.
+- **HEIC/HEIF (Fase 1.2)**: la foto se prepara **en el móvil** antes de
+  subirla (`src/modules/driver/fotoCliente.ts`). El navegador la decodifica, la
+  endereza, la reduce a 2000 px y la pasa a JPEG con un canvas, que no copia el
+  EXIF. Safari (iPhone) sabe decodificar HEIC, así que **sale convertida**. Si
+  el navegador no sabe (Chrome en Android con fotos HEIF), aviso y propuesta de
+  usar «Hacer foto», que siempre da JPEG. El servidor sigue rechazando HEIC
+  crudo: `sharp` no lo lee y no se guarda nada sin limpiar.
+  - **Alternativa en servidor, no incorporada**: `heic-convert`/`libheif-js`
+    (libheif en WebAssembly, unos 2–3 MB, sin binarios nativos). Permitiría
+    aceptar HEIC de cualquier navegador. No se añade sin autorización: es una
+    dependencia nueva y sube la memoria del proceso en un plan de 512 MB.
+  - **No probado en un iPhone físico** (§4 del documento del piloto, fila 10).
 - **Limpieza y compresión**: se gira según el EXIF, se reduce a 2000 px de lado
   como mucho y se guarda en JPEG **sin metadatos** (sin GPS, sin modelo de móvil
   y sin fecha). Comprobado con una foto que llevaba GPS y modelo en el EXIF.
@@ -302,22 +315,48 @@ No se crea ninguna columna nueva en las tablas de negocio.
 | Nombre del conductor | `conductorNombre` | — (nota) |
 | Tipo de vehículo, tipo de incidencia, estado de movilidad, zona peligrosa, heridos, carga, ADR, posición de rueda, simple o gemela, medida, observaciones | — (nota en `notes`) | — (nota en `description`) |
 
-### Propuesta para no depender de la nota
+### Propuesta definitiva (Fase 1.2, pendiente de autorizar: es una tabla nueva)
 
-Pendiente de aprobación, porque amplía el modelo.
+**Tabla `driver_datos_expediente`.** Es del módulo; no toca las tablas de
+negocio. Guarda una fila por dato y expediente: lo que dijo el conductor, lo
+que decidió el operador y su procedencia.
 
-1. **Sin tocar las tablas de negocio**: una vista
-   `driver_datos_validados(sistema, expedienteId, campo, valor, validadoPor, validadoAtMs)`
-   construida desde `driver_respuestas.decisiones`. La ficha, los informes y las
-   estadísticas leen de ahí los datos estructurados. La nota queda solo como
-   resumen legible.
-2. **Catálogos existentes**: hacer corresponder `tipoIncidencia` con
-   `connect_service_types` (Central) y con los `tiposAsistencia` del back office
-   de Assist. Así el dato validado puede proponer el tipo de servicio sin
-   escribirlo solo.
-3. Solo si algún dato tiene que filtrarse o agregarse con frecuencia (por
-   ejemplo «ADR» o «remolque»), proponer su columna en el expediente con una
-   migración versionada.
+| Columna | Contenido |
+|---|---|
+| `sistema`, `expedienteId`, `tenantId` | De qué expediente es (igual que en `driver_solicitudes`) |
+| `campo` | Del catálogo cerrado: `tipoIncidencia`, `tipoVehiculo`, `puedeCircular`, `zonaPeligrosa`, `heridos`, `vehiculoCargado`, `mercanciasPeligrosas`, `posicionNeumatico`, `ruedaGemela`, `medidaNeumatico`, `ubicacion`, `puntoCarretera`, `matricula`, `matriculaRemolque`, `nombreConductor`, `observaciones` |
+| `valorAportado` jsonb | **Lo que dijo el conductor**, tal cual. Copia de `driver_respuestas.datos`, que sigue siendo la fuente original |
+| `valorValidado` jsonb | **Lo que dio por bueno el operador**: lo mismo, o su corrección |
+| `codigoCatalogo` | Cuando hay catálogo: el código de `connect_service_types` o `connect_vehicle_types` (Central), o el de los tipos de asistencia del back office (Assist) |
+| `estado` | `aceptado`, `corregido` o `descartado` |
+| `origen` | `conductor` (Fase 1). Preparado para `operador` y `llamada` (Fase 2) |
+| `solicitudId`, `respuestaId` | Procedencia exacta |
+| `validadoPor`, `validadoAtMs` | Quién y cuándo |
+| `vigente` boolean | El último valor validado de ese campo en ese expediente. Al validar uno nuevo, el anterior pasa a `false`, sin borrarse |
+
+**Por qué una tabla y no una vista.** Una vista sobre
+`driver_respuestas.decisiones` no se puede indexar por campo. Una tabla
+permite filtrar («asistencias con ADR», «con remolque cargado») sin leer jsonb,
+y guardar `codigoCatalogo` y `vigente`.
+
+**Qué se deja de escribir en la nota.** Con la tabla, la nota de `notes` o
+`description` pasa a ser **un resumen legible y opcional** (configurable). La
+fuente de verdad estructurada es la tabla.
+
+**Fotos y documentos.** Siguen en `driver_archivos`, privados. La propuesta
+añade `driver_archivos.validada` (aceptada o descartada en la revisión) y su
+procedencia (`solicitudId`), para que el expediente enseñe solo las aceptadas.
+
+**Los cuatro niveles quedan así:**
+
+1. `valorAportado` — lo que aportó el conductor.
+2. `valorValidado` y `estado` — lo validado por el operador.
+3. Las columnas de siempre del expediente (ubicación, matrícula…) —
+   los datos operativos, solo con lo aceptado.
+4. Nada interno de Mobilink entra en esta tabla; el portal no la lee.
+
+**Migración.** `CREATE TABLE IF NOT EXISTS` en `server/driver/schema.ts`,
+aditiva y solo con el módulo encendido. **No se crea hasta autorizarla.**
 
 ---
 
@@ -331,10 +370,10 @@ dispositivos físicos.**
 |---|---|
 | Botones | Al menos 56 px de alto, a lo ancho y con la acción principal abajo (al alcance del pulgar) |
 | Luz solar | **Modo sol**: fondo blanco, texto negro y bordes de 2–3 px. Se recuerda en el móvil |
-| Pulsaciones | Solo ubicación: 2 (entrar y enviar). El GPS se pide sin pulsar nada |
+| Pulsaciones y tiempos (Fase 1.2, automatizado, sin tiempo de pensar) | Solo ubicación: **2 pulsaciones**, 0,3 s con buena red y 4,7 s en 3G rápida. Solo matrícula (confirmar): **3**, 0,2 s / 4,7 s. Solo foto (cámara, 12 MP): **3**, 0,5 s / 5,9 s. El GPS se pide sin pulsar nada |
 | GPS denegado | Aviso claro y campo para escribir la ubicación |
 | Ubicación manual | Texto libre, más carretera, km y sentido si se piden |
-| Conexión lenta | **Primera carga de 19 s en 3G simulada** (ver riesgos) |
+| Conexión lenta | Antes, ~19–24 s en 3G lenta. Con la entrada propia (PR #872): **3,4 s en 3G rápida** y 10,9 s en 3G lenta, sin compresión. Producción comprime con Brotli (ver `docs/mobilink-driver-rendimiento.md`) |
 | Recuperación | Borrador y clave de idempotencia: corte de red → datos intactos → reintento seguro |
 | Fotos | «Hacer foto» abre la **cámara directamente** (`capture`). «Elegir de la galería» va aparte |
 | Campos | Solo los pedidos. Sin pasos intermedios |
@@ -475,14 +514,13 @@ equivalencia se apoya en que cada pieza nueva está detrás de `DRIVER_UI &&`.
 
 ## 15. Riesgos residuales y pendientes
 
-1. **Carga en 3G**: la primera carga del portal tarda unos 19 s en 3G
-   simulada, porque arrastra el *bundle* principal del panel. Propuesta: una
-   entrada de Vite propia para `/conductor` (HTML y JS mínimos). No se ha
-   hecho para no tocar la configuración de build común sin autorización.
+1. **Carga en 3G**: resuelta en el PR **#872** (entrada propia, 336 kB en lugar
+   de ~2,3 MB), **pendiente de autorizar** porque toca `vite.config.ts`. Sin él,
+   el portal sigue cargando el panel entero (unos 7 s en 3G rápida).
 2. **Dispositivos físicos**: no probados. Falta una prueba con Safari real en
    iPhone y con Chrome en Android, sobre todo de la cámara y del GPS.
-3. **HEIC**: rechazado. Si algún navegador lo manda tal cual, el conductor verá
-   el aviso y tendrá que usar «Hacer foto».
+3. **HEIC**: convertido en el móvil cuando el navegador sabe leerlo (Safari).
+   Si no, aviso y cámara. Falta comprobarlo en dispositivos físicos.
 4. **Assist sin taller**: con `DRIVER_ASSIST_TALLERES=<id>`, las asistencias sin
    taller (hoy la mayoría, PR #871) quedan fuera salvo que se añada `sin`.
 5. **Seguimiento público de Assist**: mientras no se mergee el #868, lo que se
