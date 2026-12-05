@@ -16,6 +16,7 @@ import BackOfficeTab from "../components/BackOfficeTab";
 import VehiculoTab from "../components/VehiculoTab";
 import TarificacionTab from "../components/TarificacionTab";
 import SubcontratacionTab from "../components/SubcontratacionTab";
+import DatosConductor from "../../../components/driver/DatosConductor";
 import { ASSISTANCE_STATUS_LABELS, ASSISTANCE_STATUS_STYLES, fmtDateTime, fmtImporte } from "../types";
 
 type Detail = {
@@ -56,7 +57,7 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
 // «Subcontratación» va detrás de «Asignación» porque es la misma pregunta
 // —a quién se le da este servicio— cuando la respuesta está fuera de la red
 // propia.
-const TABS = ["Resumen", "Back office", "Asignación", "Subcontratación", "Seguimiento", "Comunicaciones", "Tarificación", "Solicitante", "Vehículo", "Ubicación", "Timeline"] as const;
+const TABS = ["Resumen", "Back office", "Asignación", "Subcontratación", "Seguimiento", "Comunicaciones", "Conductor", "Tarificación", "Solicitante", "Vehículo", "Ubicación", "Timeline"] as const;
 
 export default function FichaAsistencia() {
   const { id } = useParams();
@@ -300,6 +301,9 @@ export default function FichaAsistencia() {
               )}
             </div>
           </div>
+        )}
+        {tab === "Conductor" && (
+          <DatosConductor sistema="central" expedienteId={a.id} puedeOperar={canOperate} onIncorporado={load} />
         )}
         {tab === "Solicitante" && (
           <div>

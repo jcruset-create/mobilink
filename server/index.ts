@@ -130,6 +130,7 @@ import { rasterizarPdf } from "./tyrecontrol/ficha-tecnica/pdfRasterizer.ts";
 import { claveDePin, clavesPosibles, LONGITUD_MINIMA_PIN } from "./tyrecontrol/pinApk.ts";
 import { cotejarPlano, generarPosiciones } from "./tyrecontrol/posicionesDesdeConfig.ts";
 import { initConnect, mountConnect, startConnectWorker } from "./connect/index.ts";
+import { initDriver, montarDriver } from "./driver/index.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
 import { createRecepcionVehiculosRouter } from "./recepcionVehiculos/router.ts";
 import { decidirConCuentaExistente, type DuenoDeCuenta } from "./core/altaUsuario.ts";
@@ -24416,6 +24417,17 @@ app.get("/apps/:app", async (req, res) => {
    MOBILINK CONNECT PRO (partners bajo /api/connect/v1)
 ========================================================= */
 
+/*
+ * Mobilink Driver: el conductor rellena por un enlace lo que le pide la
+ * central. Antes de Connect porque `/api/connect/bo/driver` es más específico
+ * que el backoffice y Express resuelve por orden de montaje.
+ */
+montarDriver(app, {
+  requireSupervisorRole,
+  getAssistPanelUser,
+  baseUrl: (req) => getPublicAppBaseUrl(req),
+});
+
 mountConnect(app, requireLicensesAdmin);
 
 /*
@@ -24845,6 +24857,9 @@ initDb()
   // Después de Connect y de los envíos: su migración lee de las tablas de los
   // dos para traerse el histórico que ya existía.
   .then(() => prepararEsquema("Diario de asistencias", initEventLog))
+  // Mobilink Driver: solo tablas driver_*. Apunta a asistencias de Assist y de
+  // Central por (sistema, id), sin claves ajenas, así que basta con que exista.
+  .then(() => prepararEsquema("Mobilink Driver", initDriver))
   // Después del diario: registrar un documento anota un evento.
   .then(() => prepararEsquema("Documentos", initDocumentos))
   .then(() => prepararEsquema("Mapeo TyreControl", initMapeoEmpresas))

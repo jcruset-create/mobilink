@@ -94,6 +94,7 @@ import { FUERA_UE, PAISES_MATRICULA } from "../modules/matriculaEs";
 import { filtrar as filtrarAsistencias, hayCriterios, operariosDe, SIN_OPERARIO } from "../modules/roadsideFiltro";
 import SubcontratacionExterna from "./SubcontratacionExterna";
 import TimelineAsistencia from "./TimelineAsistencia";
+import DatosConductor from "./driver/DatosConductor";
 import MovimientosFurgonetaModal from "./MovimientosFurgonetaModal";
 import KilometrosDelRastro from "./KilometrosDelRastro";
 import ExpedienteAdministrativo from "./ExpedienteAdministrativo";
@@ -787,6 +788,8 @@ export default function RoadsideAssistanceView({
   const [backofficeAssistance, setBackofficeAssistance] = useState<RoadsideAssistance | null>(null);
   // Movimientos y paradas de la furgoneta (mapa + línea de tiempo).
   const [movimientosDe, setMovimientosDe] = useState<RoadsideAssistance | null>(null);
+  // Mobilink Driver: pedir datos al conductor desde la tarjeta activa.
+  const [conductorDe, setConductorDe] = useState<RoadsideAssistance | null>(null);
   const [showNewBackoffice, setShowNewBackoffice] = useState(false);
   const [knownPlaces, setKnownPlaces] = useState<KnownPlace[]>([]);
   const [showPlacesManager, setShowPlacesManager] = useState(false);
@@ -3058,6 +3061,15 @@ export default function RoadsideAssistanceView({
                         Informe PDF
                       </button>
 
+                      <button
+                        type="button"
+                        onClick={() => setConductorDe(assistance)}
+                        title="Pedir al conductor ubicación, matrícula, fotos… por un enlace (Mobilink Driver)"
+                        className="inline-flex items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm font-bold text-amber-200 hover:bg-amber-500/20"
+                      >
+                        📲 Datos del conductor
+                      </button>
+
                       {assistance.webfleetVehicleId && (
                         <button
                           type="button"
@@ -4061,6 +4073,14 @@ export default function RoadsideAssistanceView({
                   </div>
                 )}
 
+                {/* Mobilink Driver: lo que el conductor manda por su enlace,
+                    justo antes del historial donde queda anotado. */}
+                {editingAssistance && (
+                  <div className="md:col-span-2">
+                    <DatosConductor sistema="assist" expedienteId={editingAssistance.id} />
+                  </div>
+                )}
+
                 {editingAssistance && (
                   <div className="md:col-span-2">
                     <TimelineAsistencia assistanceId={editingAssistance.id} />
@@ -4406,6 +4426,18 @@ export default function RoadsideAssistanceView({
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {conductorDe && (
+        <div className="fixed inset-0 z-[1100] flex items-start justify-center overflow-y-auto bg-black/60 p-4" onClick={() => setConductorDe(null)}>
+          <div className="w-full max-w-3xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-2 flex items-center justify-between text-slate-100">
+              <span className="font-black">Asistencia #{conductorDe.id}{conductorDe.customerName ? ` · ${conductorDe.customerName}` : ""}</span>
+              <button type="button" onClick={() => setConductorDe(null)} className="rounded-lg bg-slate-800 px-3 py-1.5 text-sm font-bold">Cerrar</button>
+            </div>
+            <DatosConductor sistema="assist" expedienteId={conductorDe.id} />
           </div>
         </div>
       )}

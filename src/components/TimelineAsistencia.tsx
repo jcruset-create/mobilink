@@ -42,6 +42,8 @@ const TONO: Record<string, string> = {
   ASSISTANCE_ACCEPTED: "bg-emerald-500",
   ASSISTANCE_REJECTED: "bg-red-500",
   INFORMATION_REQUESTED: "bg-amber-500",
+  DRIVER_INFO_RECEIVED: "bg-amber-500",
+  DRIVER_INFO_INCORPORATED: "bg-emerald-500",
   PROVIDER_ASSIGNED: "bg-sky-500",
   EN_ROUTE: "bg-sky-500",
   ON_SITE: "bg-sky-500",
