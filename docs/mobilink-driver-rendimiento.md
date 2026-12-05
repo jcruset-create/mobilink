@@ -51,6 +51,46 @@ base de pruebas, **sin compresión** (el entorno local no comprime).
 Es una **estimación**, no una medición: en 3G lenta la descarga del portal
 pasaría de unos 7 s a unos 2,5 s, más la latencia.
 
+## Memoria del build (Fase 1.3)
+
+Pico de memoria residente de todo el árbol de procesos de `npm run build`
+(`tsc -b && vite build`), muestreado cada 50 ms. Contenedor Linux de 4 CPU y
+16 GB, 05/12/2026:
+
+| Build | Ronda 1 | Ronda 2 |
+|---|---|---|
+| `main` | 1946 MB | 2034 MB |
+| #867, módulo apagado | 1932 MB | 1979 MB |
+| #872, módulo apagado | 2050 MB | 1959 MB |
+| #872, `VITE_DRIVER_ACTIVO=1` | 2013 MB | 2023 MB |
+
+Solo la fase `vite build`, que es la que más memoria pide (`tsc -b` llega a
+~1,6 GB), tres veces cada una:
+
+| | Medidas | Media |
+|---|---|---|
+| `main` | 1983 · 1951 · 1983 MB | **1972 MB** |
+| #872 apagado | 1935 · 1966 · 2004 MB | **1968 MB** |
+| #872 encendido | 1973 · 1992 · 2008 MB | **1991 MB** (+19 MB, +1 %) |
+
+Conclusiones:
+
+- **Apagado, el #872 no cambia el build de producción.** La salida es
+  idéntica byte a byte a la del #867 y la memoria es la misma, dentro del
+  ruido (±40 MB).
+- **Encendido**, la segunda entrada sube el pico en torno a un 1 %, dentro del
+  ruido.
+- **El build actual de `main` ya pide unos 2 GB**, y Render lo compila hoy.
+  Eso indica que el entorno de build de Render no está limitado a los 512 MB
+  del servicio en ejecución, o que Node se adapta a menos memoria. **No lo he
+  podido comprobar**: desde este entorno no hay acceso a la documentación ni
+  al panel de Render.
+- Por eso el #872 **queda pendiente**, como se pidió. Para desbloquearlo,
+  mirar en el panel de Render el tipo de *build pipeline* del servicio y el
+  log del último build de `main` (si lo hubo, un `JavaScript heap out of
+  memory`). Si se compila con `VITE_DRIVER_ACTIVO=1` solo en el entorno de
+  pruebas, producción no se ve afectada en ningún caso.
+
 ## Margen pendiente (no hecho)
 
 - Unos 125 kB del *chunk* de animaciones (`framer-motion`) se descargan porque
