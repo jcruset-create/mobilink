@@ -3790,9 +3790,12 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
               excluded = COALESCE($3, excluded),
               "requiresAcceptance" = COALESCE($4, "requiresAcceptance"),
               "acceptTimeoutMin" = COALESCE($5, "acceptTimeoutMin"), "updatedAtMs" = $6
-        WHERE id = $7 RETURNING *`,
+        WHERE id = $7
+          -- Solo las autorizaciones de la central de quien edita (el superadministrador, todas).
+          AND ($8::int IS NULL OR "controlCenterId" = $8)
+        RETURNING *`,
       [status ?? null, preferred ?? null, excluded ?? null, requiresAcceptance ?? null,
-       acceptTimeoutMin != null ? Number(acceptTimeoutMin) : null, Date.now(), Number(req.params.id)],
+       acceptTimeoutMin != null ? Number(acceptTimeoutMin) : null, Date.now(), Number(req.params.id), centroDe(req)],
     );
     if (!r.rows[0]) return err(res, 404, "not_found", "Autorización no encontrada");
     await auditConnect({ req, action: "authorization.updated", resourceType: "authorization", resourceId: r.rows[0].id, detail: req.body });
@@ -3995,7 +3998,10 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
          "billingSeries" = COALESCE($27, "billingSeries"),
          "taxConfig" = COALESCE($28, "taxConfig"),
          "billingNotes" = COALESCE($29, "billingNotes")
-       WHERE id = $9 RETURNING *`,
+       WHERE id = $9
+         -- Solo los clientes de la central de quien edita (el superadministrador, todos).
+         AND ($30::int IS NULL OR "controlCenterId" = $30)
+       RETURNING *`,
       [b.name ?? null, b.contactEmail ?? null, b.contactPhone ?? null,
        b.defaultSlaMinutes != null ? Number(b.defaultSlaMinutes) : null,
        b.defaultPriority ?? null, b.active ?? null, b.notes ?? null, Date.now(), Number(req.params.id),
@@ -4004,7 +4010,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
        b.currency ?? null, b.paymentMethod ?? null, b.paymentTerms ?? null,
        b.billingPeriodicity ?? null, b.billingGrouped ?? null, b.referenceRequired ?? null,
        b.purchaseOrderRequired ?? null, b.costCenter ?? null, b.project ?? null,
-       b.billingSeries ?? null, b.taxConfig ?? null, b.billingNotes ?? null],
+       b.billingSeries ?? null, b.taxConfig ?? null, b.billingNotes ?? null, centroDe(req)],
     );
     if (!r.rows[0]) return err(res, 404, "not_found", "Cliente no encontrado");
     await auditConnect({ req, action: "client.updated", resourceType: "client", resourceId: Number(req.params.id), detail: b });
