@@ -15,6 +15,7 @@ import ConciliacionTelematica from "./pages/ConciliacionTelematica";
 import RankingKilometraje from "./pages/RankingKilometraje";
 import KmFlota from "./pages/KmFlota";
 import PorDondeRuedan from "./pages/PorDondeRuedan";
+import RalentiEficiencia from "./pages/RalentiEficiencia";
 import VehiculosEnBases from "./pages/VehiculosEnBases";
 import VehiculoDetalle from "./pages/VehiculoDetalle";
 import DisponiblesRevisar from "./pages/DisponiblesRevisar";
@@ -185,6 +186,7 @@ export default function TyreControlApp() {
               <Route path="ranking-kilometraje" element={<ConEmpresaActiva><RankingKilometraje /></ConEmpresaActiva>} />
               <Route path="km-flota" element={<ConEmpresaActiva><KmFlota /></ConEmpresaActiva>} />
               <Route path="por-donde-ruedan" element={<ConEmpresaActiva><PorDondeRuedan /></ConEmpresaActiva>} />
+              <Route path="ralenti" element={<ConEmpresaActiva><RalentiEficiencia /></ConEmpresaActiva>} />
               <Route path="control-tacografos" element={<ConEmpresaActiva><ControlTacografos /></ConEmpresaActiva>} />
               <Route path="propuestas-medida" element={<ConEmpresaActiva><PropuestasMedida /></ConEmpresaActiva>} />
               <Route path="tipos-incidencia" element={<TiposIncidencia />} />
