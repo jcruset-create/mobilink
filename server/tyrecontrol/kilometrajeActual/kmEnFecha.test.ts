@@ -184,3 +184,27 @@ describe("meses sin viajes: desconocidos, no «0 km»", () => {
     expect(reconstruir("2026-05-31", [revMayo, montaje], meses, "2026-11-26")?.ancla.km).toBe(66_463);
   });
 });
+
+describe("un mes con distancia imposible (3428KMZ, octubre de 2026)", () => {
+  // Así está guardado: octubre suma 689.533 km por un odómetro disparatado pedido por partes.
+  const m = (month: number, inicial: number, final: number, distancia: number): MesTelematica =>
+    ({ year: 2026, month, inicial, final, distancia, cerrado: true });
+  const meses = [
+    m(7, 474_178, 481_560, 7_330), m(8, 481_560, 487_378, 5_762), m(9, 487_378, 491_405, 3_976),
+    m(10, 491_405, 1_181_010, 689_533), m(11, 497_028, 498_122, 1_083),
+  ];
+  const revNov = rev("2026-11-27", 498_122);
+
+  it("no reconstruye odómetros negativos ni pasa por el mes roto", () => {
+    const odos = odometrosDeMeses(meses, [revNov], "2026-12-06");
+    for (const o of odos) {
+      for (const v of [o.inicio, o.cierre]) if (v != null) expect(v).toBeGreaterThan(0);
+    }
+    // Septiembre conserva el odómetro de Movertis: no hay reconstrucción que lo contradiga.
+    expect(odos.find((o) => o.month === 9)).toMatchObject({ inicio: 487_378, fuenteInicio: "movertis" });
+  });
+
+  it("los km de un tramo no cuentan el mes roto", () => {
+    expect(kmRodadosEntre("2026-10-01", "2026-10-31", meses)).toBe(0);
+  });
+});
