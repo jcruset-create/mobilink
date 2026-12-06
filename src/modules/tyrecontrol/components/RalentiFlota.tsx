@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { RalentiPeriodo, VehiculoFlotaVias } from "../services/porDondeRueda";
+import { guardarPreferencia, leerPreferencia } from "../services/preferenciasConsumo";
 
 /**
  * «Por dónde ruedan» → Ralentí (Jordi, 04/12/2026).
@@ -16,11 +17,6 @@ import type { RalentiPeriodo, VehiculoFlotaVias } from "../services/porDondeRued
  * pueden cambiar aquí; el cambio se recuerda en este navegador.
  */
 
-const CLAVE_LH = "tc.ralenti.litrosHora";
-const leerLH = (def: number) => {
-  try { const v = Number(localStorage.getItem(CLAVE_LH)); return v > 0 && v < 20 ? v : def; } catch { return def; }
-};
-const guardarLH = (v: number) => { try { localStorage.setItem(CLAVE_LH, String(v)); } catch { /* sin almacenamiento: vale para esta visita */ } };
 
 const h = (v: number | null | undefined) => (v == null ? "—" : `${v.toLocaleString("es-ES", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} h`);
 const fechaHora = (iso: string) => new Date(iso).toLocaleString("es-ES", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -45,7 +41,7 @@ function Barra({ r }: { r: RalentiPeriodo }) {
 }
 
 export default function RalentiFlota({ vehiculos, litrosHoraDefecto = 2.5 }: { vehiculos: VehiculoFlotaVias[]; litrosHoraDefecto?: number }) {
-  const [lh, setLh] = useState(() => leerLH(litrosHoraDefecto));
+  const [lh, setLh] = useState(() => leerPreferencia("litrosHora", litrosHoraDefecto));
   const [abierto, setAbierto] = useState<string | null>(null);
   const filas = vehiculos.filter((v) => v.activo)
     .sort((a, b) => (b.ralenti?.pctRalenti ?? -1) - (a.ralenti?.pctRalenti ?? -1));
@@ -64,7 +60,7 @@ export default function RalentiFlota({ vehiculos, litrosHoraDefecto = 2.5 }: { v
           <label className="mt-1 flex items-center gap-1 text-[11px] text-slate-400">
             estimado a
             <input id="ralenti-litros-hora" type="number" min={0.5} max={10} step={0.1} value={lh}
-              onChange={(e) => { const v = Number(e.target.value); if (v > 0 && v < 20) { setLh(v); guardarLH(v); } }}
+              onChange={(e) => { const v = Number(e.target.value); if (guardarPreferencia("litrosHora", v)) setLh(v); }}
               className="w-14 rounded border border-slate-600 bg-slate-900 px-1 py-0.5 text-right text-xs text-slate-200" />
             L/h
           </label>
