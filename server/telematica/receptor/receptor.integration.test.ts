@@ -6,6 +6,10 @@
  * pruebas sustituye a la validación con un FMC650 físico.
  */
 
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { codificarPaqueteAvl } from "../protocolo/codificar.ts";
@@ -449,6 +453,37 @@ describe.skipIf(!RUN)("receptor: quién puede entrar", () => {
     await directo.abrir();
     directo.escribir(codificarImei(imei));
     expect(await directo.esperarCierre()).toBe(true);
+  });
+
+  it("con TLS propio, recibe y confirma cifrado, y no habla en claro", async () => {
+    // Certificado autofirmado de usar y tirar. El FMC650 real comprobará el
+    // servidor con su root.pem; eso solo se puede validar con el equipo.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tel-tls-"));
+    try {
+      execFileSync("openssl", [
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
+        "-keyout", path.join(dir, "clave.pem"), "-out", path.join(dir, "cert.pem"),
+      ], { stdio: "ignore" });
+      const { puerto: p } = await arrancar({
+        TEL_TLS_CERTIFICADO: fs.readFileSync(path.join(dir, "cert.pem"), "utf8"),
+        TEL_TLS_CLAVE: fs.readFileSync(path.join(dir, "clave.pem"), "utf8"),
+      });
+      const imei = imeiDePrueba();
+      const id = await altaDeEquipo(admin, imei);
+      const cifrado = new EquipoSimulado({ host: "127.0.0.1", puerto: p, imei, esperaMs: 3_000, tls: true });
+      aCerrar.push(() => cifrado.cerrar());
+      expect(await cifrado.conectar()).toBe("aceptado");
+      expect(await cifrado.enviarPaquete(hex(V.CODEC8E_UN_REGISTRO))).toBe(1);
+      expect(await registrosDe(id)).toHaveLength(1);
+
+      // Un equipo sin TLS contra el puerto cifrado no llega a saludar.
+      const claro = equipo(imei, p);
+      await claro.abrir();
+      claro.escribir(codificarImei(imei));
+      expect(await claro.esperarCierre(5_000)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

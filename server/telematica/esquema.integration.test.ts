@@ -168,6 +168,29 @@ describe.skipIf(!RUN)("permisos del rol del receptor", () => {
     await expect(receptor.query("delete from tel_estado_actual")).rejects.toThrow(denegado);
   });
 
+  it("las funciones tel_* no las puede ejecutar cualquiera (ni la API pública de Supabase)", async () => {
+    // EXECUTE va a PUBLIC por defecto en toda función nueva; en Supabase eso
+    // la expone en /rest/v1/rpc a quien tenga la clave pública.
+    await admin.query(`
+      do $$ begin
+        if not exists (select 1 from pg_roles where rolname = 'tel_prueba_ajeno') then
+          create role tel_prueba_ajeno nologin;
+        end if;
+      end $$;
+    `);
+    const { rows } = await admin.query(`
+      select p.proname as funcion,
+             has_function_privilege('tel_prueba_ajeno', p.oid, 'EXECUTE') as ajeno,
+             has_function_privilege('tel_receptor', p.oid, 'EXECUTE') as receptor
+        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.proname like 'tel\\_%' escape '\\'
+       order by 1
+    `);
+    expect(rows.length).toBeGreaterThanOrEqual(6);
+    expect(rows.filter((r) => r.ajeno).map((r) => r.funcion)).toEqual([]);
+    expect(rows.filter((r) => r.receptor).map((r) => r.funcion)).toEqual(["tel_asegurar_particiones", "tel_meses_con_particion"]);
+  });
+
   it("no puede crear ni borrar tablas, ni tocar el registro de migraciones", async () => {
     await expect(receptor.query("create table tel_intruso (id int)")).rejects.toThrow(denegado);
     await expect(receptor.query("drop table tel_registros")).rejects.toThrow(/must be owner|debe ser dueño/i);

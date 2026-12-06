@@ -51,6 +51,34 @@ begin
 end
 $$;
 
+-- ── Funciones: solo las ejecuta quien se nombra ──────────────────────────────
+-- PostgreSQL concede EXECUTE a PUBLIC en toda función nueva, y Supabase añade
+-- anon y authenticated con sus privilegios por defecto. Sin esto, la API REST
+-- de Supabase (/rest/v1/rpc/…) dejaría llamarlas a cualquiera con la clave
+-- pública, y una de ellas es SECURITY DEFINER. El propietario (el servidor de
+-- Mobilink y quien aplica las migraciones) las sigue pudiendo ejecutar.
+do $$
+declare
+  f regprocedure;
+  r text;
+begin
+  for f in
+    select p.oid::regprocedure
+      from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public'
+       and p.proname like 'tel\_%' escape '\'
+  loop
+    execute format('revoke all on function %s from public', f);
+    foreach r in array array['anon', 'authenticated', 'service_role'] loop
+      if exists (select 1 from pg_roles where rolname = r) then
+        execute format('revoke all on function %s from %I', f, r);
+      end if;
+    end loop;
+  end loop;
+end
+$$;
+
 -- ── Permisos del receptor ────────────────────────────────────────────────────
 grant usage on schema public to tel_receptor;
 
@@ -115,7 +143,8 @@ create policy tel_migraciones_receptor on tel_migraciones
 -- ── Comprobación final ───────────────────────────────────────────────────────
 do $$
 declare
-  v_sin_rls text;
+  v_sin_rls   text;
+  v_abiertas  text;
 begin
   select string_agg(c.relname, ', ') into v_sin_rls
     from pg_class c
@@ -126,6 +155,18 @@ begin
      and not c.relrowsecurity;
   if v_sin_rls is not null then
     raise exception 'Telemática: tablas sin RLS: %', v_sin_rls;
+  end if;
+
+  select string_agg(distinct p.proname, ', ') into v_abiertas
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+   where n.nspname = 'public'
+     and p.proname like 'tel\_%' escape '\'
+     and a.privilege_type = 'EXECUTE'
+     and (a.grantee = 0 or a.grantee in (select oid from pg_roles where rolname in ('anon', 'authenticated')));
+  if v_abiertas is not null then
+    raise exception 'Telemática: funciones que puede ejecutar cualquiera: %', v_abiertas;
   end if;
 end
 $$;
