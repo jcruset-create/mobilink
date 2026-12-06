@@ -1751,3 +1751,46 @@ duración. Las fechas se toman en día de Madrid.
 **Portal del cliente.** `GET /portal/contracts/:id/deposit`: el cliente ve su
 fianza (depositada, descontada con su motivo, devuelta, saldo y fecha límite).
 No salen las retenciones ni sus notas internas.
+
+## 29. Pasarela de accesos en el VPS (`mobilink-access-server/`)
+
+Los RUT241 están en la VPN de Teltonika RMS (192.168.255.x). Ni Render ni
+Supabase llegan a esas IPs privadas. Por eso las órdenes a los routers pasan
+por un servicio propio en un VPS (OVHcloud) que tiene un cliente OpenVPN
+permanente:
+
+```text
+servidor Mobilink (Render) → HTTPS + firma HMAC → pasarela (VPS) → VPN RMS → RUT241
+```
+
+**Reparto de responsabilidades**
+
+- **Mobilink decide quién puede abrir qué:** contrato, bloqueos, horario y
+  permisos, con `evaluateAccess` (§18).
+- **La pasarela ejecuta y comprueba:**
+  - firma de cada petición;
+  - idempotencia;
+  - caducidad de las aperturas;
+  - impulso fijado en su propio registro;
+  - certificado de cada router fijado por huella;
+  - teléfonos escritos a partir de lo que el router tiene, con los protegidos
+    intactos y comprobados al releer.
+- **Credenciales e IPs de los routers:** solo están en el VPS.
+
+Adaptador comprobado contra el equipo real
+(`mobilink-access-server/src/adapters/teltonika/rut241.ts`):
+
+- **Apertura:** REST `change_state`, con `time` en **milisegundos**.
+- **Teléfonos:** JSON-RPC `uci` sobre `user_groups`, sección 1, grupo
+  «Puerta», campo `tel`, más `reload_config`.
+- **Formato de los números:** nacional sin `+34`, tal como los recibe la SIM
+  de Orange.
+
+Estado, API, seguridad e instalación:
+[`mobilink-access-server/README.md`](../../mobilink-access-server/README.md).
+
+Pendiente:
+
+- **Conexión de la app a la pasarela:** tipo de conexión `gateway`, teléfonos
+  protegidos e importados, estados de la cola y panel «Control de accesos».
+- **Pruebas reales:** cuando OVHcloud active el VPS.

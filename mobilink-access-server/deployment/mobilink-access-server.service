@@ -1,0 +1,45 @@
+# /etc/systemd/system/mobilink-access-server.service
+#
+# Pasarela de accesos. Arranca después de la VPN y se reinicia sola si cae.
+# Corre con un usuario sin privilegios y con el sistema de ficheros en sólo
+# lectura salvo su carpeta de datos.
+
+[Unit]
+Description=Mobilink Access Server (pasarela de control de accesos)
+Documentation=file:///opt/mobilink-access-server/README.md
+Wants=network-online.target openvpn-client@mobilink-rms.service
+After=network-online.target openvpn-client@mobilink-rms.service
+
+[Service]
+Type=simple
+User=mobilink-access
+Group=mobilink-access
+WorkingDirectory=/opt/mobilink-access-server
+EnvironmentFile=/etc/mobilink-access/pasarela.env
+EnvironmentFile=/etc/mobilink-access/secretos.env
+ExecStart=/usr/bin/node --experimental-strip-types --disable-warning=ExperimentalWarning src/arrancar.ts
+Restart=always
+RestartSec=5
+# Si no arranca 5 veces en 2 minutos, se para y queda en el registro (journalctl).
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+# Endurecimiento
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/mobilink-access
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
