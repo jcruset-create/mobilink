@@ -136,10 +136,22 @@ export function ultimoConocido(lecturas: LecturaKm[]): LecturaKm | null {
  * DISTANCIA de los viajes, que el proveedor sigue dando aunque el odómetro
  * del equipo se quede parado.
  */
+/**
+ * Más de esto al día no lo hace ningún vehículo. Un mes que lo pasa es un
+ * dato roto del proveedor (3428KMZ, octubre de 2026: 689.533 km por un
+ * odómetro disparatado al pedirlo por partes) y se trata como «sin dato»: si
+ * no, al reconstruir hacia atrás salen odómetros negativos.
+ */
+export const MAX_KM_DIA_MES = 1000;
+
+/** ¿Trae el mes una distancia que no cabe en sus días? (Un mes sin viajes, con 0 km, no lo es.) */
+export const distanciaImposible = (m: MesTelematica): boolean =>
+  valido(m.distancia) && m.distancia > MAX_KM_DIA_MES * diasDelMes(m.year, m.month);
+
 export function kmRodadosEntre(desde: string, hasta: string, meses: MesTelematica[], hoy?: string): number {
   let total = 0;
   for (const m of meses) {
-    if (!valido(m.distancia)) continue;
+    if (!valido(m.distancia) || distanciaImposible(m)) continue;
     // Del mes en curso, la distancia es la de los días que van, no la del mes
     // entero: se reparte entre los días transcurridos.
     const enCurso = !!hoy && !m.cerrado && hoy.slice(0, 7) === `${m.year}-${pad(m.month)}`;
@@ -241,7 +253,7 @@ export function reconstruir(fecha: string, lecturas: LecturaKm[], meses: MesTele
 
 /** Igual que `reconstruir`, con las lecturas reales ya depuradas (para no repetirlo en bucle). */
 function reconstruirDesde(fecha: string, lasAnclas: LecturaKm[], meses: MesTelematica[], hoy?: string): Reconstruido | null {
-  const conDato = new Set(meses.map((m) => `${m.year}-${pad(m.month)}`));
+  const conDato = new Set(meses.filter((m) => !distanciaImposible(m)).map((m) => `${m.year}-${pad(m.month)}`));
   const candidatas = lasAnclas
     .map((l) => ({ l, d: Math.abs(diasEntre(l.fecha, fecha)) }))
     .sort((a, b) => a.d - b.d || (a.l.fecha <= fecha ? -1 : 1));
@@ -251,6 +263,8 @@ function reconstruirDesde(fecha: string, lasAnclas: LecturaKm[], meses: MesTelem
     // pero sin dato de viajes no se sabe; se exige en todo el tramo.
     if (!mesesDelTramo(l.fecha, fecha).every((m) => conDato.has(m))) continue;
     const rodados = l.fecha < fecha ? kmRodadosEntre(l.fecha, fecha, meses, hoy) : -kmRodadosEntre(fecha, l.fecha, meses, hoy);
+    // Un odómetro negativo no existe: con esta lectura no se puede reconstruir.
+    if (l.km + rodados < 0) continue;
     return { km: Math.round(l.km + rodados), fecha, ancla: l, rodados: Math.round(rodados) };
   }
   return null;
