@@ -303,6 +303,9 @@ class _VehiculoFichaScreenState extends State<VehiculoFichaScreen> {
 
   String _medidaLabel(String? id) => id == null ? '—' : (_medidas[id] ?? '—');
 
+  /// null es «sin informar», que no es lo mismo que «No».
+  String _sensorLabel(bool? s) => s == null ? 'Sin informar' : (s ? 'Sí' : 'No');
+
   String _llantaLabel(String? id) {
     if (id == null) return '—';
     final l = _llantas.where((x) => x['id'] == id).firstOrNull;
@@ -587,8 +590,11 @@ class _VehiculoFichaScreenState extends State<VehiculoFichaScreen> {
                 _dato('Medida de neumático',
                     _medidaLabel(v['medida_id'] as String?)),
               if (!porEje)
-                _dato('Tipo de llanta',
+                _dato('Llanta',
                     _llantaLabel(v['tipo_llanta_id'] as String?)),
+              if (!porEje)
+                _dato('Sensor de presión',
+                    _sensorLabel(v['sensor_presion'] as bool?)),
             ],
           ),
           if (porEje && _ejes.isNotEmpty) ...[
@@ -618,6 +624,9 @@ class _VehiculoFichaScreenState extends State<VehiculoFichaScreen> {
                           style: const TextStyle(
                               color: AppColors.textPrimary, fontSize: 12)),
                       Text(_llantaLabel(e['tipo_llanta_id'] as String?),
+                          style: const TextStyle(
+                              color: AppColors.textHint, fontSize: 10)),
+                      Text('Sensor de presión: ${_sensorLabel(e['sensor_presion'] as bool?)}',
                           style: const TextStyle(
                               color: AppColors.textHint, fontSize: 10)),
                     ],
