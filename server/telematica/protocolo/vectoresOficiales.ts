@@ -1,0 +1,37 @@
+/**
+ * Paquetes de ejemplo publicados por Teltonika, copiados tal cual.
+ *
+ * Fuente: https://wiki.teltonika-gps.com/view/Codec (consultada en diciembre
+ * de 2026). El CRC de todos se ha recalculado y coincide con el publicado.
+ *
+ * Son la referencia de las pruebas unitarias. NO sustituyen a la prueba con
+ * un FMC650 real: demuestran que se lee el formato documentado, no que el
+ * equipo lo cumpla en todos los casos.
+ */
+
+/** Codec 8, un registro con cinco elementos (1 ×3, 2 ×1, 8 ×1). */
+export const CODEC8_UN_REGISTRO =
+  "000000000000003608010000016B40D8EA30010000000000000000000000000000000105021503010101425E0F01F10000601A014E0000000000000000010000C7CF";
+
+/** Codec 8, un registro con tres elementos (1 ×2, 2 ×1). */
+export const CODEC8_TRES_ELEMENTOS =
+  "000000000000002808010000016B40D9AD80010000000000000000000000000000000103021503010101425E100000010000F22A";
+
+/** Codec 8, dos registros en un paquete. */
+export const CODEC8_DOS_REGISTROS =
+  "000000000000004308020000016B40D57B480100000000000000000000000000000001010101000000000000016B40D5C198010000000000000000000000000000000101010101000000020000252C";
+
+/** Codec 8 Extended, un registro con elementos de 1, 2, 4 y 8 bytes. */
+export const CODEC8E_UN_REGISTRO =
+  "000000000000004A8E010000016B412CEE000100000000000000000000000000000000010005000100010100010011001D00010010015E2C880002000B000000003544C87A000E000000001DD7E06A00000100002994";
+
+/** Codec 12, respuesta del equipo a un comando (tipo 0x06). No lleva registros AVL. */
+export const CODEC12_RESPUESTA =
+  "00000000000000370C01060000002F4449313A31204449323A30204449333A302041494E313A302041494E323A313639323420444F313A3020444F323A3101000066E3";
+
+/** Codec 13, datos con marca de tiempo. Tampoco lleva registros AVL. */
+export const CODEC13_DATOS =
+  "000000000000001D0D01060000001564E8328168656C6C6F206C65747320746573740D0A0100003548";
+
+/** IMEI del ejemplo de la wiki: 000F seguido de «356307042441013» en ASCII. */
+export const SALUDO_IMEI = "000F333536333037303432343431303133";

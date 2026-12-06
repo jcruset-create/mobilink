@@ -1,0 +1,204 @@
+# Pruebas del módulo de Telemática contra PostgreSQL 16 y 17, y de su imagen.
+#
+# Por qué existe además de tests.yml: la CI general pasa TODO el backend contra
+# PostgreSQL 16, y producción (Supabase) va en la 17. El esquema de Telemática
+# usa particionado nativo, roles, RLS y permisos por columnas, que es justo
+# donde una versión mayor puede cambiar algo. Aquí se prueban las dos.
+#
+# El segundo job construye la imagen real del receptor y la hace recibir del
+# simulador, con las migraciones aplicadas a mano con psql —como se aplicarán
+# en producción— y no con el ayudante de las pruebas.
+#
+# Todo ocurre en contenedores efímeros del runner: no toca ninguna base real,
+# no publica la imagen y no despliega nada.
+name: Tests Telemática
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "server/telematica/**"
+      - "supabase/migrations/telematica/**"
+      - "scripts/telematica-*"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.server.json"
+      - ".github/workflows/tests-telematica.yml"
+  pull_request:
+    paths:
+      - "server/telematica/**"
+      - "supabase/migrations/telematica/**"
+      - "scripts/telematica-*"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.server.json"
+      - ".github/workflows/tests-telematica.yml"
+
+jobs:
+  pruebas:
+    name: Pruebas (PostgreSQL ${{ matrix.postgres }})
+    runs-on: ubuntu-latest
+    strategy:
+      # Si falla una versión interesa saber qué pasa en la otra.
+      fail-fast: false
+      matrix:
+        postgres: ["16", "17"]
+
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_USER: mobilink
+          POSTGRES_PASSWORD: mobilink
+          POSTGRES_DB: mobilink_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mobilink -d mobilink_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Las mismas variables que tests.yml: el arranque global de vitest crea
+      # el esquema de Mobilink y valida la configuración de Supabase al
+      # importarse. Los valores son ficticios a propósito.
+      DATABASE_URL: postgresql://mobilink:mobilink@localhost:5432/mobilink_test
+      PGSSLMODE: disable
+      RUN_DB_TESTS: "1"
+      NODE_ENV: test
+      SUPABASE_URL: http://supabase.invalid
+      SUPABASE_SERVICE_ROLE_KEY: clave-ficticia-de-pruebas
+      SUPABASE_ROADSIDE_BUCKET: roadside
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck del servidor
+        run: npx tsc -p tsconfig.server.json
+
+      - name: Pruebas de Telemática
+        run: npx vitest run server/telematica --reporter=verbose
+
+      - name: El paquete del receptor se construye y se niega a arrancar sin configuración
+        run: bash server/telematica/empaquetar.sh
+
+  imagen:
+    name: Imagen del receptor, de extremo a extremo (PostgreSQL 17)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: mobilink
+          POSTGRES_PASSWORD: mobilink
+          POSTGRES_DB: mobilink_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mobilink -d mobilink_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      ADMIN: postgresql://mobilink:mobilink@localhost:5432/mobilink_test
+      # Contraseña de un usuario que solo existe en el PostgreSQL de este job.
+      CLAVE_RECEPTOR: solo_para_la_ci
+      IMEI: "000000000000001"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - run: npm ci
+
+      - name: Construir la imagen
+        run: docker build -f server/telematica/Dockerfile -t tel-receptor:ci .
+
+      # psql sale de la misma imagen que el servidor: no depende de lo que el
+      # runner traiga instalado.
+      - name: Aplicar las migraciones a mano, dos veces
+        run: |
+          set -euo pipefail
+          sql() { docker run --rm --network host -v "$PWD:/repo:ro" postgres:17 psql "$ADMIN" -v ON_ERROR_STOP=1 -q "$@"; }
+          for vuelta in 1 2; do
+            for f in supabase/migrations/telematica/*.sql; do
+              echo "→ vuelta $vuelta: $f"
+              sql -f "/repo/$f"
+            done
+          done
+          sql -c "create role tel_receptor_ci login password '$CLAVE_RECEPTOR' in role tel_receptor"
+          sql -c "insert into tel_dispositivos (imei, estado, simulado, notas) values ('$IMEI', 'autorizado', true, 'CI')"
+          sql -c "select version, nombre, veces from tel_migraciones order by version"
+
+      - name: Arrancar el receptor
+        run: |
+          set -euo pipefail
+          docker run -d --name receptor --network host \
+            -e TEL_ENTORNO=pruebas \
+            -e TEL_DATABASE_URL="postgresql://tel_receptor_ci:$CLAVE_RECEPTOR@localhost:5432/mobilink_test" \
+            -e TEL_BD_SSL=desactivado \
+            -e TEL_PUERTO_SALUD=8080 \
+            tel-receptor:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/salud; then echo; exit 0; fi
+            sleep 1
+          done
+          echo "El receptor no ha llegado a estar sano"
+          docker logs receptor
+          exit 1
+
+      - name: Enviar con el simulador (y repetir lo mismo)
+        run: npx tsx scripts/telematica-simular.ts --imei "$IMEI" --registros 500 --por-paquete 25 --repetir
+
+      - name: Un IMEI que no está dado de alta se rechaza
+        run: |
+          if npx tsx scripts/telematica-simular.ts --imei 000000000000002 --registros 1; then
+            echo "Se ha aceptado un IMEI sin alta"
+            exit 1
+          fi
+
+      - name: Comprobar lo guardado, el usuario del contenedor y el cierre
+        run: |
+          set -euo pipefail
+          sql() { docker run --rm --network host postgres:17 psql "$ADMIN" -v ON_ERROR_STOP=1 -qAt "$@"; }
+
+          REGISTROS=$(sql -c "select count(*) from tel_registros")
+          PAQUETES=$(sql -c "select count(*) from tel_paquetes where resultado = 'aceptado'")
+          RECHAZOS=$(sql -c "select count(*) from tel_conexiones where resultado = 'imei_no_autorizado'")
+          echo "registros=$REGISTROS paquetes=$PAQUETES rechazos=$RECHAZOS"
+          # 500 registros enviados dos veces: 500 guardados, 40 paquetes recibidos.
+          test "$REGISTROS" = "500"
+          test "$PAQUETES" = "40"
+          test "$RECHAZOS" = "1"
+
+          # No corre como root.
+          test "$(docker exec receptor id -u)" != "0"
+
+          curl -fsS http://127.0.0.1:8080/metricas | grep -E "^tel_" | head -40
+
+          # Cierre ordenado con SIGTERM: código 0 y ninguna conexión sin cerrar.
+          docker stop --time 20 receptor
+          test "$(docker inspect receptor --format '{{.State.ExitCode}}')" = "0"
+          test "$(sql -c "select count(*) from tel_conexiones where cerrada_en is null")" = "0"
+
+          # La contraseña no aparece en el registro del receptor.
+          docker logs receptor > /tmp/receptor.log 2>&1
+          if grep -q "$CLAVE_RECEPTOR" /tmp/receptor.log; then
+            echo "La contraseña de la base de datos aparece en el registro"
+            exit 1
+          fi
+          tail -n 20 /tmp/receptor.log

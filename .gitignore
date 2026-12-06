@@ -76,3 +76,6 @@ GoogleService-Info.plist
 # que llevan números inventados y sirven para la CI.
 server/therefore/fixtures/originales/
 server/therefore/fixtures/reales/
+
+# Paquete del receptor de Telemática (server/telematica/empaquetar.sh)
+dist-telematica
