@@ -183,6 +183,7 @@ export default function TyreControlApp() {
               <Route path="conciliacion-telematica" element={<ConEmpresaActiva><ConciliacionTelematica /></ConEmpresaActiva>} />
               {/* Convertida a la empresa activa: sin desplegable propio. */}
               <Route path="ranking-kilometraje" element={<ConEmpresaActiva><RankingKilometraje /></ConEmpresaActiva>} />
+              <Route path="rendimiento-seguimiento" element={<ConEmpresaActiva><RankingKilometraje seguimiento /></ConEmpresaActiva>} />
               <Route path="km-flota" element={<ConEmpresaActiva><KmFlota /></ConEmpresaActiva>} />
               <Route path="por-donde-ruedan" element={<ConEmpresaActiva><PorDondeRuedan /></ConEmpresaActiva>} />
               <Route path="control-tacografos" element={<ConEmpresaActiva><ControlTacografos /></ConEmpresaActiva>} />
