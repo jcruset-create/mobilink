@@ -17,6 +17,8 @@
  *   5  grupo equivocado = revisión manual; una persona la libera
  *   6  firma con otro secreto: la pasarela rechaza y nada llega al router
  *   7  el bloqueo por impago se puede apagar en Configuración
+ *   9  el panel sabe si la pasarela está en SIMULACIÓN; «Mis accesos» del
+ *      portal enseña horario, número al que llamar y sus teléfonos
  *
  * Sólo con RUN_DB_TESTS=1 y DATABASE_URL a una base DESECHABLE.
  */
@@ -440,5 +442,25 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     expect((await ok(api(`/contracts/${kb.id}`, admin))).status).toBe("active");
     const { rows } = await db.query(`SELECT 1 FROM self_storage_audit_logs WHERE empresa_id = $1 AND action = 'dunning.access_block_skipped'`, [EMPRESA]);
     expect(rows).toHaveLength(1);
+  });
+
+  it("9 · el panel ve la pasarela en SIMULACIÓN; «Mis accesos» enseña horario, número al que llamar y sus teléfonos", async () => {
+    const info = await ok(api("/access-gateway", admin));
+    expect(info).toMatchObject({ configured: true, reachable: true, mode: "simulacion" });
+    expect(info.devices.map((d: any) => d.key)).toEqual(["reus-puerta-01"]);
+    expect(info.doors[0]).toMatchObject({ key: "reus-principal", pulseMs: 2000 });
+    // Nada de IPs ni credenciales en lo que ve el panel.
+    expect(JSON.stringify(info)).not.toMatch(/192\.168|contrasena|RUT_REUS/);
+
+    await ok(api(`/devices/${dispositivo.id}`, admin, { method: "PATCH", body: { phoneNumber: "+34600999888" } }));
+    await ok(api(`/doors/${puerta.id}`, admin, { method: "PATCH", body: { accessSchedule: { rules: [{ days: [1, 2, 3, 4, 5, 6, 7], from: "07:00", to: "22:00" }] } } }));
+    await contratoActivo(ana.id);
+    await telefonoCliente(ana.id, TEL_ANA);
+    const [p] = await ok(portal("/access/doors", AUTH_ANA));
+    expect(p).toMatchObject({ name: "Puerta principal", appEnabled: true, phone: { number: "+34600999888" } });
+    expect(p.schedule.rules[0]).toMatchObject({ from: "07:00", to: "22:00" });
+    expect(await ok(portal("/access/phones", AUTH_ANA))).toEqual([{ phone: TEL_ANA, label: "móvil" }]);
+    // Sin contrato no hay puertas, y sus teléfonos no abren.
+    expect(await ok(portal("/access/doors", AUTH_BEA))).toEqual([]);
   });
 });

@@ -35,6 +35,8 @@ import type {
   OperadorCallCenter,
   Pagina,
   Dispositivo,
+  InfoPasarela,
+  VistaTelefonos,
   EventoAcceso,
   MiembroContrato,
   Puerta,
@@ -311,6 +313,15 @@ export const editarDispositivo = (id: string, d: Record<string, unknown>) => ped
 export const probarDispositivo = (id: string) => pedir<{ ok: boolean; latencyMs: number; code: string | null; message: string | null }>(`/devices/${id}/test`, json({}));
 export const sincronizarDispositivo = (id: string) => pedir<Dispositivo>(`/devices/${id}/sync`, json({}));
 export const crearSalida = (deviceId: string, d: Record<string, unknown>) => pedir<Dispositivo>(`/devices/${deviceId}/outputs`, json(d));
+export const infoPasarela = () => pedir<InfoPasarela>("/access-gateway");
+export const telefonosDispositivo = (id: string) => pedir<VistaTelefonos>(`/devices/${id}/phones`);
+export const leerTelefonosRouter = (id: string) => pedir<VistaTelefonos>(`/devices/${id}/phones/read`, json({}));
+export const registrarTelefonoDispositivo = (id: string, d: { phone: string; kind: "protected" | "imported"; label?: string | null; shortVerified?: boolean; notes?: string | null }) =>
+  pedir<VistaTelefonos>(`/devices/${id}/phones`, json(d));
+export const importarTelefonosDispositivo = (id: string, d: { phones: string[]; kind: "protected" | "imported"; label?: string | null; shortVerified?: boolean }) =>
+  pedir<VistaTelefonos>(`/devices/${id}/phones/import`, json(d));
+export const bajaTelefonoDispositivo = (id: string, phoneId: string, d: { removeFromDevice: boolean; reason: string }) =>
+  pedir<VistaTelefonos>(`/devices/${id}/phones/${phoneId}/remove`, json(d));
 export const editarSalida = (id: string, d: Record<string, unknown>) => pedir<Dispositivo>(`/outputs/${id}`, json(d, "PATCH"));
 
 export const puertas = (centerId?: string | null) => pedir<Puerta[]>(`/doors${query({ centerId })}`);

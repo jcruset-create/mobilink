@@ -140,12 +140,25 @@ export const metodos = () => pedir<MetodoPortal[]>("/payment-methods");
 export const nuevoMetodo = () => pedir<{ url: string }>("/payment-methods/setup", post());
 
 // ── Accesos ──
-export type PuertaPortal = { id: string; name: string; doorType: DoorType; canOpen: boolean; reason: AccessReason };
+export type PuertaPortal = {
+  id: string;
+  name: string;
+  doorType: DoorType;
+  /** La puerta admite abrir desde la app. */
+  appEnabled: boolean;
+  canOpen: boolean;
+  reason: AccessReason;
+  schedule: { timezone?: string; rules: { days: number[]; from: string; to: string }[] } | null;
+  /** Abre llamando a este número (la SIM de la puerta) desde un teléfono autorizado. */
+  phone: { number: string | null; allowedNow: boolean; reason: AccessReason } | null;
+};
+export type TelefonoAcceso = { phone: string; label: string | null };
 export type ResultadoAperturaPortal = { eventId: string; opened: boolean; decision: "granted" | "denied"; reason: AccessReason; executionStatus: ExecutionStatus; message: string };
 export type EventoPortal = { id: string; requestedAt: string; doorName: string | null; method: AccessMethod; decision: "granted" | "denied"; reason: AccessReason; executionStatus: ExecutionStatus; actorName: string | null };
 
 export const puertas = () => pedir<PuertaPortal[]>("/access/doors");
 export const abrir = (doorId: string) => pedir<ResultadoAperturaPortal>("/access/open", post({ doorId }));
+export const telefonosAcceso = () => pedir<TelefonoAcceso[]>("/access/phones");
 export const aperturas = () => pedir<EventoPortal[]>("/access/events");
 
 /**

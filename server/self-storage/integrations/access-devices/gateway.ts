@@ -171,3 +171,41 @@ function fallo(e: unknown, t0: number) {
   const err = e instanceof ErrorDispositivo ? e : new ErrorDispositivo("ERROR", "Error inesperado hablando con la pasarela de accesos.");
   return { ok: false as const, latencyMs: Date.now() - t0, code: err.code, message: err.message };
 }
+
+/**
+ * Lo que dice la pasarela de sí misma: si está configurada y contesta, en qué
+ * modo está (SIMULACIÓN o REAL) y qué claves tiene en su registro. Sirve para
+ * que el panel no enseñe «REAL» de un dispositivo que la pasarela simula.
+ * No incluye IPs, credenciales ni teléfonos (la pasarela no los da).
+ */
+export type InfoPasarela = {
+  configured: boolean;
+  reachable: boolean;
+  mode: "simulacion" | "real" | null;
+  devices: { key: string; name: string; model: string; protectedCount: number }[];
+  doors: { key: string; name: string; device: string; pulseMs: number }[];
+  message: string | null;
+};
+
+export async function infoPasarela(): Promise<InfoPasarela> {
+  const vacia = { devices: [], doors: [] };
+  if (!process.env.ACCESS_GATEWAY_URL || !process.env.ACCESS_GATEWAY_SECRET) {
+    return { configured: false, reachable: false, mode: null, ...vacia, message: "Falta ACCESS_GATEWAY_URL o ACCESS_GATEWAY_SECRET en el servidor." };
+  }
+  try {
+    const { status, j } = await llamar("GET", "/devices");
+    if (status !== 200) return { configured: true, reachable: true, mode: null, ...vacia, message: String(j.mensaje ?? `La pasarela contestó ${status}.`) };
+    const lista = (x: unknown) => (Array.isArray(x) ? (x as Record<string, unknown>[]) : []);
+    return {
+      configured: true,
+      reachable: true,
+      mode: j.modo === "real" ? "real" : j.modo === "simulacion" ? "simulacion" : null,
+      devices: lista(j.dispositivos).map((d) => ({ key: String(d.clave), name: String(d.nombre ?? ""), model: String(d.modelo ?? ""), protectedCount: Number(d.protegidos ?? 0) })),
+      doors: lista(j.puertas).map((p) => ({ key: String(p.clave), name: String(p.nombre ?? ""), device: String(p.dispositivo ?? ""), pulseMs: Number(p.impulsoMs ?? 0) })),
+      message: null,
+    };
+  } catch (e) {
+    const f = fallo(e, Date.now());
+    return { configured: true, reachable: false, mode: null, ...vacia, message: `${f.code}: ${f.message}` };
+  }
+}

@@ -542,20 +542,33 @@ function MetodoPago() {
 
 // ── Accesos ─────────────────────────────────────────────────────────────────
 
+const DIAS = ["", "L", "M", "X", "J", "V", "S", "D"];
+function horarioTexto(h: api.PuertaPortal["schedule"]): string {
+  if (!h?.rules?.length) return "Abierta las 24 horas";
+  return h.rules
+    .map((r) => {
+      const dias = r.days.length === 7 ? "Todos los días" : r.days.map((d) => DIAS[d] ?? "").join(" ");
+      return `${dias} · ${r.from}–${r.to}`;
+    })
+    .join(" / ");
+}
+
 const COLOR_RESULTADO: Record<string, string> = { succeeded: "text-emerald-300", failed: "text-rose-300", timeout: "text-rose-300", pending: "text-amber-300" };
 
 function Accesos() {
   const [puertas, setPuertas] = useState<api.PuertaPortal[] | null>(null);
   const [eventos, setEventos] = useState<api.EventoPortal[] | null>(null);
+  const [telefonos, setTelefonos] = useState<api.TelefonoAcceso[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [abriendo, setAbriendo] = useState<string | null>(null);
   const [resultado, setResultado] = useState<{ doorId: string; ok: boolean; texto: string } | null>(null);
 
   const cargar = useCallback(async () => {
     try {
-      const [p, e] = await Promise.all([api.puertas(), api.aperturas()]);
+      const [p, e, t] = await Promise.all([api.puertas(), api.aperturas(), api.telefonosAcceso().catch(() => null)]);
       setPuertas(p);
       setEventos(e);
+      setTelefonos(t);
       setError(null);
     } catch (e) {
       setError(msg(e));
@@ -570,7 +583,16 @@ function Accesos() {
     setResultado(null);
     try {
       const r = await api.abrir(p.id);
-      setResultado({ doorId: p.id, ok: r.opened, texto: r.decision === "denied" ? `${ETIQUETA_ACCESS_REASON[r.reason]}. ${r.message}` : r.message });
+      // «Abierta» sólo si el equipo confirmó; si no contestó, no se sabe y no se repite sola.
+      const texto =
+        r.decision === "denied"
+          ? `${ETIQUETA_ACCESS_REASON[r.reason]}. ${r.message}`
+          : r.opened
+            ? "Puerta abierta. Empuja en unos segundos."
+            : r.executionStatus === "timeout"
+              ? "La puerta no ha contestado: puede que se haya abierto o no. Comprueba antes de volver a pulsar."
+              : r.message;
+      setResultado({ doorId: p.id, ok: r.opened, texto });
     } catch (e) {
       setResultado({ doorId: p.id, ok: false, texto: msg(e) });
     }
@@ -580,23 +602,60 @@ function Accesos() {
 
   return (
     <div className="space-y-3">
-      <h1 className="text-xl font-black">Accesos</h1>
+      <h1 className="text-xl font-black">Mis accesos</h1>
       {error && <Fallo>{error}</Fallo>}
-      {puertas?.length === 0 && <p className="text-sm text-slate-400">No tienes puertas que abrir desde la app.</p>}
+      {puertas?.length === 0 && <p className="text-sm text-slate-400">No tienes puertas que abrir.</p>}
       {puertas?.map((p) => (
         <Caja key={p.id}>
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="font-bold">{p.name}</div>
-              {!p.canOpen && <div className="text-[12px] text-amber-300">{ETIQUETA_ACCESS_REASON[p.reason]}</div>}
+              <div className="text-[12px] text-slate-400">{horarioTexto(p.schedule)}</div>
+              {p.appEnabled && !p.canOpen && <div className="text-[12px] text-amber-300">{ETIQUETA_ACCESS_REASON[p.reason]}</div>}
             </div>
-            <button className={`${btn} min-w-[7rem] py-3`} disabled={!p.canOpen || abriendo !== null} onClick={() => void abrir(p)}>
-              {abriendo === p.id ? "Abriendo…" : "Abrir"}
-            </button>
+            {p.appEnabled && (
+              <button className={`${btn} min-w-[7rem] py-3`} disabled={!p.canOpen || abriendo !== null} onClick={() => void abrir(p)}>
+                {abriendo === p.id ? "Abriendo…" : "Abrir"}
+              </button>
+            )}
           </div>
+          {p.phone && (
+            <div className="mt-2 text-[13px] text-slate-300">
+              {p.phone.number ? (
+                <>
+                  También abre llamando al{" "}
+                  <a className="font-bold text-orange-300" href={`tel:${p.phone.number.replace(/\s/g, "")}`}>
+                    {p.phone.number}
+                  </a>{" "}
+                  desde un teléfono autorizado (la llamada no se descuelga).
+                </>
+              ) : (
+                "También abre llamando desde un teléfono autorizado."
+              )}
+              {!p.phone.allowedNow && <span className="text-amber-300"> Ahora no: {ETIQUETA_ACCESS_REASON[p.phone.reason]}.</span>}
+            </div>
+          )}
           {resultado?.doorId === p.id && <div className={`mt-2 text-sm ${resultado.ok ? "text-emerald-300" : "text-rose-300"}`}>{resultado.texto}</div>}
         </Caja>
       ))}
+      {telefonos && (
+        <>
+          <h2 className="pt-2 text-sm font-bold">Teléfonos que abren llamando</h2>
+          {telefonos.length === 0 ? (
+            <p className="text-sm text-slate-400">Ninguno. Pide en recepción que autoricen tu móvil para abrir llamando.</p>
+          ) : (
+            <div className="flex flex-wrap gap-2 text-[13px]">
+              {telefonos.map((t) => (
+                <span key={t.phone} className="rounded-xl bg-slate-800 px-3 py-1">
+                  {t.phone}
+                  {t.label ? <span className="text-slate-400"> · {t.label}</span> : null}
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="text-[12px] text-slate-500">Los cambios pueden tardar unos minutos en llegar a la puerta.</p>
+        </>
+      )}
       <h2 className="pt-2 text-sm font-bold">Últimas aperturas</h2>
       {eventos?.length === 0 && <p className="text-sm text-slate-400">Todavía no hay aperturas.</p>}
       <div className="space-y-1">
@@ -683,7 +742,7 @@ export function AbrirConEnlace() {
 
 const PESTANAS = [
   { to: "", label: "Inicio", end: true },
-  { to: "accesos", label: "Accesos" },
+  { to: "accesos", label: "Mis accesos" },
   { to: "facturas", label: "Facturas" },
   { to: "pagos", label: "Pagos" },
   { to: "pago", label: "Método de pago" },

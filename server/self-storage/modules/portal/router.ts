@@ -140,10 +140,18 @@ export function createPortalRouter(): Router {
     const { rows } = await pool.query(
       `SELECT DISTINCT d.id FROM self_storage_doors d
          JOIN self_storage_contracts k ON k.center_id = d.center_id AND k.status NOT IN ('draft','cancelled')
-        WHERE d.empresa_id = $1 AND d.enabled AND d.allow_app
+        WHERE d.empresa_id = $1 AND d.enabled AND (d.allow_app OR d.allow_phone)
           AND ${q.quien.tipo === "customer" ? "k.customer_id = $2" : "k.id = $2"}`,
       [q.empresaId, q.quien.tipo === "customer" ? q.quien.customerId : req.ssMiembro!.contractId]
     );
+    // Número al que se llama para abrir (la SIM del dispositivo), si la puerta abre por llamada.
+    const { rows: llamar } = await pool.query(
+      `SELECT d.id, v.phone_number FROM self_storage_doors d
+         JOIN self_storage_device_outputs o ON o.id = d.device_output_id JOIN self_storage_devices v ON v.id = o.device_id
+        WHERE d.empresa_id = $1 AND d.id = ANY($2::uuid[]) AND d.allow_phone AND v.phone_access_mode <> 'none' AND v.enabled`,
+      [q.empresaId, rows.map((r) => r.id)]
+    );
+    const numero = new Map(llamar.map((r) => [r.id as string, (r.phone_number as string | null) ?? null]));
     const ahora = new Date();
     const out = [];
     for (const { id } of rows) {
@@ -153,9 +161,37 @@ export function createPortalRouter(): Router {
       const ev = evaluateAccess(p, a.actor, ahora, "app");
       // Puertas que no son suyas ni por zona ni por permiso: no se enseñan.
       if (ev.reason === "DOOR_NOT_ALLOWED") continue;
-      out.push({ id: p.id, name: p.name, doorType: p.doorType, canOpen: ev.granted, reason: ev.reason });
+      const porLlamada = numero.has(p.id) ? evaluateAccess(p, a.actor, ahora, "phone") : null;
+      out.push({
+        id: p.id,
+        name: p.name,
+        doorType: p.doorType,
+        // Abrir desde la app sólo si la puerta lo admite.
+        appEnabled: p.allowApp,
+        canOpen: p.allowApp && ev.granted,
+        reason: ev.reason,
+        schedule: p.schedule,
+        // Llamar al número abre si el teléfono está autorizado (lo decide el router con la lista de Mobilink).
+        phone: porLlamada ? { number: numero.get(p.id) ?? null, allowedNow: porLlamada.granted, reason: porLlamada.reason } : null,
+      });
     }
     res.json(out);
+  }));
+
+  /** Sus teléfonos que abren llamando (los del titular con «abre puertas», o el del autorizado). */
+  r.get("/access/phones", ruta(async (req, res) => {
+    const q = quien(req);
+    const { rows } =
+      q.quien.tipo === "customer"
+        ? await pool.query(
+            `SELECT phone_e164 AS phone, label FROM self_storage_customer_phones WHERE empresa_id = $1 AND customer_id = $2 AND allow_door_access ORDER BY phone_e164`,
+            [q.empresaId, q.quien.customerId]
+          )
+        : await pool.query(
+            `SELECT phone_e164 AS phone, NULL AS label FROM self_storage_contract_members WHERE empresa_id = $1 AND id = $2 AND allow_phone AND phone_e164 IS NOT NULL`,
+            [q.empresaId, req.ssMiembro!.memberId]
+          );
+    res.json(rows);
   }));
 
   r.post("/access/open", ruta(async (req, res) => {
