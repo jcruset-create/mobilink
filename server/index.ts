@@ -166,6 +166,7 @@ import { createSateliteRouter } from "./tyrecontrol/satelite/router.ts";
 import { createUbicacionRouter } from "./tyrecontrol/ubicacion/router.ts";
 import { createKilometrajeMensualRouter } from "./tyrecontrol/kilometrajeMensual/router.ts";
 import { createPorDondeRuedaRouter } from "./tyrecontrol/porDondeRueda/router.ts";
+import { createRalentiRouter } from "./tyrecontrol/ralenti/router.ts";
 import { startPorDondeRueda } from "./tyrecontrol/porDondeRueda/worker.ts";
 import { createAltaOperativaRouter } from "./tyrecontrol/altaOperativa/router.ts";
 import { createKilometrajeActualRouter } from "./tyrecontrol/kilometrajeActual/router.ts";
@@ -24552,6 +24553,8 @@ app.use("/api/tyrecontrol/ubicacion", createUbicacionRouter());
 // Kilómetros mensuales: mismo motivo que la conciliación para ir ANTES del router general.
 app.use("/api/tyrecontrol/kilometraje-mensual", createKilometrajeMensualRouter());
 app.use("/api/tyrecontrol/por-donde-rueda", createPorDondeRuedaRouter());
+// Ralentí y eficiencia: solo lee lo ya guardado, no llama a Movertis.
+app.use("/api/tyrecontrol/ralenti", createRalentiRouter());
 // El alta operativa va ANTES del router general de TyreControl, igual que el
 // de kilometraje mensual: si no, la ruta genérica se lo come.
 app.use("/api/tyrecontrol/alta-operativa", createAltaOperativaRouter());
