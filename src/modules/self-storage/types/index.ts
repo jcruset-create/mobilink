@@ -764,6 +764,8 @@ export type Ajustes = {
   /** IVA general de la empresa (porcentaje). */
   default_vat_rate: { value: number; isDefault: boolean };
   "access.rate_limit_per_minute": { value: number; isDefault: boolean };
+  /** Bloquear el acceso al suspender por impago (activado por defecto). */
+  "access.payment_block_enabled": { value: boolean; isDefault: boolean };
   "reservations.ttl_minutes": { value: number; isDefault: boolean };
   "billing.first_sepa_payment_access_policy": { value: FirstSepaPolicy; isDefault: boolean };
   "billing.issuer": { value: Emisor | null; isDefault: boolean };
@@ -817,6 +819,8 @@ export type SalidaDispositivo = {
   outputType: "relay" | "digital_output";
   pulseDurationMs: number;
   enabled: boolean;
+  /** Clave de la puerta en el registro de la pasarela del VPS. */
+  gatewayDoorKey: string | null;
   doorId: string | null;
   doorName: string | null;
 };
@@ -838,6 +842,8 @@ export type Dispositivo = {
   driverOptions: Record<string, string | number | boolean | null>;
   simulation: Record<string, string | number | boolean | null>;
   phoneAccessMode: "none" | "rut_whitelist";
+  /** Clave del dispositivo en el registro de la pasarela del VPS (sólo `gateway`). */
+  gatewayKey: string | null;
   firmware: string | null;
   status: "unknown" | "online" | "offline";
   lastSeenAt: string | null;
@@ -853,7 +859,47 @@ export type Dispositivo = {
   syncError: string | null;
   syncAttempts: number | null;
   syncNextAttemptAt: string | null;
+  /** Lo último leído del router (formato E.164, o las cifras de un número corto). */
+  deviceList: string[] | null;
+  deviceListAt: string | null;
+  unknownOnDevice: string[] | null;
+  /** Retirados en Mobilink que aún hay que quitar del router. */
+  pendingRemovals: string[] | null;
+  lastGatewayOperation: string | null;
+  protectedPhones: number;
   outputs: SalidaDispositivo[];
+};
+
+export type TelefonoRegistrado = {
+  id: string;
+  phone: string;
+  kind: "protected" | "imported";
+  label: string | null;
+  shortVerified: boolean;
+  customerId: string | null;
+  notes: string | null;
+  createdAt: string;
+};
+
+export type VistaTelefonos = {
+  deviceId: string;
+  connectionType: ConnectionType;
+  sync: { status: SyncStatus; error: string | null; lastSuccessAt: string | null; attempts: number; nextAttemptAt: string | null; deviceListAt: string | null };
+  registered: TelefonoRegistrado[];
+  calculated: { phone: string; holders: { tipo: "customer" | "member" | "temporary"; nombre: string; id: string }[] }[];
+  onDevice: string[] | null;
+  differences: { unregisteredOnDevice: string[]; missingOnDevice: string[]; revokedStillOnDevice: string[] } | null;
+  securityIncident: boolean;
+};
+
+/** Lo que dice la pasarela del VPS de sí misma (sin datos de los routers). */
+export type InfoPasarela = {
+  configured: boolean;
+  reachable: boolean;
+  mode: "simulacion" | "real" | null;
+  devices: { key: string; name: string; model: string; protectedCount: number }[];
+  doors: { key: string; name: string; device: string; pulseMs: number }[];
+  message: string | null;
 };
 
 export type Puerta = {

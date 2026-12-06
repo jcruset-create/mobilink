@@ -1847,7 +1847,41 @@ para firmwares antiguos.
 app → pasarela (la de verdad, en el mismo proceso) → RUT241 simulado por
 HTTPS, contra PostgreSQL.
 
+### 29.2 Panel «Control de accesos» y «Mis accesos»
+
+Menú del panel, sección **Control de accesos**:
+
+- **Puertas y dispositivos** (`pages/Puertas.tsx`):
+  - cada dispositivo y cada puerta llevan el distintivo **SIMULACIÓN** o
+    **REAL**. Por la pasarela, el modo lo dice ella (`GET /access-gateway`),
+    no el tipo de conexión;
+  - **ABRIR PUERTA** (naranja) avisa si es una puerta física real;
+    «impulso confirmado» no significa «puerta abierta» (no hay sensor);
+  - un aviso rojo por cada **incidencia de seguridad** y si la pasarela no
+    contesta;
+  - avisa si la clave del dispositivo no está en el registro del VPS;
+  - las salidas por la pasarela muestran su clave de puerta y el impulso del
+    VPS, que no se edita en Mobilink.
+- **Gestionar teléfonos** (`components/TelefonosDispositivo.tsx`):
+  - leer del router y sincronizar (también para liberar una revisión
+    manual);
+  - las diferencias, con «Proteger» o «Importar» para cada número;
+  - protegidos e importados, con alta y baja. Quitar uno del router hay que
+    pedirlo y confirmarlo;
+  - los calculados, con su titular.
+- **Historial y temporales:** la pantalla de Accesos de siempre.
+- **Configuración:** interruptor «Bloqueo del acceso por impago».
+
+**Portal → «Mis accesos»:**
+
+- sus puertas, con horario y el botón **Abrir** si la puerta lo admite. Si
+  el equipo no contesta, avisa de que puede haberse abierto o no y no
+  reintenta;
+- el número al que llamar para abrir (la SIM del dispositivo), si la puerta
+  abre por llamada, y si ahora le dejaría;
+- sus teléfonos que abren llamando (`GET /access/phones`);
+- sus últimas aperturas.
+
 Pendiente:
 
-- **Panel «Control de accesos» y «Mis accesos» del portal.**
 - **Pruebas reales:** cuando OVHcloud active el VPS.

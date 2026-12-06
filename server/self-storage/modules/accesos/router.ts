@@ -22,6 +22,7 @@ import { baseApp } from "../../shared/urls.ts";
 import * as servicio from "./service.ts";
 import { abrirPuerta } from "./apertura.ts";
 import * as telefonos from "./telefonos.ts";
+import { infoPasarela } from "../../integrations/access-devices/gateway.ts";
 
 const centroDe = (req: Request) => (esUuid(req.query.centerId) ? req.query.centerId : null);
 
@@ -30,6 +31,10 @@ export function routerAccesos(): Router {
   const kid = (req: Request) => idDe(req, "id", "El contrato");
 
   // ── Dispositivos y salidas ──
+  // Estado de la pasarela del VPS: configurada, en qué modo (SIMULACIÓN / REAL) y qué claves tiene.
+  r.get("/access-gateway", exigirPermiso("ss.doors.view"), ruta(async (_req, res) => {
+    res.json(await infoPasarela());
+  }));
   r.get("/devices", exigirPermiso("ss.doors.view"), ruta(async (req, res) => {
     res.json(await servicio.dispositivos(actorDe(req).empresaId, centroDe(req)));
   }));

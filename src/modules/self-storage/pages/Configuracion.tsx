@@ -43,6 +43,7 @@ export default function Configuracion() {
   const [sepa, setSepa] = useState<FirstSepaPolicy>("wait_for_success");
   const [iva, setIva] = useState("");
   const [limite, setLimite] = useState("");
+  const [bloqueoImpago, setBloqueoImpago] = useState(true);
   const [terminos, setTerminos] = useState({ version: "", texto: "" });
   const [comercial, setComercial] = useState({ minDurationMonths: "", noticeDays: "", depositMonths: "", depositRefundDays: "", priceIncreaseNoticeDays: "", autoRenewal: true, annualCpiRevision: true });
 
@@ -67,6 +68,7 @@ export default function Configuracion() {
       setSepa(r["billing.first_sepa_payment_access_policy"].value);
       setIva(r.default_vat_rate.value.toFixed(2).replace(".", ","));
       setLimite(String(r["access.rate_limit_per_minute"].value));
+      setBloqueoImpago(r["access.payment_block_enabled"].value);
       setTerminos({ version: r["contracts.terms_version"].value, texto: r["contracts.terms_text"].value });
       const cc = r["contracts.commercial_terms"].value;
       setComercial({
@@ -297,6 +299,17 @@ export default function Configuracion() {
               <TextField label="Intentos por minuto" value={limite} onChange={setLimite} />
             </div>
             <button className={btnPrimary} onClick={() => void guardar({ "access.rate_limit_per_minute": n(limite) }, "Aperturas")}>
+              Guardar
+            </button>
+          </Bloque>
+
+          <Bloque
+            titulo="Bloqueo del acceso por impago"
+            ayuda="Activado (por defecto): al llegar el día de suspensión del flujo de deuda, el cliente deja de poder abrir y su teléfono se retira del router. Desactivado: el flujo sigue igual (suspensión, avisos, requerimientos), pero no se corta el acceso; cada vez que se omite queda en la auditoría."
+          >
+            <CheckField label="Bloquear el acceso automáticamente al suspender por impago" checked={bloqueoImpago} onChange={setBloqueoImpago} />
+            {!bloqueoImpago && <Aviso tono="aviso">Con el bloqueo desactivado, un cliente con deuda sigue abriendo hasta que alguien lo bloquee a mano.</Aviso>}
+            <button className={btnPrimary} onClick={() => void guardar({ "access.payment_block_enabled": bloqueoImpago }, "Bloqueo por impago")}>
               Guardar
             </button>
           </Bloque>

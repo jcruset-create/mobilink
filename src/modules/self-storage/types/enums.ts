@@ -290,7 +290,7 @@ export const ETIQUETA_ACCESS_REASON: Record<AccessReason, string> = {
 export const EXECUTION_STATUSES = ["not_attempted", "pending", "succeeded", "failed", "timeout"] as const;
 export type ExecutionStatus = (typeof EXECUTION_STATUSES)[number];
 
-export const SYNC_STATUSES = ["pending", "synced", "failed"] as const;
+export const SYNC_STATUSES = ["pending", "processing", "synced", "failed", "manual_review"] as const;
 export type SyncStatus = (typeof SYNC_STATUSES)[number];
 
 // ── Call Center ─────────────────────────────────────────────────────────────
