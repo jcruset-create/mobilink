@@ -1065,6 +1065,34 @@ class TyreControlApi {
     };
   }
 
+  /// La llanta y el sensor de la ficha, para saber qué preguntar al cerrar
+  /// la revisión. null si no se puede leer (sin red, por ejemplo): entonces
+  /// no se pregunta nada y la revisión sigue como siempre.
+  static Future<FaltaFicha?> faltaFichaVehiculo(String vehiculoId) async {
+    try {
+      final v = await _db
+          .from('tc_vehiculos')
+          .select('tipo_llanta_id, sensor_presion, medidas_por_eje')
+          .eq('id', vehiculoId)
+          .maybeSingle();
+      if (v == null) return null;
+      final ejes = await _db
+          .from('tc_vehiculo_ejes')
+          .select('eje, tipo_llanta_id, sensor_presion')
+          .eq('vehiculo_id', vehiculoId);
+      return FaltaFicha.de(Map<String, dynamic>.from(v),
+          (ejes as List).map((e) => Map<String, dynamic>.from(e as Map)).toList());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Rellena la llanta y el sensor que faltaban, desde la revisión. La base
+  /// solo escribe donde está vacío (`tc_revision_completar_ficha`).
+  static Future<void> completarFichaDesdeRevision(String vehiculoId, Map<String, dynamic> params) async {
+    await _db.rpc('tc_revision_completar_ficha', params: {'p_vehiculo': vehiculoId, ...params});
+  }
+
   static Future<List<Map<String, dynamic>>> tiposLlantaParaAlta() async {
     final data = await _db
         .from('tc_tipos_llanta')

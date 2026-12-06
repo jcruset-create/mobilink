@@ -14,7 +14,11 @@ import '../theme/app_theme.dart';
 class SelectorLlanta extends StatefulWidget {
   final String? valorId;
   final List<Map<String, dynamic>> llantas;
-  final void Function(String? id, bool decidida) onCambio;
+  final void Function(String? id, bool decidida)? onCambio;
+  /// Si se da, no se busca la fila en la base: se devuelven los pasos (null
+  /// = «No lo sé ahora» o a medias). Es lo que usa la revisión, que tiene
+  /// que funcionar sin red y deja que la base resuelva la fila al subir.
+  final void Function(PasosLlanta? pasos)? onPasos;
   /// Una combinación nueva que acaba de crear la base, para que la pantalla
   /// la tenga en su lista y la sepa nombrar.
   final void Function(Map<String, dynamic> fila)? onCreada;
@@ -25,7 +29,8 @@ class SelectorLlanta extends StatefulWidget {
     super.key,
     required this.valorId,
     required this.llantas,
-    required this.onCambio,
+    this.onCambio,
+    this.onPasos,
     this.onCreada,
     this.noLoSe = false,
   });
@@ -43,17 +48,18 @@ class _SelectorLlantaState extends State<SelectorLlanta> {
 
   Future<void> _cambiar(PasosLlanta n) async {
     setState(() { _pasos = n; _noLoSe = false; _error = null; });
-    if (!n.completa) { widget.onCambio(widget.valorId, false); return; }
+    if (widget.onPasos != null) { widget.onPasos!(n.completa ? n : null); return; }
+    if (!n.completa) { widget.onCambio?.call(widget.valorId, false); return; }
     final ya = buscarCombinacionLlanta(widget.llantas, n);
-    if (ya != null) { widget.onCambio(ya['id'] as String, true); return; }
+    if (ya != null) { widget.onCambio?.call(ya['id'] as String, true); return; }
     setState(() => _buscando = true);
     try {
       final fila = await TyreControlApi.llantaPorPasos(n);
       widget.onCreada?.call(fila);
-      widget.onCambio(fila['id'] as String, true);
+      widget.onCambio?.call(fila['id'] as String, true);
     } catch (e) {
       if (mounted) setState(() => _error = 'No se pudo guardar la llanta: $e');
-      widget.onCambio(widget.valorId, false);
+      widget.onCambio?.call(widget.valorId, false);
     } finally {
       if (mounted) setState(() => _buscando = false);
     }
@@ -103,7 +109,8 @@ class _SelectorLlantaState extends State<SelectorLlanta> {
       Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
         _chip('No lo sé ahora', _noLoSe, () {
           setState(() { _noLoSe = true; _pasos = PasosLlanta.vacios; _error = null; });
-          widget.onCambio(null, true);
+          widget.onCambio?.call(null, true);
+          widget.onPasos?.call(null);
         }),
         if (_buscando)
           const Text('Guardando…', style: TextStyle(color: AppColors.textSecondary))

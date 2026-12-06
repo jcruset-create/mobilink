@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import '../models/models.dart';
+import '../models/tipo_llanta.dart';
 import '../models/umbrales.dart';
 import '../services/impresion_service.dart';
 import '../widgets/imprimir_en_base.dart';
@@ -14,6 +15,7 @@ import '../services/seguimiento_ubicacion.dart';
 import '../services/supabase_service.dart';
 import '../services/tlgx_probe_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/completar_ficha_sheet.dart';
 import '../widgets/km_vehiculo.dart';
 import '../widgets/pausa_trabajo.dart';
 import '../widgets/vehicle_schema.dart';
@@ -82,6 +84,13 @@ class _ReviewScreenState extends State<ReviewScreen> {
   bool _finalizando = false;
   bool _ofreciendoFinal = false; // hay un diálogo de finalizar abierto
   bool _finalOfrecidoYa = false; // ya se ofreció auto-finalizar en esta tanda
+
+  // ── Llanta y sensor que le faltan a la ficha ────────────────
+  /// Se leen al abrir la revisión y se preguntan al cerrarla. null = no se
+  /// han podido leer (sin red): entonces no se pregunta nada.
+  FaltaFicha? _llantaSensorFalta;
+  List<Map<String, dynamic>> _llantasCat = const [];
+  bool _fichaPreguntada = false;
 
   // ── Sonda / modo ruta ────────────────────────────────────────
   final ProbeSession _sonda = ProbeSession.instance;
@@ -252,6 +261,8 @@ class _ReviewScreenState extends State<ReviewScreen> {
         vehiculoId: widget.vehiculo.id,
         revisionId: _revision!.id,
       );
+      // Sin esperar: si tarda o falla, la revisión no se entera.
+      unawaited(_cargarFaltaFicha());
 
       for (final p in posiciones) {
         _detalles[p.id] = RevisionDetalleDraft(posicionId: p.id, neumaticoId: _montajePorPosicion[p.id]?.neumaticoId);
@@ -797,9 +808,52 @@ class _ReviewScreenState extends State<ReviewScreen> {
         content: Text('Kilómetros actualizados a $km km antes de cerrar.')));
   }
 
+  /// Lo que le falta a la ficha (llanta, sensor). Nunca rompe la revisión.
+  Future<void> _cargarFaltaFicha() async {
+    try {
+      final falta = await TyreControlApi.faltaFichaVehiculo(widget.vehiculo.id);
+      if (falta == null || !falta.algo) return;
+      final llantas = falta.llanta ? await TyreControlApi.tiposLlantaParaAlta() : const <Map<String, dynamic>>[];
+      if (mounted) setState(() { _llantaSensorFalta = falta; _llantasCat = llantas; });
+    } catch (_) {
+      // Sin la ficha no se pregunta: la revisión sigue igual.
+    }
+  }
+
+  /// Pregunta lo que falta una sola vez por revisión. Cerrar la hoja o
+  /// «Ahora no» no impide cerrar la revisión.
+  Future<FichaCompletada?> _preguntarFicha() async {
+    final falta = _llantaSensorFalta;
+    if (falta == null || !falta.algo || _fichaPreguntada || !mounted) return null;
+    _fichaPreguntada = true;
+    try {
+      final r = await preguntarFichaAlCerrar(context, falta: falta, llantas: _llantasCat);
+      return (r == null || r.vacia) ? null : r;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Guarda lo contestado. Sin red, a la cola (sube con la revisión); si la
+  /// base lo rechaza, no se insiste: no es motivo para no cerrar la revisión.
+  Future<void> _guardarFicha(FichaCompletada? r) async {
+    if (r == null) return;
+    final params = r.toRpc();
+    try {
+      await TyreControlApi.completarFichaDesdeRevision(widget.vehiculo.id, params);
+    } on PostgrestException {
+      // Rechazada por la base: se deja. Se volverá a preguntar en la siguiente.
+    } catch (_) {
+      try { await OfflineStore.enqueueFicha(widget.vehiculo.id, params); } catch (_) {}
+    }
+  }
+
   Future<void> _finalizar({String estado = 'completada'}) async {
+    final ficha = await _preguntarFicha();
+    if (!mounted) return;
     setState(() => _finalizando = true);
     try {
+      await _guardarFicha(ficha);
       await _refrescarKmSiHaceFalta();
       // Cronometraje automático: fin = ahora; el tipo se DEDUCE de lo medido
       // (alguna presión anotada → "profundidades + presiones"), el técnico no
@@ -1073,6 +1127,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
             onModoRuta: (v) => setState(() => _modoRuta = v),
             onConectar: _conectarSonda,
           ),
+          if (_llantaSensorFalta?.algo == true) _AvisoFaltaFicha(falta: _llantaSensorFalta!),
           Expanded(
             child: _imagenChasis != null
                 ? Padding(
@@ -1131,6 +1186,32 @@ class _ReviewScreenState extends State<ReviewScreen> {
 }
 
 // ── Barra de estado de la sonda ────────────────────────────────
+/// «A este vehículo le falta la llanta / el sensor»: se pregunta al cerrar.
+class _AvisoFaltaFicha extends StatelessWidget {
+  final FaltaFicha falta;
+  const _AvisoFaltaFicha({required this.falta});
+
+  @override
+  Widget build(BuildContext context) {
+    final que = [
+      if (falta.llanta) 'la llanta',
+      if (falta.sensor) 'el sensor de presión',
+    ].join(' y ');
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.warning.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.warning.withValues(alpha: 0.5)),
+      ),
+      child: Text('A este vehículo le falta $que. Fíjate al pasar por las ruedas: te lo preguntamos al cerrar.',
+          style: const TextStyle(color: AppColors.warning, fontSize: 13)),
+    );
+  }
+}
+
 class _SondaBar extends StatelessWidget {
   final ProbeSession sonda;
   final int medidas;

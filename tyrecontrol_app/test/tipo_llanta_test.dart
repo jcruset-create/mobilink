@@ -58,4 +58,57 @@ void main() {
       expect(buscarCombinacionLlanta(lista, p.con(tapacubo: true)), isNull);
     });
   });
+
+  group('FaltaFicha', () {
+    test('sin medidas por eje: mira el vehículo', () {
+      final f = FaltaFicha.de({'medidas_por_eje': false, 'tipo_llanta_id': 'x', 'sensor_presion': null}, const []);
+      expect(f.llanta, isFalse);
+      expect(f.sensor, isTrue);
+      expect(f.algo, isTrue);
+    });
+
+    test('completo: no pregunta nada', () {
+      expect(FaltaFicha.de({'tipo_llanta_id': 'x', 'sensor_presion': false}, const []).algo, isFalse);
+    });
+
+    test('por ejes: solo los ejes que no lo tienen', () {
+      final f = FaltaFicha.de({'medidas_por_eje': true}, [
+        {'eje': 2, 'tipo_llanta_id': null, 'sensor_presion': true},
+        {'eje': 1, 'tipo_llanta_id': 'x', 'sensor_presion': null},
+        {'eje': 3, 'tipo_llanta_id': null, 'sensor_presion': null},
+      ]);
+      expect(f.ejesSinLlanta, [2, 3]);
+      expect(f.ejesSinSensor, [1, 3]);
+    });
+
+    test('por ejes sin filas de ejes: no se pregunta', () {
+      expect(FaltaFicha.de({'medidas_por_eje': true}, const []).algo, isFalse);
+    });
+  });
+
+  group('FichaCompletada', () {
+    test('lo que se manda a la base', () {
+      final c = FichaCompletada()
+        ..llanta = const PasosLlanta(material: 'aluminio', medida: '9.00x22.5', agujeros: 10)
+        ..sensor = false;
+      expect(c.toRpc(), {
+        'p_llanta': {'material': 'aluminio', 'medida': '9.00x22.5', 'tapacubo': false, 'centrado': null, 'agujeros': 10},
+        'p_sensor': false,
+        'p_ejes': null,
+      });
+    });
+
+    test('eje a eje', () {
+      final c = FichaCompletada();
+      c.sensorPorEje[2] = true;
+      expect(c.vacia, isFalse);
+      expect(c.toRpc()['p_ejes'], [
+        {'eje': 2, 'llanta': null, 'sensor_presion': true},
+      ]);
+    });
+
+    test('todo «No lo sé ahora»: vacía, no se manda nada', () {
+      expect(FichaCompletada().vacia, isTrue);
+    });
+  });
 }

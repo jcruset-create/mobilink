@@ -88,6 +88,18 @@ class OfflineStore {
     pendingCount.value = _outbox.length;
   }
 
+  /// La llanta y el sensor contestados al cerrar una revisión sin red. Van
+  /// por pasos, no como id: la combinación la resuelve la base al subir.
+  static Future<void> enqueueFicha(String vehiculoId, Map<String, dynamic> params) async {
+    await _outbox.add({
+      'type': 'ficha',
+      'vehiculoId': vehiculoId,
+      'params': params,
+      'ts': DateTime.now().millisecondsSinceEpoch,
+    });
+    pendingCount.value = _outbox.length;
+  }
+
   /// Copia la foto a almacenamiento persistente y la encola para subir
   /// cuando haya red (la subida real de Storage necesita conexion).
   static Future<void> enqueueFoto(
@@ -199,6 +211,9 @@ class OfflineStore {
           'empresa_id': item['empresaId'], 'vehiculo_id': item['vehiculoId'], 'foto_url': url,
         });
         try { await f.delete(); } catch (_) {}
+      } else if (type == 'ficha') {
+        await TyreControlApi.completarFichaDesdeRevision(
+            item['vehiculoId'] as String, _mapaProfundo(item['params']));
       } else if (type == 'incidencia') {
         final payload = Map<String, dynamic>.from(item['payload'] as Map);
         final localFoto = item['localFoto'] as String?;
@@ -227,6 +242,13 @@ class OfflineStore {
       return false;
     }
   }
+
+  /// Hive devuelve los mapas anidados como Map<dynamic, dynamic>: la base los
+  /// quiere con claves de texto.
+  static Map<String, dynamic> _mapaProfundo(dynamic m) =>
+      Map<String, dynamic>.from((m as Map).map((k, v) => MapEntry(k.toString(), _valorProfundo(v))));
+  static dynamic _valorProfundo(dynamic v) =>
+      v is Map ? _mapaProfundo(v) : (v is List ? v.map(_valorProfundo).toList() : v);
 
   /// Vacía la cola en orden. Se detiene solo ante falta de cobertura; los
   /// rechazos del servidor se apartan al buzón de errores sin bloquear.
