@@ -25,9 +25,37 @@ export type DispositivoAcceso = {
   driverOptions: Record<string, unknown>;
   /** Sólo para el simulador. */
   simulation: Record<string, unknown>;
+  /** Clave del dispositivo en el registro de la pasarela del VPS (conexión «gateway»). */
+  gatewayKey?: string | null;
 };
 
-export type SalidaAcceso = { outputNumber: number; pulseDurationMs: number; outputType: "relay" | "digital_output" };
+export type SalidaAcceso = {
+  outputNumber: number;
+  pulseDurationMs: number;
+  outputType: "relay" | "digital_output";
+  /** Clave de la puerta en el registro de la pasarela (su impulso lo fija la pasarela). */
+  gatewayDoorKey?: string | null;
+  /** La misma orden nunca se ejecuta dos veces (id del evento de acceso). */
+  idempotencyKey?: string;
+  /** Quién la pide, para el registro de la pasarela (sin datos personales). */
+  solicitante?: { tipo: string; id?: string; centro?: string } | null;
+};
+
+/** Plan de teléfonos: asegurar, quitar, y protegidos que nunca se quitan. Números en E.164 (o cortos verificados). */
+export type PlanTelefonos = { ensure: string[]; remove: string[]; protected: string[] };
+
+export type ResultadoPlan = {
+  ok: boolean;
+  /** completed | no_changes | partial (guardado sin confirmar) | error */
+  state: "completed" | "no_changes" | "partial" | "error";
+  /** Lo que el router tiene de verdad tras la operación (en su formato), si se pudo releer. */
+  onDevice: string[] | null;
+  /** Números del router que no estaban en el plan (se han conservado). */
+  unknown: string[];
+  operationId?: string | null;
+  code?: CodigoFallo | string;
+  message?: string;
+};
 
 /** Código de error estable (no texto libre del equipo, que podría filtrar datos). */
 export type CodigoFallo = "OFFLINE" | "TIMEOUT" | "OUTPUT_FAILED" | "AUTH_FAILED" | "NOT_SUPPORTED" | "NOT_CONFIGURED" | "SYNC_FAILED" | "ERROR";
@@ -48,6 +76,13 @@ export interface AccessDeviceAdapter {
   syncAuthorizedPhones(d: DispositivoAcceso, phones: string[]): Promise<ResultadoSync>;
   /** Lo que el equipo tiene ahora (para comparar y para el panel). */
   getAuthorizedPhones(d: DispositivoAcceso): Promise<string[]>;
+  /**
+   * Cambio de teléfonos a partir de lo que el equipo tiene: sólo se tocan los
+   * afectados, los protegidos no se quitan y los desconocidos se conservan.
+   * Si el adapter lo ofrece, la sincronización lo usa en lugar de
+   * `syncAuthorizedPhones` (que reescribe la lista entera).
+   */
+  applyPhonePlan?(d: DispositivoAcceso, plan: PlanTelefonos): Promise<ResultadoPlan>;
 }
 
 /** Error de adapter con su código estable. */

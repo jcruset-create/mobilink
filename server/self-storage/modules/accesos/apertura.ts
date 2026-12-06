@@ -43,7 +43,8 @@ export type ResultadoApertura = {
   message: string;
 };
 
-const TIEMPO_SALIDA_MS = 12_000;
+/** Algo más que la pasarela (15 s): su respuesta, aunque tarde, es la que vale. */
+const TIEMPO_SALIDA_MS = 17_000;
 const POR_IP_MINUTO = 30;
 
 /** Columna del evento que identifica al actor, para contar sus intentos. */
@@ -173,7 +174,18 @@ export async function abrirPuerta(p: PeticionApertura): Promise<ResultadoApertur
   const d = puerta.dispositivo!;
   let r: ResultadoSalida;
   try {
-    r = await conTiempo(adapterDe(d).activateOutput(d, { outputNumber: puerta.outputNumber!, pulseDurationMs: puerta.pulseDurationMs!, outputType: puerta.outputType! }), TIEMPO_SALIDA_MS);
+    r = await conTiempo(
+      adapterDe(d).activateOutput(d, {
+        outputNumber: puerta.outputNumber!,
+        pulseDurationMs: puerta.pulseDurationMs!,
+        outputType: puerta.outputType!,
+        gatewayDoorKey: puerta.gatewayDoorKey,
+        // El id del evento: la misma apertura nunca llega dos veces al router.
+        idempotencyKey: decidido.eventId,
+        solicitante: { tipo: p.method, id: decidido.eventId, centro: puerta.centerId },
+      }),
+      TIEMPO_SALIDA_MS
+    );
   } catch (e) {
     r = { ok: false, latencyMs: TIEMPO_SALIDA_MS, code: "TIMEOUT", message: e instanceof Error ? e.message : "Sin respuesta" };
   }

@@ -3,6 +3,9 @@ import { exigirPermiso } from "../../auth/permissions.ts";
 import { actorDe, esUuid, idDe, ruta, validar } from "../../http.ts";
 import {
   aperturaAdmin,
+  bajaTelefonoDispositivo,
+  importacionTelefonos,
+  telefonoDispositivo,
   dispositivoAlta,
   dispositivoCambio,
   filtroEventos,
@@ -18,6 +21,7 @@ import {
 import { baseApp } from "../../shared/urls.ts";
 import * as servicio from "./service.ts";
 import { abrirPuerta } from "./apertura.ts";
+import * as telefonos from "./telefonos.ts";
 
 const centroDe = (req: Request) => (esUuid(req.query.centerId) ? req.query.centerId : null);
 
@@ -40,6 +44,24 @@ export function routerAccesos(): Router {
   }));
   r.post("/devices/:id/sync", exigirPermiso("ss.devices.manage"), ruta(async (req, res) => {
     res.json(await servicio.sincronizarAhora(actorDe(req), idDe(req, "id", "El dispositivo")));
+  }));
+  // ── Teléfonos del dispositivo: calculados, protegidos, importados y lo que tiene el router ──
+  const did = (req: Request) => idDe(req, "id", "El dispositivo");
+  // Enseña teléfonos y nombres de clientes: no lo ve mantenimiento.
+  r.get("/devices/:id/phones", exigirPermiso("ss.access.view"), ruta(async (req, res) => {
+    res.json(await telefonos.vistaTelefonos(actorDe(req).empresaId, did(req)));
+  }));
+  r.post("/devices/:id/phones/read", exigirPermiso("ss.devices.manage"), ruta(async (req, res) => {
+    res.json(await telefonos.leerDelEquipo(actorDe(req), did(req)));
+  }));
+  r.post("/devices/:id/phones", exigirPermiso("ss.devices.manage"), ruta(async (req, res) => {
+    res.status(201).json(await telefonos.registrarTelefono(actorDe(req), did(req), validar(telefonoDispositivo, req.body)));
+  }));
+  r.post("/devices/:id/phones/import", exigirPermiso("ss.devices.manage"), ruta(async (req, res) => {
+    res.json(await telefonos.importarTelefonos(actorDe(req), did(req), validar(importacionTelefonos, req.body)));
+  }));
+  r.post("/devices/:id/phones/:phoneId/remove", exigirPermiso("ss.devices.manage"), ruta(async (req, res) => {
+    res.json(await telefonos.bajaTelefono(actorDe(req), did(req), idDe(req, "phoneId", "El teléfono"), validar(bajaTelefonoDispositivo, req.body)));
   }));
   r.post("/devices/:id/outputs", exigirPermiso("ss.devices.manage"), ruta(async (req, res) => {
     res.status(201).json(await servicio.crearSalida(actorDe(req), idDe(req, "id", "El dispositivo"), validar(salidaAlta, req.body)));

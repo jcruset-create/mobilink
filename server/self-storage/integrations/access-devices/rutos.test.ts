@@ -66,7 +66,13 @@ describe("Rut241Adapter (API RutOS)", () => {
     expect(r).toMatchObject({ ok: true });
     expect(JSON.stringify(r)).not.toMatch(/tok-/);
     expect(peticiones.map((p) => p.ruta)).toEqual(["/api/login", "/api/io/dout1/actions/change_state"]);
-    expect(peticiones[1].cuerpo).toEqual({ data: { value: "1", time: 2 } });
+    // Comprobado en el RUT241 real: «time» en milisegundos y como texto.
+    expect(peticiones[1].cuerpo).toEqual({ data: { value: "1", time: "1500" } });
+  });
+
+  it("un equipo que pida la duración en segundos se configura con pulseTimeUnit «s»", async () => {
+    await rut.activateOutput(dispositivo({ driverOptions: { pulseTimeUnit: "s" } }), { ...salida, pulseDurationMs: 2000 });
+    expect(peticiones.find((p) => p.ruta.includes("change_state"))?.cuerpo).toEqual({ data: { value: "1", time: "2" } });
   });
 
   it("firmware antiguo (on_off): enciende y SIEMPRE apaga", async () => {

@@ -52,12 +52,15 @@ const COLUMNAS_DISPOSITIVO = `
   v.id, v.center_id AS "centerId", ce.name AS "centerName", v.name, v.manufacturer, v.model, v.serial, v.imei,
   v.phone_number AS "phoneNumber", v.connection_type AS "connectionType", v.endpoint,
   v.credentials_secret_name AS "credentialsSecretName", v.driver_options AS "driverOptions", v.simulation,
-  v.phone_access_mode AS "phoneAccessMode", v.firmware, v.status, v.last_seen_at AS "lastSeenAt",
+  v.phone_access_mode AS "phoneAccessMode", v.gateway_key AS "gatewayKey", v.firmware, v.status, v.last_seen_at AS "lastSeenAt",
   v.last_error AS "lastError", v.last_error_at AS "lastErrorAt", v.enabled, v.notes, v.created_at AS "createdAt",
   s.status AS "syncStatus", s.desired_state AS "syncDesired", s.actual_state AS "syncActual", s.last_attempt_at AS "syncLastAttemptAt",
   s.last_success_at AS "syncLastSuccessAt", s.error AS "syncError", s.attempts AS "syncAttempts", s.next_attempt_at AS "syncNextAttemptAt",
+  s.device_list AS "deviceList", s.device_list_at AS "deviceListAt", s.unknown_on_device AS "unknownOnDevice",
+  s.pending_removals AS "pendingRemovals", s.last_gateway_operation AS "lastGatewayOperation",
+  (SELECT count(*)::int FROM self_storage_device_phones dp WHERE dp.device_id = v.id AND dp.active AND dp.kind = 'protected') AS "protectedPhones",
   (SELECT coalesce(json_agg(json_build_object('id', o.id, 'outputNumber', o.output_number, 'name', o.name, 'outputType', o.output_type,
-           'pulseDurationMs', o.pulse_duration_ms, 'enabled', o.enabled,
+           'pulseDurationMs', o.pulse_duration_ms, 'enabled', o.enabled, 'gatewayDoorKey', o.gateway_door_key,
            'doorId', (SELECT d.id FROM self_storage_doors d WHERE d.device_output_id = o.id),
            'doorName', (SELECT d.name FROM self_storage_doors d WHERE d.device_output_id = o.id)) ORDER BY o.output_number), '[]')
      FROM self_storage_device_outputs o WHERE o.device_id = v.id) AS outputs`;
@@ -97,6 +100,7 @@ const COLUMNA_DISPOSITIVO: Record<string, string> = {
   phoneAccessMode: "phone_access_mode",
   enabled: "enabled",
   notes: "notes",
+  gatewayKey: "gateway_key",
 };
 
 function datosDispositivo<T extends Record<string, unknown>>(d: T): T {
@@ -113,17 +117,28 @@ function soloSimulador(tipo: string, simulation: unknown) {
   }
 }
 
+/** Por la pasarela, el dispositivo se identifica por su clave; nada de endpoint ni credenciales aquí. */
+function coherenciaPasarela(tipo: string, d: { gatewayKey?: string | null; endpoint?: string | null; credentialsSecretName?: string | null }) {
+  if (tipo !== "gateway") return;
+  if (!d.gatewayKey) throw new ErrorSelfStorage("FALTA_CLAVE_PASARELA", "Un dispositivo por la pasarela necesita la clave que tiene en el registro del VPS.", 422);
+  if (d.endpoint || d.credentialsSecretName) {
+    throw new ErrorSelfStorage("PASARELA_SIN_ENDPOINT", "Por la pasarela no se guarda la dirección ni las credenciales del router: están en el VPS.", 422);
+  }
+}
+
 export function crearDispositivo(actor: Actor, d: z.infer<typeof dispositivoAlta>) {
   soloSimulador(d.connectionType, d.simulation);
+  coherenciaPasarela(d.connectionType, d);
   return conCambioDeAcceso(actor.empresaId, async (c, marcar) => {
     const v = datosDispositivo(d);
     const { rows } = await c.query(
       `INSERT INTO self_storage_devices (empresa_id, center_id, name, manufacturer, model, serial, imei, phone_number, connection_type, endpoint,
-         credentials_secret_name, driver_options, simulation, phone_access_mode, enabled, notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
+         credentials_secret_name, driver_options, simulation, phone_access_mode, enabled, notes, gateway_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
       [
         actor.empresaId, d.centerId, v.name, v.manufacturer, v.model, v.serial ?? null, v.imei ?? null, v.phoneNumber ?? null, v.connectionType,
         v.endpoint ?? null, v.credentialsSecretName ?? null, v.driverOptions ?? "{}", v.simulation ?? "{}", v.phoneAccessMode, v.enabled, v.notes ?? null,
+        v.gatewayKey ?? null,
       ]
     );
     const id = rows[0].id as string;
@@ -131,8 +146,8 @@ export function crearDispositivo(actor: Actor, d: z.infer<typeof dispositivoAlta
     if (d.outputs?.length) {
       for (const o of d.outputs) {
         await c.query(
-          `INSERT INTO self_storage_device_outputs (empresa_id, device_id, output_number, name, output_type, pulse_duration_ms) VALUES ($1,$2,$3,$4,$5,$6)`,
-          [actor.empresaId, id, o.outputNumber, o.name, o.outputType, o.pulseDurationMs]
+          `INSERT INTO self_storage_device_outputs (empresa_id, device_id, output_number, name, output_type, pulse_duration_ms, gateway_door_key) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [actor.empresaId, id, o.outputNumber, o.name, o.outputType, o.pulseDurationMs, o.gatewayDoorKey ?? null]
         );
       }
     }
@@ -146,6 +161,11 @@ export function actualizarDispositivo(actor: Actor, id: string, d: z.infer<typeo
   return conCambioDeAcceso(actor.empresaId, async (c, marcar) => {
     const antes = await dispositivo(actor.empresaId, id, c);
     soloSimulador(d.connectionType ?? antes.connectionType, d.simulation);
+    coherenciaPasarela(d.connectionType ?? antes.connectionType, {
+      gatewayKey: d.gatewayKey !== undefined ? d.gatewayKey : antes.gatewayKey,
+      endpoint: d.endpoint !== undefined ? d.endpoint : antes.endpoint,
+      credentialsSecretName: d.credentialsSecretName !== undefined ? d.credentialsSecretName : antes.credentialsSecretName,
+    });
     const set = construirSet(datosDispositivo(d), COLUMNA_DISPOSITIVO, 3);
     if (set.sql) await c.query(`UPDATE self_storage_devices SET ${set.sql} WHERE empresa_id = $1 AND id = $2`, [actor.empresaId, id, ...set.valores]);
     const dif = diferencias(antes, d);
@@ -173,7 +193,11 @@ export async function probarDispositivo(actor: Actor, id: string) {
 export async function sincronizarAhora(actor: Actor, id: string) {
   await dispositivo(actor.empresaId, id);
   await enTx((c) => recalcularDeseado(c, actor.empresaId, id));
-  await pool.query(`UPDATE self_storage_device_syncs SET status = CASE WHEN status = 'synced' THEN status ELSE 'pending' END, next_attempt_at = now() WHERE device_id = $1`, [id]);
+  // Lo pide una persona: también saca el dispositivo de «revisión manual».
+  await pool.query(
+    `UPDATE self_storage_device_syncs SET status = CASE WHEN status IN ('synced','processing') THEN status ELSE 'pending' END, attempts = CASE WHEN status = 'manual_review' THEN 0 ELSE attempts END, next_attempt_at = now() WHERE device_id = $1`,
+    [id]
+  );
   const r = await aplicarSync(id);
   await auditar(pool, actor, { action: "device.sync_requested", entityType: "device", entityId: id, after: { result: r } });
   return dispositivo(actor.empresaId, id);
@@ -183,9 +207,9 @@ export function crearSalida(actor: Actor, deviceId: string, d: z.infer<typeof sa
   return enTx(async (c) => {
     await dispositivo(actor.empresaId, deviceId, c);
     const { rows } = await c.query(
-      `INSERT INTO self_storage_device_outputs (empresa_id, device_id, output_number, name, output_type, pulse_duration_ms, enabled)
-       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-      [actor.empresaId, deviceId, d.outputNumber, d.name, d.outputType, d.pulseDurationMs, d.enabled]
+      `INSERT INTO self_storage_device_outputs (empresa_id, device_id, output_number, name, output_type, pulse_duration_ms, enabled, gateway_door_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+      [actor.empresaId, deviceId, d.outputNumber, d.name, d.outputType, d.pulseDurationMs, d.enabled, d.gatewayDoorKey ?? null]
     );
     await auditar(c, actor, { action: "device_output.created", entityType: "device", entityId: deviceId, after: { outputId: rows[0].id, ...d } });
     return dispositivo(actor.empresaId, deviceId, c);
@@ -199,7 +223,7 @@ export function actualizarSalida(actor: Actor, outputId: string, d: z.infer<type
       [actor.empresaId, outputId]
     );
     if (!rows.length) throw noExiste("La salida");
-    const set = construirSet(d, { outputNumber: "output_number", name: "name", outputType: "output_type", pulseDurationMs: "pulse_duration_ms", enabled: "enabled" }, 3);
+    const set = construirSet(d, { outputNumber: "output_number", name: "name", outputType: "output_type", pulseDurationMs: "pulse_duration_ms", enabled: "enabled", gatewayDoorKey: "gateway_door_key" }, 3);
     if (set.sql) await c.query(`UPDATE self_storage_device_outputs SET ${set.sql} WHERE empresa_id = $1 AND id = $2`, [actor.empresaId, outputId, ...set.valores]);
     await auditar(c, actor, { action: "device_output.updated", entityType: "device", entityId: rows[0].device_id, after: { outputId, ...d } });
     await marcar({ centerIds: [rows[0].center_id] });

@@ -14,7 +14,7 @@
  * por dispositivo: es lo que miran las pruebas para comprobar qué le llegó.
  */
 
-import type { AccessDeviceAdapter, DispositivoAcceso } from "./types.ts";
+import type { AccessDeviceAdapter, DispositivoAcceso, PlanTelefonos, ResultadoPlan } from "./types.ts";
 
 const telefonos = new Map<string, string[]>();
 const aperturas = new Map<string, number[]>();
@@ -61,12 +61,29 @@ export class MockAccessDeviceAdapter implements AccessDeviceAdapter {
   async getAuthorizedPhones(d: DispositivoAcceso) {
     return telefonos.get(d.id) ?? [];
   }
+
+  /** Como el router de verdad: parte de lo que tiene, sólo toca lo afectado, nunca quita un protegido. */
+  async applyPhonePlan(d: DispositivoAcceso, plan: PlanTelefonos): Promise<ResultadoPlan> {
+    const s = sim(d);
+    if (!s.online) return { ok: false, state: "error", onDevice: null, unknown: [], code: "OFFLINE", message: "Simulador: offline" };
+    if (s.sync === "fail") return { ok: false, state: "error", onDevice: null, unknown: [], code: "SYNC_FAILED", message: "Simulador: el equipo rechazó la lista" };
+    const actual = telefonos.get(d.id) ?? [];
+    const protegidos = new Set(plan.protected);
+    const quitar = new Set(plan.remove.filter((n) => !protegidos.has(n) && !plan.ensure.includes(n)));
+    const final = [...new Set([...actual.filter((n) => !quitar.has(n)), ...plan.ensure, ...plan.protected])].sort();
+    const conocidos = new Set([...plan.ensure, ...plan.protected, ...plan.remove]);
+    const cambia = final.length !== actual.length || final.some((n, i) => n !== actual[i]);
+    telefonos.set(d.id, final);
+    return { ok: true, state: cambia ? "completed" : "no_changes", onDevice: final, unknown: actual.filter((n) => !conocidos.has(n)), operationId: null };
+  }
 }
 
 /** Para pruebas: lo que «tiene» el equipo simulado. */
 export const simulador = {
   telefonos: (deviceId: string) => telefonos.get(deviceId) ?? [],
   aperturas: (deviceId: string) => aperturas.get(deviceId) ?? [],
+  /** Lo que «tenía ya» el router antes de Mobilink (accesos administrativos, por ejemplo). */
+  fijarTelefonos: (deviceId: string, lista: string[]) => telefonos.set(deviceId, [...lista].sort()),
   reiniciar: () => {
     telefonos.clear();
     aperturas.clear();

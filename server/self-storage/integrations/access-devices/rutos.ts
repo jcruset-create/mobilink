@@ -5,7 +5,8 @@
  * docs/self-storage/ARQUITECTURA.md §18.4):
  *   · POST /api/login {username, password} → token Bearer de ~5 min;
  *   · POST /api/io/{dout}/actions/change_state {"data":{"value":"1"}};
- *   · desde RutOS 7.18 ese mismo endpoint acepta una duración (pulso nativo);
+ *   · desde RutOS 7.18 ese mismo endpoint acepta una duración (pulso nativo):
+ *     «time» en MILISEGUNDOS, comprobado en el RUT241 de Mobilink;
  *   · el RUT241 tiene UNA salida digital de colector abierto (30 V/300 mA):
  *     la cerradura va con un relé externo.
  *
@@ -168,10 +169,12 @@ export class Rut241Adapter implements AccessDeviceAdapter {
     try {
       if (modo === "native") {
         // RutOS ≥ 7.18: la propia salida se apaga sola al cabo de `time`.
+        // Comprobado en el RUT241 (RUT2M_R_00.07.24.5): «time» en MILISEGUNDOS y como texto
+        // ({"value":"1","time":"2000"} → «State will be changed back after 2000ms»).
         const campo = typeof d.driverOptions.pulseTimeField === "string" ? d.driverOptions.pulseTimeField : "time";
-        const enSegundos = d.driverOptions.pulseTimeUnit !== "ms";
+        const enSegundos = d.driverOptions.pulseTimeUnit === "s";
         const duracion = enSegundos ? Math.max(1, Math.round(s.pulseDurationMs / 1000)) : s.pulseDurationMs;
-        const r = await conTiempo(this.api(d, "POST", ruta, { data: { value: "1", [campo]: duracion } }), TIEMPO_PETICION_MS + 1000);
+        const r = await conTiempo(this.api(d, "POST", ruta, { data: { value: "1", [campo]: String(duracion) } }), TIEMPO_PETICION_MS + 1000);
         return r.status < 300 ? { ok: true, latencyMs: Date.now() - t0, httpStatus: r.status } : { ok: false, latencyMs: Date.now() - t0, code: "OUTPUT_FAILED", httpStatus: r.status };
       }
       // Firmware antiguo: encender, esperar y apagar SIEMPRE (finally), también si algo falla.

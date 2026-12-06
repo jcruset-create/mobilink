@@ -78,12 +78,17 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
     }
   }
 
-  function telefonosDe(lista: unknown, campo: string, d: Rut241): string[] {
+  /**
+   * Un número corto (centralita) sólo puede venir como PROTEGIDO o para
+   * QUITAR: la app sólo los registra si un administrador los ha verificado.
+   * Para ASEGURAR (clientes) nunca, salvo que el dispositivo los admita.
+   */
+  function telefonosDe(lista: unknown, campo: string, d: Rut241, cortos = false): string[] {
     if (lista === undefined) return [];
     if (!Array.isArray(lista) || lista.length > MAX_TELEFONOS || !lista.every((x) => typeof x === "string")) {
       throw new TelefonoNoValido(`«${campo}» tiene que ser una lista de teléfonos (máximo ${MAX_TELEFONOS}).`);
     }
-    return lista.map((n) => formatoEquipo(n, d.cfg.formato));
+    return lista.map((n) => formatoEquipo(n, cortos ? { ...d.cfg.formato, permitirCortos: true } : d.cfg.formato));
   }
 
   async function sincronizar(c: Contexto, clave: string, d: Rut241, plan: { asegurar?: unknown; quitar?: unknown; protegidos?: unknown }, solicitante: unknown) {
@@ -91,9 +96,9 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
     let asegurar: string[], quitar: string[], protegidos: string[];
     try {
       asegurar = telefonosDe(plan.asegurar, "asegurar", d);
-      quitar = telefonosDe(plan.quitar, "quitar", d);
+      quitar = telefonosDe(plan.quitar, "quitar", d, true);
       // Los protegidos del registro del VPS siempre cuentan, diga lo que diga la app.
-      protegidos = [...telefonosDe(plan.protegidos, "protegidos", d), ...ficha.telefonosProtegidos.map((n) => formatoEquipo(n, { ...d.cfg.formato, permitirCortos: true }))];
+      protegidos = [...telefonosDe(plan.protegidos, "protegidos", d, true), ...ficha.telefonosProtegidos.map((n) => formatoEquipo(n, { ...d.cfg.formato, permitirCortos: true }))];
     } catch (e) {
       if (e instanceof TelefonoNoValido) return err(422, e.codigo, e.message);
       throw e;
@@ -244,7 +249,7 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
       if (res.headersSent) return;
       const cuerpo = Buffer.concat(trozos);
       const v = firma.verificar(req.headers, metodo, ruta, cuerpo, ahora());
-      if (!v.ok) return enviar(err(401, v.motivo, "Petición sin firma válida."));
+      if (v.ok === false) return enviar(err(401, v.motivo, "Petición sin firma válida."));
       let json: unknown = null;
       if (cuerpo.length) {
         try {

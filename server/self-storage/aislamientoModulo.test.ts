@@ -69,6 +69,8 @@ const NO_TABLAS = new Set([
   "conflict", "delete", "update", "function", "schema", "public", "authenticated", "anon",
   // variable de PL/pgSQL (SELECT … INTO tipo_centro), no una tabla
   "tipo_centro",
+  // función de PostgreSQL (FROM jsonb_array_elements_text(...)), no una tabla
+  "jsonb_array_elements_text",
 ]);
 
 describe("aislamiento del módulo Self Storage (código)", () => {

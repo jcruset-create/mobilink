@@ -388,12 +388,17 @@ const instante = z.iso.datetime({ offset: true });
 const telefonoTexto = z.string().trim().min(6).max(30);
 const jsonPlano = z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]));
 
+/** Clave en el registro de la pasarela del VPS: minúsculas, cifras y guiones. */
+const clavePasarela = z.string().trim().regex(/^[a-z0-9][a-z0-9-]{1,62}$/, "clave de la pasarela: minúsculas, cifras y guiones").nullable().optional();
+
 const camposSalida = {
   outputNumber: z.number().int().min(1).max(64),
   name: texto(80),
   outputType: z.enum(["relay", "digital_output"]),
   pulseDurationMs: z.number().int().min(100).max(30_000),
   enabled: z.boolean(),
+  /** Puerta en el registro de la pasarela (conexión «gateway»). Su impulso lo fija la pasarela. */
+  gatewayDoorKey: clavePasarela,
 };
 export const salidaAlta = z.strictObject({
   ...camposSalida,
@@ -418,6 +423,8 @@ const camposDispositivo = {
   simulation: jsonPlano,
   phoneAccessMode: z.enum(["none", "rut_whitelist"]),
   enabled: z.boolean(),
+  /** Dispositivo en el registro de la pasarela del VPS (conexión «gateway»). */
+  gatewayKey: clavePasarela,
   notes: textoOpcional(1000),
 };
 export const dispositivoAlta = z.strictObject({
@@ -433,6 +440,29 @@ export const dispositivoAlta = z.strictObject({
   outputs: z.array(z.strictObject({ ...camposSalida, outputType: camposSalida.outputType.default("digital_output"), pulseDurationMs: camposSalida.pulseDurationMs.default(1500), enabled: z.boolean().default(true) })).max(64).default([{ outputNumber: 1, name: "Salida 1", outputType: "digital_output", pulseDurationMs: 1500, enabled: true }]),
 });
 export const dispositivoCambio = z.strictObject(camposDispositivo).partial();
+
+// ── Teléfonos protegidos e importados de un dispositivo ──
+export const telefonoDispositivo = z.strictObject({
+  /** +34… o, para una centralita, sus cifras (3–8): eso sólo con `shortVerified`. */
+  phone: z.string().trim().min(3).max(24),
+  kind: z.enum(["protected", "imported"]).default("protected"),
+  label: textoOpcional(120),
+  shortVerified: z.boolean().default(false),
+  customerId: uuid.nullable().optional(),
+  notes: textoOpcional(500),
+});
+export const bajaTelefonoDispositivo = z.strictObject({
+  /** Además de dejar de protegerlo, quitarlo del router (si nada más lo justifica). */
+  removeFromDevice: z.boolean().default(false),
+  reason: texto(300),
+});
+export const importacionTelefonos = z.strictObject({
+  phones: z.array(z.string().trim().min(3).max(24)).min(1).max(200),
+  kind: z.enum(["protected", "imported"]),
+  label: textoOpcional(120),
+  /** Los números cortos que vengan los ha comprobado un administrador. */
+  shortVerified: z.boolean().default(false),
+});
 
 const horario = z
   .strictObject({

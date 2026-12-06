@@ -1789,8 +1789,65 @@ Adaptador comprobado contra el equipo real
 Estado, API, seguridad e instalación:
 [`mobilink-access-server/README.md`](../../mobilink-access-server/README.md).
 
+### 29.1 La app, conectada a la pasarela (migración 0018)
+
+**Tipo de conexión `gateway`** (`integrations/access-devices/gateway.ts`).
+El dispositivo guarda sólo `gateway_key` («reus-puerta-01») y cada salida su
+`gateway_door_key` («reus-principal»): ni IPs, ni credenciales, ni
+duraciones. El servidor firma cada petición con `ACCESS_GATEWAY_SECRET` y
+la manda a `ACCESS_GATEWAY_URL` (https; http sólo en 127.0.0.1).
+
+- **Abrir:** una orden con `Idempotency-Key` = id del evento y caducidad de
+  10 s. `desconocido` no se repite y no se da por abierta.
+- **Teléfonos, por plan** (`applyPhonePlan`), nunca la lista entera:
+  - `ensure`: los calculados por el motor (contratos, autorizados, temporales);
+  - `remove`: los que Mobilink puso y ya no tocan, más los retirados a mano;
+  - `protected`: los registrados en `self_storage_device_phones`.
+
+**Teléfonos registrados** (`modules/accesos/telefonos.ts`):
+
+| Clase | Qué es | ¿Se retira al sincronizar? |
+|---|---|---|
+| `protected` | Acceso administrativo, centralita verificada | Nunca |
+| `imported` | Estaba en el router; nadie lo ha clasificado | No (se conserva) |
+
+- Leer el router muestra las **diferencias**: en el router sin registrar,
+  registrados que faltan y retirados que el router aún tiene.
+- Dar de baja un registrado lo deja en el router salvo que se pida
+  `removeFromDevice`, y ni así si un contrato o acceso vigente lo justifica.
+- Números cortos: sólo con `shortVerified` (un administrador).
+- Ver: `ss.access.view` (mantenimiento no). Cambiar: `ss.devices.manage`.
+
+**Cola de sincronización** (`self_storage_device_syncs`):
+
+| Estado | Significado |
+|---|---|
+| `pending` | Hay algo que enviar |
+| `processing` | En curso (si se queda así más de 5 min, se recupera) |
+| `synced` | Lo deseado está aplicado **y** no quedan retiradas pendientes; la pasarela lo ha confirmado releyendo el router |
+| `failed` | Error; reintento con espera creciente (`next_attempt_at`) |
+| `manual_review` | A medias, grupo equivocado o 8 fallos: espera a una persona («Sincronizar») |
+
+**Incidencia de seguridad:** `pending_removals` no vacío y el estado no es
+`synced`. Significa que un teléfono retirado en Mobilink todavía abre en el
+router.
+
+**Aviso:** al pasar un dispositivo de conectado a desconectado se encola
+`staff.device_offline` para el personal.
+
+**Bloqueo por impago:** el ajuste `access.payment_block_enabled` vale `true`
+por defecto. Con `false` el flujo de deuda sigue (suspensión, avisos), pero no
+bloquea el acceso, y se audita `dunning.access_block_skipped`.
+
+**Adaptador RutOS directo (`rutos.ts`):** el impulso se manda en
+milisegundos, como comprobó el equipo real. `pulseTimeUnit: "s"` lo cambia
+para firmwares antiguos.
+
+**Prueba de punta a punta:** `accesosPasarela.integration.test.ts`. Recorre
+app → pasarela (la de verdad, en el mismo proceso) → RUT241 simulado por
+HTTPS, contra PostgreSQL.
+
 Pendiente:
 
-- **Conexión de la app a la pasarela:** tipo de conexión `gateway`, teléfonos
-  protegidos e importados, estados de la cola y panel «Control de accesos».
+- **Panel «Control de accesos» y «Mis accesos» del portal.**
 - **Pruebas reales:** cuando OVHcloud active el VPS.
