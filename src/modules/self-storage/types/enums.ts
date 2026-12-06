@@ -210,10 +210,11 @@ export const ETIQUETA_DOOR_TYPE: Record<DoorType, string> = {
 };
 
 /** Cómo se llega al dispositivo. Sólo lo usa el adapter; el dominio no lo mira. */
-export const CONNECTION_TYPES = ["mock", "direct_http", "vpn_http", "rms"] as const;
+export const CONNECTION_TYPES = ["mock", "gateway", "direct_http", "vpn_http", "rms"] as const;
 export type ConnectionType = (typeof CONNECTION_TYPES)[number];
 export const ETIQUETA_CONNECTION_TYPE: Record<ConnectionType, string> = {
   mock: "Simulador",
+  gateway: "Pasarela del VPS (VPN RMS)",
   direct_http: "API RutOS directa (HTTPS)",
   vpn_http: "API RutOS por VPN",
   rms: "Teltonika RMS (preparado)",

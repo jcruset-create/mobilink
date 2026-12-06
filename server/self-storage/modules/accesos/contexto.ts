@@ -26,14 +26,16 @@ export type PuertaCargada = HechosPuerta & {
   outputNumber: number | null;
   pulseDurationMs: number | null;
   outputType: "relay" | "digital_output" | null;
+  /** Clave de la puerta en la pasarela del VPS (conexión «gateway»). */
+  gatewayDoorKey: string | null;
   dispositivo: DispositivoAcceso | null;
 };
 
 const SELECT_PUERTA = `
   SELECT d.id, d.empresa_id, d.center_id, d.zone_id, d.name, d.door_type, d.enabled, d.allow_app, d.allow_phone,
          d.access_schedule, d.device_output_id, ce.timezone,
-         o.output_number, o.pulse_duration_ms, o.output_type, o.enabled AS output_enabled,
-         v.id AS device_id, v.name AS device_name, v.manufacturer, v.model, v.connection_type, v.endpoint,
+         o.output_number, o.pulse_duration_ms, o.output_type, o.enabled AS output_enabled, o.gateway_door_key,
+         v.id AS device_id, v.name AS device_name, v.manufacturer, v.model, v.connection_type, v.endpoint, v.gateway_key,
          v.credentials_secret_name, v.driver_options, v.simulation, v.enabled AS device_enabled, v.status AS device_status
     FROM self_storage_doors d
     JOIN self_storage_centers ce ON ce.id = d.center_id
@@ -51,6 +53,7 @@ export function dispositivoDeFila(r: Record<string, unknown>): DispositivoAcceso
     credentialsSecretName: (r.credentials_secret_name as string) ?? null,
     driverOptions: (r.driver_options as Record<string, unknown>) ?? {},
     simulation: (r.simulation as Record<string, unknown>) ?? {},
+    gatewayKey: (r.gateway_key as string) ?? null,
   };
 }
 
@@ -75,6 +78,7 @@ function aPuerta(r: Record<string, unknown>): PuertaCargada {
     outputNumber: (r.output_number as number) ?? null,
     pulseDurationMs: (r.pulse_duration_ms as number) ?? null,
     outputType: (r.output_type as "relay" | "digital_output") ?? null,
+    gatewayDoorKey: (r.gateway_door_key as string) ?? null,
     dispositivo: conSalida ? dispositivoDeFila(r) : null,
   };
 }

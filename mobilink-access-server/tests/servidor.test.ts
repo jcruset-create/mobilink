@@ -198,6 +198,18 @@ describe("pasarela · teléfonos", () => {
     expect(sim.telefonos).toEqual(ADMIN);
   });
 
+  it("un número corto (centralita) vale como protegido o para quitar, nunca para asegurar", async () => {
+    const corto = await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: [], quitar: [], protegidos: ["30777"] });
+    expect(corto.body).toMatchObject({ ok: true, anadidos: ["30777"] });
+    expect(sim.telefonos).toContain("30777");
+    const fuera = await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: [], quitar: ["30777"], protegidos: [] });
+    expect(fuera.body).toMatchObject({ ok: true, quitados: ["30777"] });
+    expect(sim.telefonos).toEqual(ADMIN);
+    const mal = await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: ["30777"], quitar: [], protegidos: [] });
+    expect(mal).toMatchObject({ status: 422, body: { codigo: "TELEFONO_NO_VALIDO" } });
+    expect(sim.telefonos).toEqual(ADMIN);
+  });
+
   it("alta y baja sueltas; un teléfono extranjero o no válido no llega al router", async () => {
     expect((await llamar("POST", "/devices/reus-puerta-01/phones", { telefonos: ["+34622222222"] })).body.ok).toBe(true);
     expect(sim.telefonos).toContain("622222222");
