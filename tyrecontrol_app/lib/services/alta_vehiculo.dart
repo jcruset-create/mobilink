@@ -30,6 +30,8 @@ class EjeAlta {
   String? medidaId;
   String? llantaId;
   double? presionBar;
+  /// ¿Lleva sensor de presión? null = sin contestar.
+  bool? sensorPresion;
   bool directriz;
   bool motriz;
   bool elevable;
@@ -40,6 +42,7 @@ class EjeAlta {
     this.medidaId,
     this.llantaId,
     this.presionBar,
+    this.sensorPresion,
     this.directriz = false,
     this.motriz = false,
     this.elevable = false,
@@ -52,6 +55,8 @@ class EjeAlta {
         'medida_id': medidaId,
         'tipo_llanta_id': llantaId,
         'presion_bar': presionBar,
+        // Solo si se ha contestado: sin la clave, la base deja el que hubiera.
+        if (sensorPresion != null) 'sensor_presion': sensorPresion,
         'directriz': directriz,
         'motriz': motriz,
         'elevable': elevable,
@@ -82,7 +87,7 @@ String? medidaComun(List<EjeAlta> ejes) {
   return ejes.every((e) => e.medidaId == m) ? m : null;
 }
 
-/// Copia medida, llanta y presión de un eje a todos los demás. Los
+/// Copia medida, llanta, presión y sensor de un eje a todos los demás. Los
 /// interruptores (direccional, motriz, elevable) NO se copian: son de cada eje.
 void aplicarATodos(List<EjeAlta> ejes, EjeAlta origen) {
   for (final e in ejes) {
@@ -90,6 +95,7 @@ void aplicarATodos(List<EjeAlta> ejes, EjeAlta origen) {
     e.medidaId = origen.medidaId;
     e.llantaId = origen.llantaId;
     e.presionBar = origen.presionBar;
+    e.sensorPresion = origen.sensorPresion;
   }
 }
 
