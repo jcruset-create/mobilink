@@ -1,0 +1,19 @@
+{
+  "name": "mobilink-access-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pasarela de control de accesos de Mobilink Self Storage: recibe órdenes firmadas del servidor de Mobilink y habla con los routers Teltonika RUT241 por la VPN de RMS.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "scripts": {
+    "start": "node --experimental-strip-types src/arrancar.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "llamar": "node --experimental-strip-types scripts/llamar-pasarela.ts",
+    "fijar-certificado": "node --experimental-strip-types scripts/fijar-certificado.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {},
+  "_nota": "Sin dependencias de ejecución: sólo módulos de Node. En el VPS no hay npm install ni paquetes de terceros que auditar. Las herramientas de desarrollo (typescript, vitest) salen de la raíz del repositorio, y sus pruebas las ejecuta el vitest de la raíz."
+}

@@ -1,0 +1,32 @@
+# /etc/caddy/Caddyfile
+#
+# HTTPS con certificado válido (Let's Encrypt, renovación automática) delante
+# de la pasarela, que sólo escucha en 127.0.0.1. Cambia el dominio por el
+# vuestro (un registro DNS A apuntando a la IP pública del VPS).
+#
+# Sólo se publican las rutas de la API de la pasarela. El router y su panel
+# NO se publican: siguen únicamente dentro de la VPN.
+
+accesos.ejemplo-mobilink.es {
+	encode gzip
+
+	@api path /health /devices /devices/* /doors/* /operations/*
+	handle @api {
+		reverse_proxy 127.0.0.1:8787
+	}
+	handle {
+		respond 404
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/accesos.log {
+			roll_keep 10
+		}
+	}
+}

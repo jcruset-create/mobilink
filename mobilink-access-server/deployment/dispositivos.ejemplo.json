@@ -1,0 +1,23 @@
+{
+  "_nota": "Registro de dispositivos y puertas de la pasarela. SIN secretos: las credenciales van en la variable de entorno cuyo nombre indica «credenciales». La huella y el certificado salen de scripts/fijar-certificado.ts. Los teléfonos protegidos son los accesos administrativos que ya tiene el router: se rellenan en el VPS, no se suben al repositorio.",
+  "dispositivos": [
+    {
+      "clave": "reus-puerta-01",
+      "nombre": "Mobilink - Puerta 01",
+      "fabricante": "Teltonika",
+      "modelo": "RUT241",
+      "host": "192.168.255.6",
+      "puerto": 443,
+      "certificado": "/etc/mobilink-access/certificados/reus-puerta-01.pem",
+      "huellaSha256": "00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00",
+      "credenciales": "RUT_REUS_PUERTA_01",
+      "grupo": { "config": "user_groups", "seccion": "1", "nombre": "Puerta", "campo": "tel" },
+      "formato": { "formato": "es_nacional", "extranjeros": "rechazar" },
+      "listaVacia": "borrar_opcion",
+      "telefonosProtegidos": []
+    }
+  ],
+  "puertas": [
+    { "clave": "reus-principal", "nombre": "Puerta principal", "dispositivo": "reus-puerta-01", "salida": "dout1", "impulsoMs": 2000 }
+  ]
+}
