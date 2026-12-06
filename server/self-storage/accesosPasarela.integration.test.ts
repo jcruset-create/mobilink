@@ -122,7 +122,7 @@ async function arrancarPasarela() {
         nombre: "Mobilink - Puerta 01",
         fabricante: "Teltonika",
         modelo: "RUT241",
-        host: "192.168.255.6",
+        host: "192.168.255.200",
         puerto: 443,
         certificado: "/no/se/usa.pem",
         huellaSha256: CERT.huella,
