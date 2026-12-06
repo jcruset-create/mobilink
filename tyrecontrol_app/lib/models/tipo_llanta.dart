@@ -121,3 +121,83 @@ Map<String, dynamic>? buscarCombinacionLlanta(List<Map<String, dynamic>> lista, 
   }
   return null;
 }
+
+extension PasosLlantaJson on PasosLlanta {
+  /// Tal cual la espera `tc_revision_completar_ficha`.
+  Map<String, dynamic> toJson() => {
+        'material': material,
+        'medida': medida,
+        'tapacubo': tapacubo ?? false,
+        'centrado': centrado,
+        'agujeros': agujeros,
+      };
+}
+
+/// Lo que le falta a la ficha del vehículo de la llanta y el sensor de
+/// presión, para preguntarlo al cerrar la revisión en la tablet.
+class FaltaFicha {
+  final bool porEje;
+  /// Sin medidas por eje: el vehículo entero.
+  final bool faltaLlanta;
+  final bool faltaSensor;
+  /// Con medidas por eje: qué ejes no la tienen.
+  final List<int> ejesSinLlanta;
+  final List<int> ejesSinSensor;
+
+  const FaltaFicha({
+    required this.porEje,
+    this.faltaLlanta = false,
+    this.faltaSensor = false,
+    this.ejesSinLlanta = const [],
+    this.ejesSinSensor = const [],
+  });
+
+  bool get llanta => porEje ? ejesSinLlanta.isNotEmpty : faltaLlanta;
+  bool get sensor => porEje ? ejesSinSensor.isNotEmpty : faltaSensor;
+  bool get algo => llanta || sensor;
+
+  /// [vehiculo]: la fila de tc_vehiculos. [ejes]: sus filas de
+  /// tc_vehiculo_ejes. Un vehículo por ejes sin filas de ejes no se pregunta:
+  /// no habría dónde guardarlo (eso se arregla en el panel).
+  factory FaltaFicha.de(Map<String, dynamic> vehiculo, List<Map<String, dynamic>> ejes) {
+    final porEje = vehiculo['medidas_por_eje'] == true;
+    if (!porEje) {
+      return FaltaFicha(
+        porEje: false,
+        faltaLlanta: vehiculo['tipo_llanta_id'] == null,
+        faltaSensor: vehiculo['sensor_presion'] == null,
+      );
+    }
+    int n(Map<String, dynamic> e) => (e['eje'] as num).toInt();
+    return FaltaFicha(
+      porEje: true,
+      ejesSinLlanta: [for (final e in ejes) if (e['tipo_llanta_id'] == null) n(e)]..sort(),
+      ejesSinSensor: [for (final e in ejes) if (e['sensor_presion'] == null) n(e)]..sort(),
+    );
+  }
+}
+
+/// Lo contestado al cerrar. Lo que queda en null es «No lo sé ahora».
+class FichaCompletada {
+  PasosLlanta? llanta;
+  bool? sensor;
+  final Map<int, PasosLlanta> llantaPorEje = {};
+  final Map<int, bool> sensorPorEje = {};
+
+  bool get vacia => llanta == null && sensor == null && llantaPorEje.isEmpty && sensorPorEje.isEmpty;
+
+  /// Los parámetros de `tc_revision_completar_ficha` (sin el vehículo).
+  Map<String, dynamic> toRpc() {
+    final ejes = {...llantaPorEje.keys, ...sensorPorEje.keys}.toList()..sort();
+    return {
+      'p_llanta': llanta?.toJson(),
+      'p_sensor': sensor,
+      'p_ejes': ejes.isEmpty
+          ? null
+          : [
+              for (final e in ejes)
+                {'eje': e, 'llanta': llantaPorEje[e]?.toJson(), 'sensor_presion': sensorPorEje[e]},
+            ],
+    };
+  }
+}
