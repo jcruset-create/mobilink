@@ -61,6 +61,12 @@ export class LimitePorPuerta {
     return null;
   }
 
+  /** Olvida las aperturas anotadas (pruebas). */
+  reiniciar(): void {
+    this.ultima.clear();
+    this.ventana = [];
+  }
+
   anotar(puerta: string, ahora = Date.now()): void {
     this.ultima.set(puerta, ahora);
     this.ventana.push(ahora);

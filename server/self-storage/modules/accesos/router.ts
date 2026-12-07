@@ -9,6 +9,7 @@ import {
   dispositivoAlta,
   dispositivoCambio,
   filtroEventos,
+  filtroIncidenciasAcceso,
   miembroAlta,
   miembroCambio,
   permisoManual,
@@ -98,11 +99,18 @@ export function routerAccesos(): Router {
         ip: req.ip ?? null,
         userAgent: req.get("user-agent") ?? null,
         adminReason: d.reason ?? null,
+        clientRequestId: d.requestId ?? null,
       })
     );
   }));
 
   // ── Eventos ──
+  /** Incidencias: equipos caídos, colas con error, retiradas pendientes y aperturas fallidas o sin confirmar. */
+  r.get("/access-incidents", exigirPermiso("ss.access.view"), ruta(async (req, res) => {
+    const f = validar(filtroIncidenciasAcceso, req.query);
+    res.json(await servicio.incidenciasAccesos(actorDe(req).empresaId, f));
+  }));
+
   r.get("/access-events", exigirPermiso("ss.access.view"), ruta(async (req, res) => {
     res.json(await servicio.eventos(actorDe(req).empresaId, validar(filtroEventos, req.query)));
   }));

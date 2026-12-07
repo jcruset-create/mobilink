@@ -17,7 +17,7 @@ import * as bajas from "../bajas/service.ts";
 import * as fianzas from "../fianzas/service.ts";
 import { pool } from "../../shared/db.ts";
 import { evaluateAccess } from "../../domain/accesos.ts";
-import { abrirPuerta } from "../accesos/apertura.ts";
+import { abrirPuerta, resultadoDe } from "../accesos/apertura.ts";
 import { cargarActor, cargarPuerta, type Quien } from "../accesos/contexto.ts";
 import { temporalPorToken } from "../accesos/service.ts";
 import { urlsRetorno } from "../../shared/urls.ts";
@@ -112,7 +112,15 @@ export function createPortalRouter(): Router {
     const t = await temporalPorToken(d.token);
     if (!t) throw noExiste("El enlace");
     res.json(
-      await abrirPuerta({ empresaId: t.empresaId, quien: { tipo: "temporary", temporaryAccessId: t.id }, doorId: d.doorId, method: "temporary_link", ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null })
+      await abrirPuerta({
+        empresaId: t.empresaId,
+        quien: { tipo: "temporary", temporaryAccessId: t.id },
+        doorId: d.doorId,
+        method: "temporary_link",
+        ip: req.ip ?? null,
+        userAgent: req.get("user-agent") ?? null,
+        clientRequestId: d.requestId ?? null,
+      })
     );
   }));
 
@@ -158,6 +166,8 @@ export function createPortalRouter(): Router {
       const p = await cargarPuerta(pool, q.empresaId, id);
       const a = await cargarActor(pool, q.empresaId, q.quien, p);
       if (!a) continue;
+      // Una puerta cuyo equipo está en pruebas (laboratorio) no se enseña a clientes.
+      if (p.salida?.dispositivo.stage !== "production") continue;
       const ev = evaluateAccess(p, a.actor, ahora, "app");
       // Puertas que no son suyas ni por zona ni por permiso: no se enseñan.
       if (ev.reason === "DOOR_NOT_ALLOWED") continue;
@@ -170,6 +180,8 @@ export function createPortalRouter(): Router {
         appEnabled: p.allowApp,
         canOpen: p.allowApp && ev.granted,
         reason: ev.reason,
+        // Estado del botón ANTES de pulsar: disponible, o por qué no (denegado, suspendido, desconectado).
+        buttonState: p.allowApp && ev.granted ? "available" : resultadoDe("denied", ev.reason, "not_attempted", null),
         schedule: p.schedule,
         // Llamar al número abre si el teléfono está autorizado (lo decide el router con la lista de Mobilink).
         phone: porLlamada ? { number: numero.get(p.id) ?? null, allowedNow: porLlamada.granted, reason: porLlamada.reason } : null,
@@ -197,7 +209,9 @@ export function createPortalRouter(): Router {
   r.post("/access/open", ruta(async (req, res) => {
     const d = validar(aperturaPortal, req.body);
     const q = quien(req);
-    res.json(await abrirPuerta({ empresaId: q.empresaId, quien: q.quien, doorId: d.doorId, method: "app", ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null }));
+    res.json(
+      await abrirPuerta({ empresaId: q.empresaId, quien: q.quien, doorId: d.doorId, method: "app", ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null, clientRequestId: d.requestId ?? null })
+    );
   }));
 
   r.get("/access/events", ruta(async (req, res) => {

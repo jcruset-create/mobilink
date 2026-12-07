@@ -37,7 +37,7 @@ import { registrar } from "./registro.ts";
 
 export const VERSION = "1.0.0";
 
-export type Pasarela = { servidor: http.Server; auditoria: Auditoria };
+export type Pasarela = { servidor: http.Server; auditoria: Auditoria; limite: LimitePorPuerta };
 
 type Respuesta = { status: number; cuerpo: unknown };
 type Contexto = { metodo: string; ruta: string; consulta: string; cuerpo: Buffer; json: unknown; requestId: string; idemKey: string | null };
@@ -355,7 +355,7 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
   });
   servidor.requestTimeout = 30_000;
   servidor.headersTimeout = 10_000;
-  return { servidor, auditoria };
+  return { servidor, auditoria, limite };
 }
 
 function solicitanteDe(v: unknown): Operacion["solicitante"] {

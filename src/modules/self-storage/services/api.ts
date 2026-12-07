@@ -41,6 +41,7 @@ import type {
   MiembroContrato,
   Puerta,
   ResultadoApertura,
+  IncidenciaAcceso,
   Ajustes,
   Bootstrap,
   CasoImpago,
@@ -327,7 +328,10 @@ export const editarSalida = (id: string, d: Record<string, unknown>) => pedir<Di
 export const puertas = (centerId?: string | null) => pedir<Puerta[]>(`/doors${query({ centerId })}`);
 export const crearPuerta = (d: Record<string, unknown>) => pedir<Puerta>("/doors", json(d));
 export const editarPuerta = (id: string, d: Record<string, unknown>) => pedir<Puerta>(`/doors/${id}`, json(d, "PATCH"));
-export const abrirPuerta = (id: string, reason?: string) => pedir<ResultadoApertura>(`/doors/${id}/open`, json({ reason: reason || null }));
+/** `requestId`: el mismo para los reintentos de una misma pulsación; el servidor nunca manda dos órdenes con él. */
+export const abrirPuerta = (id: string, reason: string | undefined, requestId: string) =>
+  pedir<ResultadoApertura>(`/doors/${id}/open`, json({ reason: reason || null, requestId }));
+export const incidenciasAccesos = (f: { centerId?: string | null; dias?: number } = {}) => pedir<IncidenciaAcceso[]>(`/access-incidents${query(f)}`);
 
 export const eventosAcceso = (f: { doorId?: string; customerId?: string; contractId?: string; centerId?: string; decision?: string; method?: string; limit?: number }) =>
   pedir<EventoAcceso[]>(`/access-events${query(f)}`);

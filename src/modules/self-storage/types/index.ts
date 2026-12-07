@@ -17,6 +17,8 @@ import type {
   ConnectionType,
   DoorType,
   ExecutionStatus,
+  DeviceStage,
+  OpenOutcome,
   SyncStatus,
   ContractStage,
   ContractStatus,
@@ -845,6 +847,10 @@ export type Dispositivo = {
   /** Clave del dispositivo en el registro de la pasarela del VPS (sólo `gateway`). */
   gatewayKey: string | null;
   firmware: string | null;
+  /** Laboratorio: no abre para clientes ni recibe sus teléfonos. Producción: en servicio. */
+  stage: DeviceStage;
+  /** Última latencia medida (ms) de una prueba o apertura completa. */
+  lastLatencyMs: number | null;
   status: "unknown" | "online" | "offline";
   lastSeenAt: string | null;
   lastError: string | null;
@@ -924,6 +930,9 @@ export type Puerta = {
   connectionType: ConnectionType | null;
   deviceStatus: "unknown" | "online" | "offline" | null;
   deviceEnabled: boolean | null;
+  /** Etapa del dispositivo de su salida: en laboratorio no abre para clientes. */
+  deviceStage: DeviceStage | null;
+  lastLatencyMs: number | null;
   lastSeenAt: string | null;
   lastError: string | null;
   lastErrorAt: string | null;
@@ -961,7 +970,25 @@ export type ResultadoApertura = {
   decision: "granted" | "denied";
   reason: AccessReason;
   executionStatus: ExecutionStatus;
+  /** Qué enseñar en el botón (ver OPEN_OUTCOMES). */
+  outcome: OpenOutcome;
+  /** true sólo si el EQUIPO confirmó la activación de la salida; NO que la puerta se abriera. */
+  activationConfirmed: boolean;
+  /** La misma pulsación ya se había recibido: es el resultado de la primera. */
+  repeated?: boolean;
   message: string;
+};
+
+export type IncidenciaAcceso = {
+  kind: "device_offline" | "sync_failed" | "sync_manual_review" | "pending_removal" | "unknown_phones" | "open_failed" | "open_unconfirmed";
+  severity: "high" | "medium" | "low";
+  at: string | null;
+  deviceId: string | null;
+  deviceName: string | null;
+  doorId: string | null;
+  doorName: string | null;
+  eventId: string | null;
+  detail: string;
 };
 
 export type MiembroContrato = {

@@ -19,6 +19,15 @@
  *   7  el bloqueo por impago se puede apagar en Configuración
  *   9  el panel sabe si la pasarela está en SIMULACIÓN; «Mis accesos» del
  *      portal enseña horario, número al que llamar y sus teléfonos
+ *  10  LABORATORIO: el cliente no ve ni abre la puerta, su teléfono no llega
+ *      al router y la cola automática no escribe; el personal sí abre;
+ *      pasar a producción queda auditado
+ *  11  la misma pulsación (requestId) dos veces, también a la vez: UNA orden
+ *      al router y el mismo resultado; otra persona con ese id = 409
+ *  12  estados del botón: orden enviada (nunca «puerta abierta»),
+ *      desconectado, sin confirmación (no se repite sola), suspendido
+ *  13  incidencias: equipo caído, apertura sin confirmar y retirada pendiente;
+ *      la latencia medida queda en el dispositivo
  *
  * Sólo con RUN_DB_TESTS=1 y DATABASE_URL a una base DESECHABLE.
  */
@@ -261,13 +270,15 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     router.llamadas = [];
     router.aperturas = 0;
     router.caducarSesiones();
+    // Cada prueba empieza sin la espera entre aperturas de la misma puerta (la de la prueba anterior).
+    pasarela.limite.reiniciar();
     centro = await ok(api("/centers", admin, { method: "POST", body: { code: "REUS", name: "Reus", city: "Reus" } }), 201);
     zona = await ok(api(`/centers/${centro.id}/zones`, admin, { method: "POST", body: { code: "Z1", name: "Zona 1" } }), 201);
     await ok(api("/settings/billing.issuer", admin, { method: "PUT", body: { value: { name: "Mobilink Storage SL", taxId: "B12345674", address: "Av. Principal 1, Reus", email: "avisos@mobilink.test" } } }));
     dispositivo = await ok(
       api("/devices", admin, {
         method: "POST",
-        body: { centerId: centro.id, name: "Mobilink - Puerta 01", connectionType: "gateway", gatewayKey: "reus-puerta-01", outputs: [{ outputNumber: 1, name: "dout1", gatewayDoorKey: "reus-principal", pulseDurationMs: 2000 }] },
+        body: { centerId: centro.id, name: "Mobilink - Puerta 01", connectionType: "gateway", gatewayKey: "reus-puerta-01", stage: "production", outputs: [{ outputNumber: 1, name: "dout1", gatewayDoorKey: "reus-principal", pulseDurationMs: 2000 }] },
       }),
       201
     );
@@ -463,4 +474,112 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     // Sin contrato no hay puertas, y sus teléfonos no abren.
     expect(await ok(portal("/access/doors", AUTH_BEA))).toEqual([]);
   });
+
+  it("10 · LABORATORIO: el cliente ni ve ni abre, su teléfono no llega al router y la cola no escribe; el personal sí abre", async () => {
+    await ok(api(`/devices/${dispositivo.id}`, admin, { method: "PATCH", body: { stage: "lab" } }));
+    await contratoActivo(ana.id);
+    await telefonoCliente(ana.id, TEL_ANA);
+    await sincronizar();
+    // La cola automática no ha escrito en el router: sólo están los administrativos.
+    expect(router.telefonos).toEqual(ADMIN_ROUTER);
+    expect(router.llamadas.some((l) => l.operacion === "uci.set" || l.operacion === "uci.delete")).toBe(false);
+    // Ni siquiera a mano: en laboratorio la lista deseada no lleva clientes.
+    await ok(api(`/devices/${dispositivo.id}/sync`, admin, { method: "POST", body: {} }));
+    expect(router.telefonos).toEqual(ADMIN_ROUTER);
+    // El portal no la enseña y, si se intenta, se deniega sin mandar nada.
+    expect(await ok(portal("/access/doors", AUTH_ANA))).toEqual([]);
+    const r = await ok(abrir(AUTH_ANA, puerta.id));
+    expect(r).toMatchObject({ decision: "denied", reason: "DEVICE_IN_LAB", outcome: "denied", activationConfirmed: false });
+    expect(router.aperturas).toBe(0);
+    // El personal sí (apertura administrativa de prueba, auditada).
+    const a = await ok(api(`/doors/${puerta.id}/open`, admin, { method: "POST", body: { reason: "Prueba de laboratorio" } }));
+    expect(a).toMatchObject({ decision: "granted", outcome: "sent", activationConfirmed: true });
+    expect(router.aperturas).toBe(1);
+    // Pasar a producción: auditoría propia, y desde entonces el cliente abre y su teléfono llega.
+    await ok(api(`/devices/${dispositivo.id}`, admin, { method: "PATCH", body: { stage: "production" } }));
+    const { rows } = await db.query(`SELECT before, after FROM self_storage_audit_logs WHERE empresa_id = $1 AND action = 'device.stage_production'`, [EMPRESA]);
+    expect(rows).toHaveLength(1);
+    await sincronizar();
+    expect(router.telefonos).toEqual([...ADMIN_ROUTER, "611222333"]);
+    pasarela.limite.reiniciar(); // la pasarela no abre la misma puerta durante el impulso (+1 s)
+    expect(await ok(abrir(AUTH_ANA, puerta.id))).toMatchObject({ outcome: "sent" });
+  }, 20_000);
+
+  it("11 · la misma pulsación dos veces (también a la vez): UNA orden al router y el mismo resultado", async () => {
+    await contratoActivo(ana.id);
+    const requestId = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+    const pulsar = () => portal("/access/open", AUTH_ANA, { method: "POST", body: { doorId: puerta.id, requestId } });
+    const [a, b] = await Promise.all([pulsar(), pulsar()]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(router.aperturas).toBe(1);
+    expect(a.body.eventId).toBe(b.body.eventId);
+    const c = await ok(pulsar());
+    expect(c).toMatchObject({ eventId: a.body.eventId, repeated: true });
+    expect(router.aperturas).toBe(1);
+    const { rows } = await db.query(`SELECT count(*)::int AS n FROM self_storage_access_events WHERE empresa_id = $1 AND client_request_id = $2`, [EMPRESA, requestId]);
+    expect(rows[0].n).toBe(1);
+    // Otra persona con el mismo identificador: no ve el resultado ajeno.
+    await contratoActivo(bea.id);
+    const otra = await portal("/access/open", AUTH_BEA, { method: "POST", body: { doorId: puerta.id, requestId } });
+    expect(otra.status).toBe(409);
+    expect(router.aperturas).toBe(1);
+  });
+
+  it("12 · estados del botón: enviada (sin «puerta abierta»), desconectado, sin confirmación y suspendido", async () => {
+    const k = await contratoActivo(ana.id);
+    const [p] = await ok(portal("/access/doors", AUTH_ANA));
+    expect(p.buttonState).toBe("available");
+    const enviada = await ok(abrir(AUTH_ANA, puerta.id));
+    expect(enviada).toMatchObject({ outcome: "sent", activationConfirmed: true });
+    expect(enviada.message).toMatch(/Orden enviada correctamente/);
+    expect(enviada.message).not.toMatch(/puerta abierta/i);
+
+    pasarela.limite.reiniciar();
+    router.fallos.aperturaSinRespuesta = true;
+    const sinConfirmar = await ok(abrir(AUTH_ANA, puerta.id));
+    expect(sinConfirmar).toMatchObject({ executionStatus: "timeout", outcome: "error", activationConfirmed: false });
+    expect(sinConfirmar.message).toMatch(/puede haber llegado o no/);
+    // Una sola orden: lo que no se sabe si llegó no se repite solo.
+    expect(router.llamadas.filter((l) => l.operacion === "rest.change_state")).toHaveLength(2);
+
+    router.fallos = { sinConexion: true };
+    pasarela.limite.reiniciar();
+    const caida = await ok(abrir(AUTH_ANA, puerta.id));
+    expect(caida.outcome).toBe("offline");
+
+    router.fallos = {};
+    await sincronizar(); // vuelve a «online»
+    // Bloqueo administrativo del contrato (como lo deja el panel): «Acceso suspendido».
+    await db.query(`INSERT INTO self_storage_access_blocks (empresa_id, customer_id, contract_id, reason, source, created_by) VALUES ($1,$2,$3,'manual','staff',$4)`, [EMPRESA, ana.id, k.id, admin.usuario]);
+    const [bloqueada] = await ok(portal("/access/doors", AUTH_ANA));
+    expect(bloqueada.buttonState).toBe("suspended");
+    expect(await ok(abrir(AUTH_ANA, puerta.id))).toMatchObject({ decision: "denied", outcome: "suspended" });
+  }, 30_000);
+
+  it("13 · incidencias: equipo caído, apertura sin confirmar y teléfono retirado pendiente; latencia guardada", async () => {
+    await contratoActivo(ana.id);
+    await ok(abrir(AUTH_ANA, puerta.id));
+    const d = (await ok(api("/devices", admin)))[0];
+    expect(d.stage).toBe("production");
+    expect(d.lastLatencyMs).toEqual(expect.any(Number));
+    expect(await ok(api("/access-incidents", admin))).toEqual([]);
+
+    pasarela.limite.reiniciar();
+    router.fallos.aperturaSinRespuesta = true;
+    await ok(abrir(AUTH_ANA, puerta.id));
+    router.fallos = { sinConexion: true };
+    await sincronizar();
+    const inc = await ok(api("/access-incidents", admin));
+    const tipos = inc.map((i: any) => i.kind);
+    expect(tipos).toContain("device_offline");
+    expect(tipos).toContain("open_unconfirmed");
+    expect(inc.every((i: any) => i.severity)).toBe(true);
+    // Nada sensible: ni IPs ni credenciales.
+    expect(JSON.stringify(inc)).not.toMatch(/192\.168|contrasena|token/i);
+    // Otra empresa no ve nada de esto.
+    const otra = { usuario: admin.usuario, empresa: "00000000-0000-4000-a000-0000005544ff", nombre: "Otra" };
+    const ajena = await api("/access-incidents", otra);
+    expect(ajena.status === 403 || (ajena.status === 200 && ajena.body.length === 0)).toBe(true);
+  }, 20_000);
 });

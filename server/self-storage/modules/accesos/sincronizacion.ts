@@ -184,10 +184,10 @@ export async function marcarCambioAcceso(c: Ejecutor, empresaId: string, o: Obje
  * Aplica en los dispositivos después del COMMIT (no se habla con un equipo
  * con una transacción abierta). Si falla, el trabajo `accesos` reintenta.
  */
-export function programarAplicacion(deviceIds: string[], esperaMs = 250): void {
+export function programarAplicacion(deviceIds: string[], esperaMs = 250, manual = false): void {
   if (!deviceIds.length || process.env.SELF_STORAGE_JOBS === "0") return;
   setTimeout(() => {
-    for (const id of deviceIds) void aplicarSync(id).catch((e) => console.error("[Self Storage] sincronización de dispositivo:", e));
+    for (const id of deviceIds) void aplicarSync(id, { manual }).catch((e) => console.error("[Self Storage] sincronización de dispositivo:", e));
   }, esperaMs).unref?.();
 }
 
@@ -228,7 +228,12 @@ const SELECT_SYNC = `
  * puso antes y ya no corresponden, y los protegidos e importados no se tocan.
  * Lo que el router tenga sin registrar se conserva y se enseña en el panel.
  */
-export async function aplicarSync(deviceId: string): Promise<"synced" | "failed" | "skipped" | "manual_review"> {
+export async function aplicarSync(deviceId: string, o: { manual?: boolean } = {}): Promise<"synced" | "failed" | "skipped" | "manual_review"> {
+  // En LABORATORIO sólo escribe en el router una acción del personal, nunca la cola automática.
+  if (!o.manual) {
+    const { rows: etapa } = await pool.query(`SELECT stage FROM self_storage_devices WHERE id = $1`, [deviceId]);
+    if (etapa[0]?.stage !== "production") return "skipped";
+  }
   // Se reserva el turno: dos procesos no aplican el mismo dispositivo a la vez.
   const { rows: tomado } = await pool.query(
     `UPDATE self_storage_device_syncs SET status = 'processing', last_attempt_at = now(), updated_at = now()
@@ -329,14 +334,16 @@ export async function reintentarSync(deviceId: string): Promise<void> {
 }
 
 /** Último contacto con el dispositivo: online/offline y último error. Devuelve el estado que tenía antes. */
-export async function registrarComunicacion(deviceId: string, ok: boolean, error: string | null, firmware?: string | null): Promise<string | null> {
+export async function registrarComunicacion(deviceId: string, ok: boolean, error: string | null, firmware?: string | null, latenciaMs?: number | null): Promise<string | null> {
+  const latencia = ok && typeof latenciaMs === "number" && Number.isFinite(latenciaMs) ? Math.min(Math.max(Math.round(latenciaMs), 0), 600_000) : null;
   const { rows } = await pool.query(
     ok
-      ? `UPDATE self_storage_devices v SET status = 'online', last_seen_at = now(), firmware = coalesce($2, v.firmware)
+      ? `UPDATE self_storage_devices v SET status = 'online', last_seen_at = now(), firmware = coalesce($2, v.firmware),
+                last_latency_ms = coalesce($3, v.last_latency_ms)
            FROM (SELECT id, status AS antes FROM self_storage_devices WHERE id = $1) a WHERE v.id = a.id RETURNING a.antes`
       : `UPDATE self_storage_devices v SET status = 'offline', last_error = $2, last_error_at = now()
            FROM (SELECT id, status AS antes FROM self_storage_devices WHERE id = $1) a WHERE v.id = a.id RETURNING a.antes`,
-    ok ? [deviceId, firmware ?? null] : [deviceId, (error ?? "sin respuesta").slice(0, 500)]
+    ok ? [deviceId, firmware ?? null, latencia] : [deviceId, (error ?? "sin respuesta").slice(0, 500)]
   );
   return rows[0]?.antes ?? null;
 }
@@ -350,7 +357,7 @@ export async function registrarComunicacion(deviceId: string, ok: boolean, error
 export async function trabajoAccesos(): Promise<{ dispositivos: number; aplicados: number; fallidos: number; desconectados: number }> {
   const { rows } = await pool.query(
     `SELECT v.id, v.empresa_id, v.name AS device_name, v.id AS device_id, v.manufacturer, v.model, v.connection_type, v.endpoint, v.gateway_key,
-            v.credentials_secret_name, v.driver_options, v.simulation, ce.name AS center_name
+            v.credentials_secret_name, v.driver_options, v.simulation, v.stage, ce.name AS center_name
        FROM self_storage_devices v JOIN self_storage_centers ce ON ce.id = v.center_id WHERE v.enabled`
   );
   let aplicados = 0;
@@ -359,17 +366,34 @@ export async function trabajoAccesos(): Promise<{ dispositivos: number; aplicado
   for (const v of rows) {
     const d = dispositivoDeFila(v);
     const estado: EstadoDispositivo = await adapterDe(d).getStatus(d).catch(() => ({ online: false, latencyMs: 0, code: "ERROR" as const, message: "error" }));
-    const antes = await registrarComunicacion(v.id, estado.online, estado.online ? null : `${estado.code ?? "OFFLINE"}: ${estado.message ?? ""}`, estado.firmware ?? null);
+    const antes = await registrarComunicacion(v.id, estado.online, estado.online ? null : `${estado.code ?? "OFFLINE"}: ${estado.message ?? ""}`, estado.firmware ?? null, estado.latencyMs);
     if (!estado.online && antes === "online") {
       desconectados++;
       await avisarDesconexion(v.empresa_id, v.id, v.device_name, v.center_name, `${estado.code ?? "OFFLINE"}: ${estado.message ?? ""}`);
     }
     await enTx((c) => recalcularDeseado(c, v.empresa_id, v.id));
+    // En LABORATORIO la cola automática no escribe en el router: sólo el personal, a mano.
+    if (v.stage !== "production") continue;
     const r = await aplicarSync(v.id);
     if (r === "synced") aplicados++;
     if (r === "failed" || r === "manual_review") fallidos++;
   }
   return { dispositivos: rows.length, aplicados, fallidos, desconectados };
+}
+
+/**
+ * El equipo no contesta (detectado fuera del latido, p. ej. al abrir): se
+ * marca desconectado y, si estaba conectado, se avisa al personal igual que
+ * desde el trabajo `accesos`.
+ */
+export async function marcarSinConexion(deviceId: string, error: string): Promise<void> {
+  const antes = await registrarComunicacion(deviceId, false, error);
+  if (antes !== "online") return;
+  const { rows } = await pool.query(
+    `SELECT v.empresa_id, v.name, ce.name AS center_name FROM self_storage_devices v JOIN self_storage_centers ce ON ce.id = v.center_id WHERE v.id = $1`,
+    [deviceId]
+  );
+  if (rows[0]) await avisarDesconexion(rows[0].empresa_id, deviceId, rows[0].name, rows[0].center_name, error);
 }
 
 async function avisarDesconexion(empresaId: string, deviceId: string, nombre: string, centro: string, motivo: string): Promise<void> {
