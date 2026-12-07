@@ -285,6 +285,8 @@ export type DocumentoOperacion = {
   subidoAtMs: number;
   /** Enlace temporal: caduca, así que no vale guardarlo en ningún sitio. */
   url: string | null;
+  /** `CIERRE_ERP` = el cierre de caja de Genes del día; null = un justificante. */
+  clase?: string | null;
 };
 
 // ── Conceptos de gasto ─────────────────────────────────────────────────────

@@ -45,6 +45,9 @@ export type DocumentoOperacion = {
   subidoAtMs: number;
   /** Enlace temporal. Caduca: no sirve para guardarlo en ningún sitio. */
   url: string | null;
+  /** `CIERRE_ERP` = el cierre de caja de Genes del día; null = un justificante. */
+  clase: string | null;
+  subidoPor: string | null;
 };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -61,6 +64,8 @@ function aDocumento(r: any, url: string | null = null): DocumentoOperacion {
     anuladoMotivo: r.anulado_motivo,
     subidoAtMs: Number(r.subido_at_ms),
     url,
+    clase: r.clase ?? null,
+    subidoPor: r.subido_por ?? null,
   };
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
@@ -369,6 +374,7 @@ export async function documentosSueltosDeJornada(
   const { rows } = await pool.query(
     `SELECT * FROM cash_operation_documents
       WHERE empresa_id = $1 AND session_id = $2 AND operation_id IS NULL AND NOT anulado
+        AND clase IS DISTINCT FROM 'CIERRE_ERP'
       ORDER BY id`,
     [empresaId, sessionId]
   );
@@ -450,6 +456,8 @@ export async function documentosDeJornada(sessionId: number): Promise<
           LIMIT 1
        ) li ON true
       WHERE d.session_id = $1 AND NOT d.anulado
+        -- El cierre de Genes tiene su propio sitio en el informe: aquí no.
+        AND d.clase IS DISTINCT FROM 'CIERRE_ERP'
       ORDER BY o.id NULLS LAST, d.id`,
     [sessionId]
   );
@@ -512,6 +520,145 @@ export async function anularDocumento(
   return aDocumento(rows[0]);
 }
 
+
+// ── El cierre de Genes del día ─────────────────────────────────────────────
+
+/** La marca de los documentos que son el cierre de caja de la ERP (Genes). */
+export const CLASE_CIERRE_ERP = "CIERRE_ERP";
+
+/**
+ * Adjunta el PDF del cierre de caja de Genes a una jornada.
+ *
+ * Se admite con la jornada cerrada, y es lo normal: Genes saca su cierre
+ * después del nuestro. Solo cuelga un papel, no mueve dinero, así que no hace
+ * falta reabrir nada.
+ *
+ * Uno vivo por jornada. Si ya había uno, el nuevo lo SUSTITUYE: el anterior
+ * queda anulado con su motivo —se sabe que existió y quién lo cambió— y deja
+ * de salir en el informe.
+ */
+export async function adjuntarCierreErp(
+  ctx: Contexto,
+  sessionId: number,
+  fichero: { originalname: string; mimetype: string; buffer: Buffer }
+): Promise<DocumentoOperacion> {
+  // El cierre de Genes es un PDF: una foto del listado no se compara igual.
+  if (fichero.mimetype !== "application/pdf") {
+    throw new ErrorCaja("FORMATO_NO_ADMITIDO", "El cierre de Genes tiene que ser un PDF.", 400);
+  }
+  exigirFicheroValido(fichero);
+
+  const { rows: sesiones } = await pool.query(
+    `SELECT id, fecha FROM cash_sessions WHERE id = $1 AND empresa_id = $2`,
+    [sessionId, ctx.empresaId]
+  );
+  if (sesiones.length === 0) {
+    throw new ErrorCaja("JORNADA_NO_ENCONTRADA", "La jornada no existe.", 404);
+  }
+
+  const ahora = Date.now();
+  const ruta = rutaDocumento(ctx.empresaId, sessionId, null, ".pdf", ahora);
+  const sha = huella(fichero.buffer);
+
+  // Primero el fichero: si esto falla, no queda una fila apuntando a nada.
+  const guardado = await guardarDocumento(ruta, fichero.buffer, fichero.mimetype);
+
+  const client = await pool.connect();
+  let fila;
+  let sustituido: number | null;
+  try {
+    await client.query("BEGIN");
+    const { rows: previos } = await client.query(
+      `UPDATE cash_operation_documents
+          SET anulado = true, sustituido = true, anulado_por = $3, anulado_at_ms = $4,
+              anulado_motivo = 'Sustituido por otro cierre de Genes'
+        WHERE empresa_id = $1 AND session_id = $2 AND clase = 'CIERRE_ERP' AND NOT anulado
+        RETURNING id, version`,
+      [ctx.empresaId, sessionId, ctx.userId, ahora]
+    );
+    sustituido = previos[0]?.id ?? null;
+    const { rows } = await client.query(
+      `INSERT INTO cash_operation_documents
+         (empresa_id, operation_id, session_id, nombre, mime, tamano_bytes, ruta,
+          sha256, version, reemplaza_a, clase, subido_por, subido_at_ms)
+       VALUES ($1,NULL,$2,$3,$4,$5,$6,$7,$8,$9,'CIERRE_ERP',$10,$11)
+       RETURNING *`,
+      [
+        ctx.empresaId,
+        sessionId,
+        fichero.originalname.slice(0, 200),
+        fichero.mimetype,
+        guardado.tamanoBytes,
+        ruta,
+        sha,
+        previos[0] ? Number(previos[0].version) + 1 : 1,
+        sustituido,
+        ctx.userId,
+        ahora,
+      ]
+    );
+    fila = rows[0];
+    await client.query("COMMIT");
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+
+  await registrarAuditoria({
+    empresaId: ctx.empresaId,
+    userId: ctx.userId,
+    accion: "cash.document.attach_erp_close",
+    entidad: "cash_operation_documents",
+    entidadId: String(fila.id),
+    detalle: {
+      jornada: sesiones[0].fecha,
+      nombre: fichero.originalname,
+      tamanoBytes: guardado.tamanoBytes,
+      sha256: sha,
+      sustituyeA: sustituido,
+    },
+    ip: ctx.ip,
+  });
+
+  return aDocumento(fila, await urlFirmada(ruta));
+}
+
+/** El cierre de Genes vivo de una jornada, con su enlace recién firmado; o null. */
+export async function cierreErpDeJornada(
+  empresaId: string,
+  sessionId: number
+): Promise<(DocumentoOperacion & { subidoPorNombre: string | null }) | null> {
+  const { rows } = await pool.query(
+    `SELECT * FROM cash_operation_documents
+      WHERE empresa_id = $1 AND session_id = $2 AND clase = 'CIERRE_ERP' AND NOT anulado
+      ORDER BY id DESC LIMIT 1`,
+    [empresaId, sessionId]
+  );
+  if (rows.length === 0) return null;
+  // El nombre es cortesía: si no se puede leer, el documento sale igual.
+  const nombre = rows[0].subido_por
+    ? await pool
+        .query<{ nombre: string | null }>(`SELECT nombre FROM app_usuarios WHERE id::text = $1`, [
+          String(rows[0].subido_por),
+        ])
+        .then((r) => r.rows[0]?.nombre ?? null)
+        .catch(() => null)
+    : null;
+  return { ...aDocumento(rows[0], await urlFirmada(rows[0].ruta)), subidoPorNombre: nombre };
+}
+
+/** La ruta del cierre de Genes vivo, para meterlo en el informe; o null. */
+export async function rutaCierreErp(sessionId: number): Promise<{ ruta: string; nombre: string } | null> {
+  const { rows } = await pool.query(
+    `SELECT ruta, nombre FROM cash_operation_documents
+      WHERE session_id = $1 AND clase = 'CIERRE_ERP' AND NOT anulado
+      ORDER BY id DESC LIMIT 1`,
+    [sessionId]
+  );
+  return rows[0] ?? null;
+}
 
 // ── Verificación de integridad ─────────────────────────────────────────────
 
