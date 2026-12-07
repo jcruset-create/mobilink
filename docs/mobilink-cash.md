@@ -387,6 +387,35 @@ no se corrige: se ignora.
 Los billetes que salen a pagar el pedido se componen con los **más grandes**
 que haya, que es lo contrario de dar un cambio: son justo los que sobran.
 
+### El banco no sirve bolsas
+
+El banco da **cartuchos y piezas sueltas**, nada más. La pantalla de cambio ya
+no tiene casilla de bolsas, y `tesoreria.exigirSinBolsas` rechaza con
+`ENTRADA_NO_VALIDA` cualquier pedido o recepción que traiga una, venga de
+donde venga. Las bolsas siguen existiendo en la caja para lo demás (traspasos,
+aperturas). Los pedidos antiguos que llevaban bolsa se ven igual que antes en
+su informe.
+
+### La hoja para el banco
+
+Un PDF que genera el servidor (`server/cash/hojaCambio.ts`) con la ropa del
+informe de cierre: banda azul con el logotipo, títulos de sección en gris,
+fotos del catálogo y el total en su recuadro. Antes era la pantalla impresa
+con `window.print()`, y salía el menú con los botones.
+
+- **Cabecera:** «Petición de cambio al banco», taller · caja · fecha, y una fila
+  con el número de pedido, la empresa, su CIF y quién lo pide.
+- **Entregamos al banco:** los billetes que salen de la caja, en rejilla.
+- **El banco nos da:** TODAS las piezas activas hasta el billete de 50 €, las
+  no pedidas a cero y en gris. Columnas pieza · cartuchos («1 de 25»; raya en
+  los billetes) · sueltas · piezas · importe. Las cuentas están en
+  `domain/hojaCambio.ts`, aparte y con sus pruebas.
+- **Firmas:** entregado por (taller), recibido por (banco) y el sello.
+
+Dos rutas: `GET /change-orders/:id/sheet.pdf` para un pedido ya confirmado, y
+`POST /sessions/:id/change-sheet.pdf` para imprimirla **antes** de sacar el
+dinero, con lo que hay en pantalla en el cuerpo (no guarda nada).
+
 ## 7 quater. Justificantes e informe de cierre
 
 El escáner del mostrador saca un PDF y ese PDF se cuelga del cobro o del pago

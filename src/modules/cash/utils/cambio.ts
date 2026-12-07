@@ -15,8 +15,14 @@
  */
 const VALOR_MAXIMO_CAMBIO = 1000;
 
-/** Los tres formatos en que el banco puede servir una denominación. */
-export type Formato = "sueltas" | "cartuchos" | "bolsas";
+/**
+ * Los dos formatos en que el banco sirve una denominación.
+ *
+ * Bolsas, no: el banco no las tiene. Las bolsas siguen existiendo en la caja
+ * (traspasos, aperturas), pero en el cambio del banco solo hay cartuchos y
+ * piezas sueltas.
+ */
+export type Formato = "sueltas" | "cartuchos";
 
 /** Cuánto se pide de cada formato, en la unidad de ese formato. */
 export type CantidadesFormato = Record<Formato, number>;
@@ -25,14 +31,12 @@ export type FilaCambio = {
   valor: number;
   /** Piezas por cartucho, 0 si esa denominación no se encartucha. */
   porTubo: number;
-  /** Monedas por bolsa, 0 si esa denominación no viene en bolsa. */
-  porBolsa: number;
   /** Lo propuesto, ya repartido por formato. Todo a cero = fila manual. */
   cantidades: CantidadesFormato;
   motivo: string | null;
 };
 
-const CERO: CantidadesFormato = { sueltas: 0, cartuchos: 0, bolsas: 0 };
+const CERO: CantidadesFormato = { sueltas: 0, cartuchos: 0 };
 
 /**
  * Todas las denominaciones de cambio, propuestas o no.
@@ -42,8 +46,8 @@ const CERO: CantidadesFormato = { sueltas: 0, cartuchos: 0, bolsas: 0 };
  * pidas— no había casilla donde escribirla. Ahora aparecen todas del 10 € al
  * céntimo, a cero las que no hagan falta, y se ajusta a mano lo que se quiera.
  *
- * Cada fila lleva sus tres casillas —sueltas, cartuchos y bolsas— porque el
- * banco sirve en los tres formatos y no siempre en el que uno pediría: con una
+ * Cada fila lleva sus dos casillas —sueltas y cartuchos— porque el banco
+ * sirve en los dos formatos y no siempre en el que uno pediría: con una
  * sola casilla no había forma de pedir «20 monedas sueltas» de algo que el
  * catálogo encartucha.
  */
@@ -52,13 +56,11 @@ export function filasDeCambio(
     valor: number;
     activa: boolean;
     piezasPorCartucho: number | null;
-    piezasPorBolsa?: number | null;
   }[],
   conocidas: {
     valor: number;
     cantidad: number;
     cartuchos: number;
-    bolsas?: number;
     motivo?: string | null;
   }[]
 ): FilaCambio[] {
@@ -69,20 +71,15 @@ export function filasDeCambio(
     .map((d) => {
       const l = porValor.get(d.valor);
       const porTubo = d.piezasPorCartucho ?? 0;
-      const porBolsa = d.piezasPorBolsa ?? 0;
       const cartuchos = l?.cartuchos ?? 0;
-      const bolsas = l?.bolsas ?? 0;
       // `cantidad` en lo propuesto son SIEMPRE piezas, envases incluidos: lo
-      // que va a la casilla de sueltas es lo que sobra tras descontarlos.
-      const sueltas = Math.max(
-        0,
-        (l?.cantidad ?? 0) - cartuchos * porTubo - bolsas * porBolsa
-      );
+      // que va a la casilla de sueltas es lo que sobra tras descontarlos. Las
+      // piezas de una bolsa de un pedido antiguo caen aquí, como sueltas.
+      const sueltas = Math.max(0, (l?.cantidad ?? 0) - cartuchos * porTubo);
       return {
         valor: d.valor,
         porTubo,
-        porBolsa,
-        cantidades: { sueltas, cartuchos, bolsas },
+        cantidades: { sueltas, cartuchos },
         motivo: l?.motivo ?? null,
       };
     });
@@ -90,7 +87,7 @@ export function filasDeCambio(
 
 /** Piezas que representa cada formato de una fila. */
 export function piezasDeFormato(f: FilaCambio, formato: Formato): number {
-  return formato === "sueltas" ? 1 : formato === "cartuchos" ? f.porTubo : f.porBolsa;
+  return formato === "sueltas" ? 1 : f.porTubo;
 }
 
 /**
@@ -103,9 +100,9 @@ export function piezasDeFormato(f: FilaCambio, formato: Formato): number {
 export function lineasDeFila(
   f: FilaCambio,
   tecleado: Partial<Record<Formato, string | undefined>>
-): { valor: number; cantidad: number; cartuchos: number; bolsas: number; motivo?: string }[] {
+): { valor: number; cantidad: number; cartuchos: number; motivo?: string }[] {
   const lineas = [];
-  for (const formato of ["sueltas", "cartuchos", "bolsas"] as const) {
+  for (const formato of ["sueltas", "cartuchos"] as const) {
     const n = Number(tecleado[formato] ?? 0);
     if (!Number.isFinite(n) || n <= 0) continue;
     const piezas = piezasDeFormato(f, formato);
@@ -114,7 +111,6 @@ export function lineasDeFila(
       valor: f.valor,
       cantidad: n * piezas,
       cartuchos: formato === "cartuchos" ? n : 0,
-      bolsas: formato === "bolsas" ? n : 0,
       motivo: f.motivo ?? undefined,
     });
   }

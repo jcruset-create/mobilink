@@ -416,12 +416,26 @@ export const anularDocumento = (id: number, motivo: string) =>
  * token de sesión». Sirve para cualquier informe: el de cierre y el resguardo
  * del ingreso comparten este camino.
  */
-export async function descargarPdf(ruta: string): Promise<Blob> {
+export async function descargarPdf(ruta: string, cuerpo?: unknown): Promise<Blob> {
   const cabeceras = await sessionHeaders();
 
   let res: Response;
   try {
-    res = await fetch(`${BASE}${ruta}`, { headers: cabeceras });
+    /*
+     * Con cuerpo va por POST: es un papel de algo que todavía no está guardado
+     * —la hoja del cambio antes de confirmarlo— y lo que hay que pintar viaja
+     * con la petición.
+     */
+    res = await fetch(
+      `${BASE}${ruta}`,
+      cuerpo === undefined
+        ? { headers: cabeceras }
+        : {
+            method: "POST",
+            headers: { ...cabeceras, "Content-Type": "application/json" },
+            body: JSON.stringify(cuerpo),
+          }
+    );
   } catch {
     throw new ErrorApiCaja("SIN_CONEXION", "No hay conexión con el servidor.", 0);
   }

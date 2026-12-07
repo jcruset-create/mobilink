@@ -42,6 +42,7 @@ let tesoreria: typeof import("./treasury.ts");
 let documentos: typeof import("./documents.ts");
 let ingresos: typeof import("./bankdeposits.ts");
 let informe: typeof import("./report.ts");
+let hojaCambio: typeof import("./hojaCambio.ts");
 let reauth: typeof import("./reauth.ts");
 let duplicates: typeof import("./duplicates.ts");
 let migracion: typeof import("./migration.ts");
@@ -123,6 +124,7 @@ beforeAll(async () => {
   documentos = await import("./documents.ts");
   ingresos = await import("./bankdeposits.ts");
   informe = await import("./report.ts");
+  hojaCambio = await import("./hojaCambio.ts");
   reauth = await import("./reauth.ts");
   duplicates = await import("./duplicates.ts");
   migracion = await import("./migration.ts");
@@ -977,6 +979,77 @@ describe.runIf(RUN)("cambio al banco", () => {
         recibido: [{ valor: 100, cantidad: 50, cartuchos: 2 }],
       })
     ).rejects.toMatchObject({ codigo: "PEDIDO_YA_CERRADO" });
+  });
+
+  it("el banco no sirve bolsas: ni se piden ni se reciben", async () => {
+    const caja = await crearCaja("cambio-sin-bolsas");
+    const { sesion } = await servicio.abrirJornada(ctx, {
+      registerId: caja,
+      fondoManual: [{ valor: 5000, cantidad: 2 }],
+    });
+    await expect(
+      tesoreria.crearPedido(ctx, {
+        sessionId: sesion.id,
+        importeCentimos: 5000,
+        solicitado: [{ valor: 100, cantidad: 50, cartuchos: 0, bolsas: 1 }],
+      })
+    ).rejects.toMatchObject({ codigo: "ENTRADA_NO_VALIDA" });
+    // Y no ha salido nada de la caja.
+    expect((await servicio.stockDeJornada(sesion.id)).totalCentimos).toBe(10000);
+
+    const pedido = await tesoreria.crearPedido(ctx, {
+      sessionId: sesion.id,
+      importeCentimos: 5000,
+      solicitado: [{ valor: 100, cantidad: 50, cartuchos: 2 }],
+    });
+    await expect(
+      tesoreria.recibirPedido(ctx, pedido.id, {
+        sessionId: sesion.id,
+        recibido: [{ valor: 100, cantidad: 50, cartuchos: 0, bolsas: 1 }],
+      })
+    ).rejects.toMatchObject({ codigo: "ENTRADA_NO_VALIDA" });
+  });
+
+  it("la hoja para el banco sale en PDF, del pedido y de la propuesta", async () => {
+    const caja = await crearCaja("cambio-hoja");
+    const { sesion } = await servicio.abrirJornada(ctx, {
+      registerId: caja,
+      fondoManual: [{ valor: 5000, cantidad: 6 }],
+    });
+    const pedido = await tesoreria.crearPedido(ctx, {
+      sessionId: sesion.id,
+      importeCentimos: 25000,
+      solicitado: [
+        { valor: 1000, cantidad: 12, cartuchos: 0 },
+        { valor: 200, cantidad: 25, cartuchos: 1 },
+        { valor: 20, cantidad: 50, cartuchos: 2 },
+        { valor: 20, cantidad: 7, cartuchos: 0 },
+      ],
+    });
+
+    const pdf = await hojaCambio.hojaDePedido(EMPRESA, pedido.id);
+    expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
+    expect(pdf.length).toBeGreaterThan(1500);
+
+    // La de otra empresa no existe, aunque el número sea bueno.
+    await expect(
+      hojaCambio.hojaDePedido("00000000-0000-4000-a000-0000000000ff", pedido.id)
+    ).rejects.toMatchObject({ codigo: "PEDIDO_NO_ENCONTRADO" });
+
+    // La propuesta, antes de confirmar: sin número y sin guardar nada.
+    const antes = await db.query(`SELECT count(*)::int AS n FROM cash_change_orders`);
+    const propuesta = await hojaCambio.hojaCambio(EMPRESA, {
+      numero: null,
+      registerId: caja,
+      fechaMs: Date.now(),
+      pedidoPor: null,
+      entregado: [{ valor: 5000, cantidad: 2 }],
+      solicitado: [{ valor: 100, cantidad: 50, cartuchos: 2 }],
+      importeCentimos: 10000,
+    });
+    expect(propuesta.subarray(0, 5).toString()).toBe("%PDF-");
+    const despues = await db.query(`SELECT count(*)::int AS n FROM cash_change_orders`);
+    expect(despues.rows[0].n).toBe(antes.rows[0].n);
   });
 });
 
