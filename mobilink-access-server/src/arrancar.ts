@@ -17,6 +17,7 @@ import { randomBytes, X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Rut241 } from "./adapters/teltonika/rut241.ts";
+import { cerrarConexiones } from "./adapters/teltonika/transporte.ts";
 import { cargarConfig, configAdaptador, credencialesDe, ErrorConfig, type Config } from "./config/config.ts";
 import { crearPasarela, VERSION } from "./servidor.ts";
 import { Rut241Simulado } from "./simulator/rut241-simulado.ts";
@@ -31,7 +32,8 @@ async function dispositivosReales(cfg: Config): Promise<Map<string, Rut241>> {
       throw new ErrorConfig(`Dispositivo «${d.clave}»: la huella del registro no es la del certificado guardado.`);
     }
     credencialesDe(d.credenciales)(); // sólo comprueba que existen y tienen forma
-    mapa.set(d.clave, new Rut241({ ...configAdaptador(d, { certificadoPem: pem }), salida: "dout1" }));
+    const redes = d.redesPermitidas?.length ? d.redesPermitidas : cfg.redesPermitidas;
+    mapa.set(d.clave, new Rut241({ ...configAdaptador(d, { certificadoPem: pem, redesPermitidas: redes, libreMs: cfg.conexionLibreMs }), salida: "dout1" }));
   }
   return mapa;
 }
@@ -85,6 +87,7 @@ async function main() {
   });
   const parar = () => {
     console.log("[pasarela] parando…");
+    cerrarConexiones();
     servidor.close(() => Promise.all(simuladores.map((s) => s.parar())).then(() => process.exit(0)));
     setTimeout(() => process.exit(0), 5_000).unref();
   };

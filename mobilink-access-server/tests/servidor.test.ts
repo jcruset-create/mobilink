@@ -68,7 +68,7 @@ beforeAll(async () => {
   sim = new Rut241Simulado({ clave: CERT.clave, certificado: CERT.certificado, usuario: "u", contrasena: "c-de-prueba", telefonos: ADMIN });
   await sim.arrancar();
   datos = fs.mkdtempSync(path.join(os.tmpdir(), "pasarela-"));
-  const cfg: Config = { modo: "simulacion", host: "127.0.0.1", puerto: 0, secretos: [SECRETO, "t".repeat(40)], carpetaDatos: datos, registro: registro(), margenFirmaMs: 60_000 };
+  const cfg: Config = { modo: "simulacion", host: "127.0.0.1", puerto: 0, secretos: [SECRETO, "t".repeat(40)], carpetaDatos: datos, registro: registro(), margenFirmaMs: 60_000, redesPermitidas: [], conexionLibreMs: 4_000 };
   const d = cfg.registro.dispositivos[0]!;
   const rut = new Rut241({
     id: d.clave,
@@ -255,6 +255,56 @@ describe("pasarela · lo que no sale", () => {
   });
 });
 
+describe("pasarela · rutas /api, estado de puerta y operaciones", () => {
+  it("las rutas existen también con /api (firmando la ruta tal cual se pide)", async () => {
+    expect((await fetch(`${base}/api/health`)).status).toBe(200);
+    const r = await llamar("GET", "/api/devices");
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ dispositivos: [{ clave: "reus-puerta-01", etapa: "laboratorio" }] });
+    const a = await llamar("POST", "/api/doors/reus-principal/open", abrirCuerpo());
+    expect(a.body).toMatchObject({ ok: true, estado: "impulso_confirmado", aperturaFisica: "sin_sensor" });
+    expect(sim.aperturas).toBe(1);
+  });
+
+  it("una firma hecha para /doors/… no vale para /api/doors/… (ni al revés)", async () => {
+    const texto = JSON.stringify(abrirCuerpo());
+    const cab = cabecerasFirmadas(SECRETO, "POST", "/doors/reus-principal/open", texto, randomUUID());
+    const r = await fetch(`${base}/api/doors/reus-principal/open`, { method: "POST", headers: { ...cab, "Content-Type": "application/json", "Idempotency-Key": randomUUID() }, body: texto });
+    expect(r.status).toBe(401);
+    expect(sim.aperturas).toBe(0);
+  });
+
+  it("estado de una puerta: conexión y salida, pero «desconocido» para la puerta (no hay sensor)", async () => {
+    const r = await llamar("GET", "/doors/reus-principal/status");
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ ok: true, puerta: "reus-principal", online: true, salida: "dout1", estadoPuerta: "desconocido", motivoEstadoPuerta: "sin_sensor" });
+    expect(typeof r.body.salidaActiva).toBe("boolean");
+    expect((await llamar("GET", "/doors/no-existe/status")).status).toBe(404);
+  });
+
+  it("la apertura trae sus tiempos (para medir la latencia real)", async () => {
+    await new Promise((ok) => setTimeout(ok, 3100)); // pasa el impulso (+1 s) de la prueba anterior
+    const r = await llamar("POST", "/doors/reus-principal/open", abrirCuerpo());
+    expect(r.body).toMatchObject({ ok: true, tiempos: { conexionReutilizada: expect.any(Boolean) } });
+    expect(r.body.enPasarelaMs).toEqual(expect.any(Number));
+  });
+
+  it("lista de operaciones recientes, filtrable, sin datos sensibles", async () => {
+    await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: ["+34655555555"] });
+    const r = await llamar("GET", "/operations?tipo=apertura&limite=5");
+    const ops = r.body.operaciones as { tipo: string }[];
+    expect(ops.length).toBeGreaterThan(0);
+    expect(ops.length).toBeLessThanOrEqual(5);
+    expect(ops.every((o) => o.tipo === "apertura")).toBe(true);
+    const todas = await llamar("GET", "/operations?limite=200");
+    expect(JSON.stringify(todas.body)).not.toContain("655555555");
+    expect((await llamar("GET", "/operations?tipo=borrar-todo")).status).toBe(400);
+    // La consulta también va firmada: cambiarla invalida la firma.
+    const cab = cabecerasFirmadas(SECRETO, "GET", "/operations?limite=1", "", randomUUID());
+    expect((await fetch(`${base}/operations?limite=200`, { headers: cab })).status).toBe(401);
+  });
+});
+
 describe("pasarela · registro de dispositivos", () => {
   it("no arranca con un registro peligroso o incompleto", () => {
     const bueno = JSON.parse(JSON.stringify(registro()));
@@ -268,5 +318,9 @@ describe("pasarela · registro de dispositivos", () => {
     expect(con((r) => (r.puertas[0].impulsoMs = 60_000))).toThrow(/impulso/);
     expect(con((r) => (r.puertas[0].salida = "din1"))).toThrow(/doutN/);
     expect(con((r) => (r.puertas[0].dispositivo = "no-existe"))).toThrow(/no está en el registro/);
+    expect(con((r) => (r.dispositivos[0].grupo.seccion = "1; rm -rf /"))).toThrow(/seccion/);
+    expect(con((r) => (r.dispositivos[0].redesPermitidas = ["0.0.0.0/99"]))).toThrow(/redesPermitidas/);
+    expect(con((r) => (r.dispositivos[0].etapa = "pruebas"))).toThrow(/etapa/);
+    expect(con((r) => (r.dispositivos[0].grupo.seccion = "auto"))).not.toThrow();
   });
 });

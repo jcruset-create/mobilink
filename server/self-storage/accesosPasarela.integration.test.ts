@@ -144,7 +144,7 @@ async function arrancarPasarela() {
     salida: "dout1", grupo: d.grupo, formato: d.formato, listaVacia: d.listaVacia,
     credenciales: () => ({ usuario: "mobilink-api", contrasena: "contrasena-de-prueba" }),
   });
-  pasarela = crearPasarela({ modo: "simulacion", host: "127.0.0.1", puerto: 0, secretos: [SECRETO_PASARELA], carpetaDatos: datosPasarela, registro, margenFirmaMs: 60_000 }, new Map([[d.clave, rut]]));
+  pasarela = crearPasarela({ modo: "simulacion", host: "127.0.0.1", puerto: 0, secretos: [SECRETO_PASARELA], carpetaDatos: datosPasarela, registro, margenFirmaMs: 60_000, redesPermitidas: [], conexionLibreMs: 4_000 }, new Map([[d.clave, rut]]));
   await new Promise<void>((ok) => pasarela.servidor.listen(0, "127.0.0.1", () => ok()));
   process.env.ACCESS_GATEWAY_URL = `http://127.0.0.1:${(pasarela.servidor.address() as AddressInfo).port}`;
   process.env.ACCESS_GATEWAY_SECRET = SECRETO_PASARELA;

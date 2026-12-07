@@ -17,7 +17,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import type { ConfigRut241, GrupoTelefonos } from "../adapters/teltonika/rut241.ts";
+import { SECCION_VALIDA, type ConfigRut241, type GrupoTelefonos } from "../adapters/teltonika/rut241.ts";
+import { redesValidas } from "../adapters/teltonika/transporte.ts";
 import type { OpcionesFormato } from "../adapters/teltonika/telefonos.ts";
 
 export type Modo = "simulacion" | "real";
@@ -39,6 +40,14 @@ export type Dispositivo = {
   listaVacia: "borrar_opcion" | "lista_vacia";
   /** Teléfonos que nunca se quitan (accesos administrativos). Datos de operación, no código. */
   telefonosProtegidos: string[];
+  /**
+   * Redes (CIDR) a las que tiene que resolver `host`. Si no se da, vale
+   * `PASARELA_REDES_PERMITIDAS`. Evita que un /etc/hosts o un DNS cambiados
+   * manden las credenciales del router fuera de la VPN.
+   */
+  redesPermitidas?: string[];
+  /** «laboratorio»: sólo pruebas autorizadas; «produccion»: uso con clientes. Informativo para la app. */
+  etapa?: "laboratorio" | "produccion";
 };
 
 export type Puerta = { clave: string; nombre: string; dispositivo: string; salida: string; impulsoMs: number };
@@ -55,6 +64,10 @@ export type Config = {
   registro: Registro;
   /** Margen de reloj aceptado en las firmas. */
   margenFirmaMs: number;
+  /** Redes por defecto a las que pueden resolver los routers (PASARELA_REDES_PERMITIDAS). */
+  redesPermitidas: string[];
+  /** Cuánto se guarda una conexión libre con un router (PASARELA_CONEXION_LIBRE_MS; 0 = no se reutiliza). */
+  conexionLibreMs: number;
 };
 
 export class ErrorConfig extends Error {
@@ -83,7 +96,10 @@ export function validarRegistro(r: unknown): Registro {
     if (!VARIABLE.test(d.credenciales ?? "")) throw new ErrorConfig(`${donde}: «credenciales» es el NOMBRE de una variable de entorno (MAYÚSCULAS_Y_GUIONES), no la contraseña.`);
     if ((d.huellaSha256 ?? "").replace(/[^0-9a-f]/gi, "").length !== 64) throw new ErrorConfig(`${donde}: falta la huella SHA-256 del certificado (scripts/fijar-certificado.ts).`);
     if (!d.grupo?.config || !d.grupo.seccion || !d.grupo.nombre || !d.grupo.campo) throw new ErrorConfig(`${donde}: grupo de teléfonos incompleto.`);
+    if (d.grupo.seccion !== "auto" && !SECCION_VALIDA.test(d.grupo.seccion)) throw new ErrorConfig(`${donde}: grupo.seccion tiene que ser «auto» o un identificador uci (letras, cifras y _).`);
+    if (d.redesPermitidas !== undefined && (!Array.isArray(d.redesPermitidas) || !redesValidas(d.redesPermitidas))) throw new ErrorConfig(`${donde}: redesPermitidas tiene que ser una lista CIDR IPv4 (p. ej. ["192.168.255.0/24"]).`);
     if (!["es_nacional", "e164"].includes(d.formato?.formato)) throw new ErrorConfig(`${donde}: formato de teléfono no válido.`);
+    if (d.etapa !== undefined && !["laboratorio", "produccion"].includes(d.etapa)) throw new ErrorConfig(`${donde}: etapa tiene que ser «laboratorio» o «produccion».`);
     if (!["borrar_opcion", "lista_vacia"].includes(d.listaVacia)) throw new ErrorConfig(`${donde}: listaVacia no válida.`);
     if (!Array.isArray(d.telefonosProtegidos)) throw new ErrorConfig(`${donde}: telefonosProtegidos tiene que ser una lista (puede estar vacía).`);
   }
@@ -116,6 +132,13 @@ export function cargarConfig(env: NodeJS.ProcessEnv = process.env): Config {
   } catch (e) {
     throw e instanceof ErrorConfig ? e : new ErrorConfig(`No se puede leer el registro ${fichero}: ${(e as Error).message}`);
   }
+  const redesPermitidas = (env.PASARELA_REDES_PERMITIDAS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!redesValidas(redesPermitidas)) throw new ErrorConfig("PASARELA_REDES_PERMITIDAS: lista CIDR IPv4 separada por comas (p. ej. 192.168.255.0/24).");
+  if (modo === "real" && !redesPermitidas.length && registro.dispositivos.some((d) => !d.redesPermitidas?.length)) {
+    throw new ErrorConfig("En modo real hace falta PASARELA_REDES_PERMITIDAS (la red de la VPN, p. ej. 192.168.255.0/24) o redesPermitidas en cada dispositivo.");
+  }
+  const conexionLibreMs = Number(env.PASARELA_CONEXION_LIBRE_MS ?? 4_000);
+  if (!Number.isInteger(conexionLibreMs) || conexionLibreMs < 0 || conexionLibreMs > 30_000) throw new ErrorConfig("PASARELA_CONEXION_LIBRE_MS: entre 0 (no reutilizar) y 30000 ms.");
   return {
     modo,
     host: env.PASARELA_HOST || "127.0.0.1",
@@ -124,6 +147,8 @@ export function cargarConfig(env: NodeJS.ProcessEnv = process.env): Config {
     carpetaDatos: env.PASARELA_DATOS || path.resolve("datos"),
     registro,
     margenFirmaMs: 60_000,
+    redesPermitidas,
+    conexionLibreMs,
   };
 }
 
@@ -144,12 +169,19 @@ export function credencialesDe(nombreVariable: string, env: NodeJS.ProcessEnv = 
 }
 
 /** De la entrada del registro a la configuración del adaptador. */
-export function configAdaptador(d: Dispositivo, extra: { host?: string; puerto?: number; certificadoPem?: string } = {}, env: NodeJS.ProcessEnv = process.env): Omit<ConfigRut241, "salida"> {
+export function configAdaptador(
+  d: Dispositivo,
+  extra: { host?: string; puerto?: number; certificadoPem?: string; redesPermitidas?: string[]; libreMs?: number } = {},
+  env: NodeJS.ProcessEnv = process.env
+): Omit<ConfigRut241, "salida"> {
+  const redes = extra.redesPermitidas ?? (d.redesPermitidas?.length ? d.redesPermitidas : undefined);
   return {
     id: d.clave,
     nombre: d.nombre,
     host: extra.host ?? d.host,
     puerto: extra.puerto ?? d.puerto,
+    ...(redes?.length ? { redesPermitidas: redes } : {}),
+    ...(extra.libreMs !== undefined ? { libreMs: extra.libreMs } : {}),
     certificadoPem: extra.certificadoPem ?? fs.readFileSync(d.certificado, "utf8"),
     huellaSha256: d.huellaSha256,
     grupo: d.grupo,
