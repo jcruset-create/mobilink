@@ -360,7 +360,7 @@ function AbrirPuerta({ p, modo, onCerrar, onHecho }: { p: Puerta; modo: ReturnTy
       else
         onHecho(
           `${p.name}: ${ETIQUETA_OPEN_OUTCOME[r.outcome]}${r.decision === "denied" ? ` (${etqMotivoAcceso(r.reason)})` : ""}${repetida}. ${r.message}${
-            r.outcome === "pending" ? " No se repite sola: comprueba la puerta antes de volver a pulsar." : ""
+            r.executionStatus === "timeout" ? " No se repite sola: comprueba el equipo antes de volver a pulsar." : ""
           }`,
           false
         );
@@ -417,17 +417,21 @@ function Incidencias({ centerId }: { centerId: string }) {
   const [dias, setDias] = useState(7);
   const [lista, setLista] = useState<IncidenciaAcceso[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const cargar = useCallback(async () => {
-    try {
-      setLista(await api.incidenciasAccesos({ centerId, dias }));
-      setError(null);
-    } catch (e) {
-      setError(msgError(e));
-    }
-  }, [centerId, dias]);
+  const [vuelta, setVuelta] = useState(0);
   useEffect(() => {
-    void cargar();
-  }, [cargar]);
+    let vigente = true;
+    api.incidenciasAccesos({ centerId, dias }).then(
+      (l) => {
+        if (!vigente) return;
+        setLista(l);
+        setError(null);
+      },
+      (e) => vigente && setError(msgError(e))
+    );
+    return () => {
+      vigente = false;
+    };
+  }, [centerId, dias, vuelta]);
   const tono = { high: "bg-rose-500/20 text-rose-300", medium: "bg-amber-500/20 text-amber-300", low: "bg-slate-600/40 text-slate-300" };
   const nivel = { high: "Alta", medium: "Media", low: "Baja" };
   return (
@@ -442,7 +446,7 @@ function Incidencias({ centerId }: { centerId: string }) {
           ))}
         </select>
         · el estado de los equipos y las colas es el actual.
-        <button className={btnMini} onClick={() => void cargar()}>
+        <button className={btnMini} onClick={() => setVuelta((v) => v + 1)}>
           Actualizar
         </button>
       </div>

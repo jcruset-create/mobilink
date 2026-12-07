@@ -618,9 +618,7 @@ function BotonApertura({
       const texto =
         r.outcome === "sent"
           ? "El equipo ha confirmado la orden. Empuja la puerta en los próximos segundos."
-          : r.outcome === "pending"
-            ? "El equipo no ha confirmado: puede que la orden haya llegado o no. Comprueba la puerta antes de volver a pulsar."
-            : r.decision === "denied"
+          : r.decision === "denied"
               ? `${ETIQUETA_ACCESS_REASON[r.reason]}. ${r.message}`
               : r.message;
       setUltimo({ estado: r.outcome, texto });

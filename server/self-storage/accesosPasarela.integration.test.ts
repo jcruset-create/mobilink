@@ -571,10 +571,10 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     router.fallos = { sinConexion: true };
     await sincronizar();
     const inc = await ok(api("/access-incidents", admin));
-    const tipos = inc.map((i: any) => i.kind);
+    const tipos = inc.map((i: { kind: string }) => i.kind);
     expect(tipos).toContain("device_offline");
     expect(tipos).toContain("open_unconfirmed");
-    expect(inc.every((i: any) => i.severity)).toBe(true);
+    expect(inc.every((i: { severity?: string }) => Boolean(i.severity))).toBe(true);
     // Nada sensible: ni IPs ni credenciales.
     expect(JSON.stringify(inc)).not.toMatch(/192\.168|contrasena|token/i);
     // Otra empresa no ve nada de esto.
