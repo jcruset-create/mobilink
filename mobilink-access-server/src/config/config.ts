@@ -161,7 +161,7 @@ export function credencialesDe(nombreVariable: string, env: NodeJS.ProcessEnv = 
     try {
       c = JSON.parse(crudo);
     } catch {
-      throw new ErrorConfig(`La variable ${nombreVariable} no es un JSON {"usuario","contrasena"}.`);
+      throw new ErrorConfig(`La variable ${nombreVariable} no es un JSON {"usuario","contrasena"} (en secretos.env, entre comillas simples: ${nombreVariable}='{"usuario":"…","contrasena":"…"}').`);
     }
     if (!c.usuario || !c.contrasena) throw new ErrorConfig(`La variable ${nombreVariable} no tiene usuario y contraseña.`);
     return { usuario: c.usuario, contrasena: c.contrasena };

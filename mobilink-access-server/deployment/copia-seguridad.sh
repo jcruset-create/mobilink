@@ -13,6 +13,7 @@ FECHA=$(date -u +%Y%m%d-%H%M%S)
 tar -czf "$DIR/pasarela-$FECHA.tar.gz" \
   /etc/mobilink-access \
   /var/lib/mobilink-access \
+  /etc/mobilink/certs \
   /etc/openvpn/client 2>/dev/null || true
 find "$DIR" -name 'pasarela-*.tar.gz' -mtime +14 -delete
 echo "$(date -Is) copia hecha: $DIR/pasarela-$FECHA.tar.gz"

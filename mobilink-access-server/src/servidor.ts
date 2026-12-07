@@ -33,6 +33,7 @@ import type { Config, Puerta } from "./config/config.ts";
 import { Auditoria, type Operacion } from "./audit/auditoria.ts";
 import { VerificadorFirma } from "./security/firma.ts";
 import { Idempotencia, LimitePorPuerta } from "./security/limites.ts";
+import { registrar } from "./registro.ts";
 
 export const VERSION = "1.0.0";
 
@@ -296,8 +297,23 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
   }
 
   const servidor = http.createServer((req, res) => {
+    const t0 = Date.now();
     const enviar = (r: Respuesta) => {
       const final = conModo(r);
+      // Una línea por petición: ruta (sin consulta), estado y tiempo. Ni cuerpos ni cabeceras.
+      if (ruta !== "/health" && ruta !== "/api/health") {
+        const c = final.cuerpo as { codigo?: unknown; estado?: unknown; operacion?: unknown };
+        registrar(final.status >= 500 ? "error" : final.status >= 400 ? "aviso" : "info", "petición", {
+          metodo,
+          ruta: sinPrefijoApi(ruta),
+          status: final.status,
+          ms: Date.now() - t0,
+          codigo: typeof c.codigo === "string" ? c.codigo : undefined,
+          estado: typeof c.estado === "string" ? c.estado : undefined,
+          operacion: typeof c.operacion === "string" ? c.operacion : undefined,
+          requestId: typeof req.headers["x-mobilink-request-id"] === "string" ? req.headers["x-mobilink-request-id"].slice(0, 64) : undefined,
+        });
+      }
       res.writeHead(final.status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
       res.end(JSON.stringify(final.cuerpo));
     };
@@ -332,7 +348,7 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
       atender({ metodo, ruta: sinPrefijoApi(ruta), consulta, cuerpo, json, requestId: v.requestId, idemKey: typeof idemKey === "string" ? idemKey : null })
         .then(enviar)
         .catch((e) => {
-          console.error("[pasarela] error atendiendo", ruta, (e as Error).message);
+          registrar("error", "error atendiendo una petición", { ruta: sinPrefijoApi(ruta), motivo: (e as Error).message });
           enviar(err(500, "ERROR", "Error interno de la pasarela."));
         });
     });
