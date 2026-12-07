@@ -1249,6 +1249,23 @@ export async function initCash(): Promise<void> {
   `);
 
   /*
+   * El cierre de caja que saca Genes, en PDF, colgado de la jornada.
+   *
+   * Es un documento de jornada más (`operation_id` NULL) con una marca que lo
+   * distingue de los justificantes: va en su propia columna del histórico y en
+   * su sitio del informe —detrás de nuestro arqueo, para comparar—, no
+   * revuelto entre los tickets. Uno vivo por jornada: sustituirlo anula el
+   * anterior, y el índice único impide que dos subidas a la vez dejen dos.
+   */
+  await pool.query(`
+    ALTER TABLE cash_operation_documents
+      ADD COLUMN IF NOT EXISTS clase TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS cash_docs_cierre_erp_uq
+      ON cash_operation_documents(session_id)
+      WHERE clase = 'CIERRE_ERP' AND NOT anulado;
+  `);
+
+  /*
    * Marca de reautenticación reciente.
    *
    * En la base y no en memoria: en Render hay varias instancias y la siguiente

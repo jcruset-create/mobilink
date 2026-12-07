@@ -405,6 +405,22 @@ export const adjuntarDocumentoAIngreso = (depositId: number, fichero: File) => {
   });
 };
 
+/** El cierre de caja de Genes de una jornada, si está adjunto. */
+export const cierreErpDeJornada = (sessionId: number) =>
+  pedir<{ documento: (DocumentoOperacion & { subidoPorNombre: string | null }) | null }>(
+    `/sessions/${sessionId}/erp-close`
+  );
+
+/** Adjunta (o sustituye) el PDF del cierre de Genes de una jornada. */
+export const adjuntarCierreErp = (sessionId: number, fichero: File) => {
+  const cuerpo = new FormData();
+  cuerpo.append("documento", fichero);
+  return pedir<{ documento: DocumentoOperacion }>(`/sessions/${sessionId}/erp-close`, {
+    method: "POST",
+    body: cuerpo,
+  });
+};
+
 export const anularDocumento = (id: number, motivo: string) =>
   pedir<{ documento: DocumentoOperacion }>(`/documents/${id}/void`, json({ motivo }));
 

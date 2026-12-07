@@ -4100,6 +4100,109 @@ describe.runIf(RUN)("escaneos de la jornada entera", () => {
     expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
   });
 
+  /** Una jornada cerrada con su arqueo: es cuando se adjunta el cierre de Genes. */
+  async function jornadaCerrada(nombre: string) {
+    const caja = await crearCaja(nombre);
+    const { sesion } = await servicio.abrirJornada(ctx, { registerId: caja, fondoManual: FONDO_300 });
+    const teorico = await servicio.stockDeJornada(sesion.id);
+    await servicio.guardarArqueo(ctx, { sessionId: sesion.id, contado: teorico.lineas });
+    await servicio.cerrarJornada(ctx, { sessionId: sesion.id, cambioFinal: teorico.lineas });
+    return sesion;
+  }
+
+  /** Un PDF de N hojas de un tamaño raro, para encontrarlas dentro del informe. */
+  async function pdfDeGenes(hojas: number): Promise<Buffer> {
+    const { PDFDocument } = await import("pdf-lib");
+    const doc = await PDFDocument.create();
+    for (let i = 0; i < hojas; i++) doc.addPage([300, 400]);
+    return Buffer.from(await doc.save());
+  }
+
+  it("el cierre de Genes se adjunta a un día cerrado y sustituir anula el anterior", async () => {
+    const sesion = await jornadaCerrada("genes-adjuntar");
+
+    const primero = await documentos.adjuntarCierreErp(ctx, sesion.id, {
+      originalname: "genes-1.pdf",
+      mimetype: "application/pdf",
+      buffer: await pdfDeGenes(1),
+    });
+    expect(primero.clase).toBe("CIERRE_ERP");
+    const segundo = await documentos.adjuntarCierreErp(ctx, sesion.id, {
+      originalname: "genes-2.pdf",
+      mimetype: "application/pdf",
+      buffer: await pdfDeGenes(2),
+    });
+
+    // Uno vivo: el segundo. El primero queda anulado, no borrado.
+    expect((await documentos.cierreErpDeJornada(EMPRESA, sesion.id))?.id).toBe(segundo.id);
+    const { rows } = await db.query(
+      `SELECT anulado, anulado_motivo FROM cash_operation_documents WHERE id = $1`,
+      [primero.id]
+    );
+    expect(rows[0]).toMatchObject({ anulado: true, anulado_motivo: "Sustituido por otro cierre de Genes" });
+
+    // No se mezcla con los justificantes del día.
+    expect(await documentos.documentosSueltosDeJornada(EMPRESA, sesion.id)).toEqual([]);
+    expect(await documentos.documentosDeJornada(sesion.id)).toEqual([]);
+
+    // Quitarlo lo deja sin cierre de Genes.
+    await documentos.anularDocumento(ctx, segundo.id, "Era de otro día");
+    expect(await documentos.cierreErpDeJornada(EMPRESA, sesion.id)).toBeNull();
+  });
+
+  it("el cierre de Genes va en el informe, detrás del arqueo; sin él, una página lo dice", async () => {
+    const { PDFDocument } = await import("pdf-lib");
+    const sesion = await jornadaCerrada("genes-informe");
+    const paginas = async (pdf: Buffer) => (await PDFDocument.load(pdf)).getPages();
+
+    // Sin PDF: una página de aviso más que la hoja que se imprime al cerrar.
+    const soloHoja = (await paginas(await informe.informeCierre(EMPRESA, sesion.id, { conJustificantes: false })))
+      .length;
+    const sinGenes = await paginas(await informe.informeCierre(EMPRESA, sesion.id));
+    expect(sinGenes.length).toBe(soloHoja + 1);
+
+    await documentos.adjuntarCierreErp(ctx, sesion.id, {
+      originalname: "genes.pdf",
+      mimetype: "application/pdf",
+      buffer: await pdfDeGenes(2),
+    });
+    const conGenes = await paginas(await informe.informeCierre(EMPRESA, sesion.id));
+    expect(conGenes.length).toBe(soloHoja + 2);
+
+    // Sus dos hojas, juntas, detrás de la portada y del arqueo y antes del final.
+    const deGenes = conGenes
+      .map((p, i) => ({ i, w: Math.round(p.getWidth()), h: Math.round(p.getHeight()) }))
+      .filter((p) => p.w === 300 && p.h === 400)
+      .map((p) => p.i);
+    expect(deGenes).toHaveLength(2);
+    expect(deGenes[1]).toBe(deGenes[0] + 1);
+    expect(deGenes[0]).toBeGreaterThanOrEqual(2);
+    expect(deGenes[1]).toBeLessThan(conGenes.length - 1);
+
+    // La hoja que se imprime sola al cerrar no cambia.
+    expect((await paginas(await informe.informeCierre(EMPRESA, sesion.id, { conJustificantes: false }))).length).toBe(
+      soloHoja
+    );
+  });
+
+  it("el cierre de Genes tiene que ser un PDF y de una jornada de tu empresa", async () => {
+    const sesion = await jornadaCerrada("genes-formato");
+    await expect(
+      documentos.adjuntarCierreErp(ctx, sesion.id, {
+        originalname: "foto.jpg",
+        mimetype: "image/jpeg",
+        buffer: Buffer.from("no soy un pdf"),
+      })
+    ).rejects.toMatchObject({ codigo: "FORMATO_NO_ADMITIDO" });
+    await expect(
+      documentos.adjuntarCierreErp(
+        { empresaId: "00000000-0000-4000-a000-0000000000ff", userId: null },
+        sesion.id,
+        { originalname: "genes.pdf", mimetype: "application/pdf", buffer: await pdfDeGenes(1) }
+      )
+    ).rejects.toMatchObject({ codigo: "JORNADA_NO_ENCONTRADA" });
+  });
+
   it("una jornada de otra empresa no admite escaneos", async () => {
     const caja = await crearCaja("escaneos-ajenos");
     const { sesion } = await servicio.abrirJornada(ctx, { registerId: caja });

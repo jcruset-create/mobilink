@@ -1392,6 +1392,41 @@ export function createCashRouter(): Router {
     })
   );
 
+  /**
+   * El cierre de caja de Genes del día, en PDF. Uno por jornada: subir otro lo
+   * sustituye. Se admite con la jornada cerrada —Genes cierra después—
+   * porque solo cuelga un papel y no toca el dinero.
+   */
+  r.get(
+    "/sessions/:id/erp-close",
+    exigirPermiso("cash.view"),
+    ruta(async (req, res) => {
+      res.json({
+        documento: await documentos.cierreErpDeJornada(
+          req.authCtx!.empresaId,
+          enteroPositivo(req.params.id, "id")
+        ),
+      });
+    })
+  );
+
+  r.post(
+    "/sessions/:id/erp-close",
+    exigirPermiso("cash.document.attach"),
+    subida(subidaDocumento.single("documento"), 15),
+    ruta(async (req, res) => {
+      if (!req.file) {
+        throw new ErrorCaja("ENTRADA_NO_VALIDA", "No ha llegado ningún documento.", 400);
+      }
+      const documento = await documentos.adjuntarCierreErp(
+        contexto(req),
+        enteroPositivo(req.params.id, "id"),
+        req.file
+      );
+      res.status(201).json({ documento });
+    })
+  );
+
   r.post(
     "/documents/:id/void",
     exigirPermiso("cash.document.void"),
@@ -3502,7 +3537,12 @@ export function createCashRouter(): Router {
         /* El fondo fijo va en la fila para que el histórico pueda decir
            cuánto le faltó a la caja ese día sin adivinar de qué caja era. */
         `SELECT s.*, c.nombre AS caja_nombre, c.centro AS caja_centro,
-                c.fondo_objetivo_centimos AS caja_fondo_objetivo_centimos
+                c.fondo_objetivo_centimos AS caja_fondo_objetivo_centimos,
+                /* El cierre de Genes del día, si ya está adjunto: es la
+                   columna «Cierre Genes» del histórico. */
+                (SELECT d.id FROM cash_operation_documents d
+                  WHERE d.session_id = s.id AND d.clase = 'CIERRE_ERP' AND NOT d.anulado
+                  ORDER BY d.id DESC LIMIT 1) AS cierre_erp_documento_id
            FROM cash_sessions s
            JOIN cash_registers c ON c.id = s.register_id
           WHERE ${filtros.join(" AND ")}

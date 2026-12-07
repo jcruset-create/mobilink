@@ -433,6 +433,18 @@ El escáner del mostrador saca un PDF y ese PDF se cuelga del cobro o del pago
 día: portada con el cierre y el arqueo, listado de operaciones, y **los
 escaneados detrás**.
 
+**El cierre de Genes.** Cada jornada puede llevar el PDF del cierre de caja
+que saca Genes: un documento de jornada (`operation_id` NULL) con
+`clase = 'CIERRE_ERP'` (`supabase/migrations/cash_cierre_genes.sql`, también al
+arrancar). Se adjunta desde el Histórico, columna «Cierre Genes»
+(`POST /sessions/:id/erp-close`, solo PDF), **con la jornada cerrada**: Genes
+cierra después que nosotros y solo cuelga un papel. Uno vivo por jornada
+(índice único): subir otro anula el anterior con el motivo «Sustituido por otro
+cierre de Genes». No sale entre los justificantes: en el informe completo va
+entero **detrás del arqueo** (`intercalarCierreErp`), y si falta, en su sitio
+sale una página «Falta el cierre de Genes de este día». La hoja que se imprime
+sola al cerrar (`?justificantes=0`) no cambia.
+
 **Las anulaciones en el cierre.** Anular una operación la deja en `REVERSED` y
 asienta una reversión del mismo tipo, `CONFIRMED`, con el importe en positivo
 y `reversa_de_id`. Los totales de la jornada (`resumenJornada`: cobros, por
