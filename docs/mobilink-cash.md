@@ -142,6 +142,16 @@ hay saldo acumulado que se pueda desincronizar.
   pago necesita monedas sueltas que no hay. Sacar un tubo cerrado no es abrirlo:
   se comprueba que existe, y no se rompe nada.
 
+  **Abrir a mano.** En «Stock de caja», cada moneda con cartuchos o bolsas
+  cerrados tiene un botón «Abrir cartucho» / «Abrir bolsa»
+  (`POST /sessions/:id/open-container`, `servicio.abrirEnvaseAMano`). Deja el
+  mismo asiento que la apertura automática (`CARTRIDGE_OPENED` / `BAG_OPENED`:
+  sale el envase, entran sus monedas sueltas) colgado de una operación
+  `ADJUSTMENT` de neto cero con concepto «Cartucho abierto a mano» o «Bolsa
+  abierta a mano», con su número y su auditoría. **No se puede anular**: un
+  envase roto no se vuelve a cerrar. Si se abrió por error y sigue entero, el
+  arqueo del cierre lo vuelve a precintar (`conciliarFormato`).
+
 ## 5. Integración ERP
 
 `server/cash/erp/`: interfaz `ICashErpConnector` (`getReceivables`,

@@ -2714,6 +2714,21 @@ export async function anularOperacion(
     const { rows } = await client.query(`SELECT session_id FROM cash_operations WHERE id = $1`, [
       operationId,
     ]);
+    /*
+     * Un envase abierto no se vuelve a cerrar. Anular la apertura «metería»
+     * las monedas sueltas otra vez en un cartucho que ya está roto, y el
+     * sistema volvería a creer en un precinto que no existe. Si se abrió por
+     * error y sigue entero, el arqueo del cierre lo vuelve a contar como
+     * cartucho.
+     */
+    if (original.tipo === "ADJUSTMENT" && (APERTURAS_A_MANO as readonly string[]).includes(original.concepto)) {
+      throw new ErrorCaja(
+        "OPERACION_NO_ANULABLE",
+        "Un cartucho o una bolsa abiertos no se vuelven a cerrar: esta apertura no se anula.",
+        409
+      );
+    }
+
     const sessionId = rows[0].session_id as number;
     const sesion = await bloquearSesionOperable(client, sessionId);
     await exigirJornadaPropia(client, ctx, sesion);
@@ -3157,8 +3172,9 @@ export { validarCambioManual };
  * operador: sin ese aviso, la pantalla le pide cuatro monedas de 1 € y él solo
  * ve una suelta en el cajón.
  *
- * Se rompe el envase más pequeño primero —cartucho antes que bolsa—, que es lo
- * que haría cualquiera en el mostrador. Un envase abierto no se vuelve a
+ * Se rompe primero la bolsa y después el cartucho (`romperPara`, en
+ * `domain/cartridges.ts`): la bolsa se deshace nada más llegar y el cartucho
+ * se respeta mientras quede otra cosa que abrir. Un envase abierto no se vuelve a
  * cerrar, así que esto no tiene inversa: la anulación de la operación devuelve
  * las monedas, pero sueltas.
  */
@@ -3364,6 +3380,122 @@ export async function cambiarSeccion(
   });
 
   return { operacionId: operationId, sectionId, seccionNombre: nombre };
+}
+
+
+/** Conceptos de las aperturas a mano: se reconocen por aquí al anular. */
+export const APERTURA_CARTUCHO_A_MANO = "Cartucho abierto a mano";
+export const APERTURA_BOLSA_A_MANO = "Bolsa abierta a mano";
+export const APERTURAS_A_MANO = [APERTURA_CARTUCHO_A_MANO, APERTURA_BOLSA_A_MANO] as const;
+
+/**
+ * Abre a mano cartuchos o bolsas: el precinto sale y sus monedas entran
+ * sueltas. El dinero de la caja no cambia; cambia dónde está.
+ *
+ * Lo normal es que se abran solos al dar un cambio (`abrirCartuchosSiHaceFalta`),
+ * pero en el mostrador se abren antes: para tener monedas a mano, porque el
+ * cartucho llegó roto o porque se va a contar. Sin esto, el sistema seguía
+ * creyendo que estaba cerrado y el arqueo enseñaba piezas sueltas que no
+ * cuadraban con su teórico.
+ *
+ * Mismo asiento que la apertura automática (CARTRIDGE_OPENED / BAG_OPENED), y
+ * colgado de una operación de ajuste con neto cero, como el precintado del
+ * cierre: así sale en el listado de la jornada con su número y su autor.
+ */
+export async function abrirEnvaseAMano(
+  ctx: Contexto,
+  e: { sessionId: number; valor: Centimos; formato: "cartucho" | "bolsa"; cantidad: number }
+): Promise<{ operacionId: number; numero: string; valor: Centimos; envases: number; piezas: number }> {
+  if (!Number.isSafeInteger(e.cantidad) || e.cantidad <= 0) {
+    throw new ErrorCaja("ENTRADA_NO_VALIDA", "Hay que abrir al menos un envase.", 400);
+  }
+  const esCartucho = e.formato === "cartucho";
+  const nombre = esCartucho ? "cartucho" : "bolsa";
+  const nombres = esCartucho ? "cartuchos" : "bolsas";
+
+  const resultado = await enTransaccion(async (client) => {
+    const sesion = await bloquearSesionOperable(client, e.sessionId);
+    await exigirJornadaPropia(client, ctx, sesion);
+
+    const denominaciones = await cargarDenominaciones(client);
+    const den = denominaciones.find((d) => d.valor === e.valor);
+    const porEnvase = den
+      ? ((esCartucho ? piezasPorCartuchoDe(denominaciones) : piezasPorBolsaDe(denominaciones)).get(e.valor) ?? 0)
+      : 0;
+    if (!den || porEnvase <= 0) {
+      throw new ErrorCaja("ENTRADA_NO_VALIDA", `Esa pieza no viene en ${nombre}.`, 400);
+    }
+
+    const stock = await stockPorFormato(client, e.sessionId);
+    const hay = (esCartucho ? stock.cartuchos : stock.bolsas).get(e.valor) ?? 0;
+    if (e.cantidad > hay) {
+      throw new ErrorCaja(
+        "STOCK_INSUFICIENTE",
+        hay === 0
+          ? `No queda ningún ${nombre} de ${den.etiqueta} cerrado en la caja.`
+          : `Se quieren abrir ${e.cantidad} ${nombres} de ${den.etiqueta} y en la caja hay ${hay}.`,
+        409
+      );
+    }
+
+    const piezas = e.cantidad * porEnvase;
+    const ahora = Date.now();
+    const anio = Number(sesion.fecha.slice(0, 4));
+    const numero = await siguienteNumero(client, sesion.id, "ADJUSTMENT", anio);
+    const motivo: MotivoMovimiento = esCartucho ? "CARTRIDGE_OPENED" : "BAG_OPENED";
+    const operacionId = await insertarOperacion(client, {
+      empresaId: ctx.empresaId,
+      sessionId: sesion.id,
+      numero,
+      tipo: "ADJUSTMENT",
+      origen: "MANUAL",
+      concepto: esCartucho ? APERTURA_CARTUCHO_A_MANO : APERTURA_BOLSA_A_MANO,
+      importeCentimos: piezas * e.valor,
+      // Neto cero: el dinero no se mueve, cambia de envase.
+      efectivoNetoCentimos: 0,
+      erpSyncStatus: "NOT_APPLICABLE",
+      userId: ctx.userId,
+      ahora,
+    });
+
+    await insertarMovimientos(client, {
+      sessionId: sesion.id,
+      operationId: operacionId,
+      movimientos: [
+        // Sale el envase precintado…
+        {
+          direccion: "OUT",
+          motivo,
+          lineas: [
+            {
+              valor: e.valor,
+              cantidad: piezas,
+              ...(esCartucho ? { cartuchos: e.cantidad } : { bolsas: e.cantidad }),
+            },
+          ],
+        },
+        // …y entran sus monedas, ya sueltas.
+        { direccion: "IN", motivo, lineas: [{ valor: e.valor, cantidad: piezas }] },
+      ],
+      denominaciones,
+      userId: ctx.userId,
+      ahora,
+    });
+
+    return { operacionId, numero, valor: e.valor, envases: e.cantidad, piezas };
+  });
+
+  await registrarAuditoria({
+    empresaId: ctx.empresaId,
+    userId: ctx.userId,
+    accion: esCartucho ? "cash.cartridge.open" : "cash.bag.open",
+    entidad: "cash_operations",
+    entidadId: String(resultado.operacionId),
+    detalle: { sessionId: e.sessionId, valor: e.valor, envases: e.cantidad, piezas: resultado.piezas },
+    ip: ctx.ip,
+  });
+
+  return resultado;
 }
 
 /**

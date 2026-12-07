@@ -3633,6 +3633,83 @@ describe.runIf(RUN)("bolsas de monedas", () => {
     };
   }
 
+  it("un cartucho se abre a mano: sus monedas pasan a sueltas y el dinero no cambia", async () => {
+    const caja = await crearCaja("abrir-a-mano");
+    const { sesion } = await servicio.abrirJornada(ctx, {
+      registerId: caja,
+      fondoManual: [{ valor: 100, cantidad: 3 }],
+      fondoCartuchos: [{ valor: 100, cantidad: 2 }],
+    });
+    const antes = await servicio.stockDeJornada(sesion.id);
+
+    const r = await servicio.abrirEnvaseAMano(ctx, {
+      sessionId: sesion.id,
+      valor: 100,
+      formato: "cartucho",
+      cantidad: 1,
+    });
+    expect(r).toMatchObject({ valor: 100, envases: 1, piezas: 25 });
+    expect(r.numero).toBeTruthy();
+
+    // 3 sueltas + las 25 del tubo; queda el otro tubo cerrado.
+    expect(await stock(sesion.id, 100)).toEqual({ sueltas: 28, tubos: 1, bolsas: 0 });
+    // El dinero es el mismo: cambia de envase, no de cantidad.
+    expect((await servicio.stockDeJornada(sesion.id)).totalCentimos).toBe(antes.totalCentimos);
+
+    // Queda en la jornada como ajuste de neto cero, con su asiento de apertura.
+    const ops = await repo.operacionesDeSesion(sesion.id);
+    const op = ops.find((o) => o.id === r.operacionId)!;
+    expect(op).toMatchObject({ tipo: "ADJUSTMENT", concepto: servicio.APERTURA_CARTUCHO_A_MANO });
+    const { rows } = await db.query(
+      `SELECT direccion, motivo, cantidad, cartuchos FROM cash_denomination_movements
+        WHERE operation_id = $1 ORDER BY id`,
+      [r.operacionId]
+    );
+    expect(rows).toEqual([
+      { direccion: "OUT", motivo: "CARTRIDGE_OPENED", cantidad: 25, cartuchos: 1 },
+      { direccion: "IN", motivo: "CARTRIDGE_OPENED", cantidad: 25, cartuchos: 0 },
+    ]);
+
+    // Un cartucho roto no se vuelve a cerrar: la apertura no se anula.
+    await expect(servicio.anularOperacion(ctx, r.operacionId, "me he equivocado")).rejects.toMatchObject({
+      codigo: "OPERACION_NO_ANULABLE",
+    });
+  });
+
+  it("no se abre lo que no hay, ni un envase que esa pieza no tiene", async () => {
+    const caja = await crearCaja("abrir-sin-envase");
+    const { sesion } = await servicio.abrirJornada(ctx, {
+      registerId: caja,
+      fondoManual: [{ valor: 100, cantidad: 3 }, { valor: 1000, cantidad: 2 }],
+      fondoCartuchos: [{ valor: 100, cantidad: 1 }],
+    });
+    await expect(
+      servicio.abrirEnvaseAMano(ctx, { sessionId: sesion.id, valor: 100, formato: "cartucho", cantidad: 2 })
+    ).rejects.toMatchObject({ codigo: "STOCK_INSUFICIENTE" });
+    await expect(
+      servicio.abrirEnvaseAMano(ctx, { sessionId: sesion.id, valor: 1000, formato: "cartucho", cantidad: 1 })
+    ).rejects.toMatchObject({ codigo: "ENTRADA_NO_VALIDA" });
+    // Nada se ha movido.
+    expect(await stock(sesion.id, 100)).toEqual({ sueltas: 3, tubos: 1, bolsas: 0 });
+  });
+
+  it("una bolsa se abre a mano igual que un cartucho", async () => {
+    await configurarBolsa(100, 500);
+    const caja = await crearCaja("abrir-bolsa-a-mano");
+    const { sesion } = await servicio.abrirJornada(ctx, {
+      registerId: caja,
+      fondoBolsas: [{ valor: 100, cantidad: 1 }],
+    });
+    const r = await servicio.abrirEnvaseAMano(ctx, {
+      sessionId: sesion.id,
+      valor: 100,
+      formato: "bolsa",
+      cantidad: 1,
+    });
+    expect(r.piezas).toBe(500);
+    expect(await stock(sesion.id, 100)).toEqual({ sueltas: 500, tubos: 0, bolsas: 0 });
+  });
+
   it("una bolsa entra en el fondo y vale lo que traen sus monedas", async () => {
     await configurarBolsa(100, 500);
     const caja = await crearCaja("bolsa-fondo");

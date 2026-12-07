@@ -3327,6 +3327,30 @@ export function createCashRouter(): Router {
     })
   );
 
+  /**
+   * Abrir a mano un cartucho o una bolsa: el precinto sale y sus monedas
+   * entran sueltas. Neto cero. Va bajo `/sessions/:id` para que la puerta del
+   * ámbito compruebe que la jornada es de tu caja.
+   */
+  r.post(
+    "/sessions/:id/open-container",
+    exigirPermiso("cash.movement.create"),
+    ruta(async (req, res) => {
+      const b = req.body ?? {};
+      const formato = b.formato === "bolsa" ? "bolsa" : b.formato === "cartucho" ? "cartucho" : null;
+      if (!formato) {
+        throw new ErrorCaja("ENTRADA_NO_VALIDA", "formato tiene que ser «cartucho» o «bolsa».", 400);
+      }
+      const r2 = await servicio.abrirEnvaseAMano(contexto(req), {
+        sessionId: enteroPositivo(req.params.id, "id"),
+        valor: enteroPositivo(b.valor, "valor"),
+        formato,
+        cantidad: b.cantidad == null ? 1 : enteroPositivo(b.cantidad, "cantidad"),
+      });
+      res.status(201).json(r2);
+    })
+  );
+
   // ── Otros movimientos de efectivo ────────────────────────────────────────
   const TIPOS_MOVIMIENTO = new Set(["MANUAL_IN", "MANUAL_OUT", "CASH_DELIVERY", "BANK_DEPOSIT", "ADJUSTMENT"]);
 

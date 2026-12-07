@@ -668,6 +668,16 @@ export const darCambio = (datos: {
   concepto?: string;
 }) => pedir<RespuestaOperacion>("/exchange", json(datos));
 
+/** Abre a mano cartuchos o bolsas: sus monedas pasan a sueltas. Neto cero. */
+export const abrirEnvase = (
+  sessionId: number,
+  datos: { valor: number; formato: "cartucho" | "bolsa"; cantidad: number }
+) =>
+  pedir<{ operacionId: number; numero: string; valor: number; envases: number; piezas: number }>(
+    `/sessions/${sessionId}/open-container`,
+    json(datos)
+  );
+
 // ── Operaciones ────────────────────────────────────────────────────────────
 
 export type RespuestaOperacion = {
