@@ -36,6 +36,8 @@ export function prepararReal(cfg: Config, d: Dispositivo): Preparado {
   if (datos.diasRestantes < 30) avisos.push(`Dispositivo «${d.clave}»: el certificado del router caduca en ${datos.diasRestantes} días.`);
   credencialesDe(d.credenciales)(); // sólo comprueba que existen y tienen forma
   const redes = d.redesPermitidas?.length ? d.redesPermitidas : cfg.redesPermitidas;
+  // Hablar con un router real exige saber a qué red puede ir (la VPN), también desde las herramientas.
+  if (!redes.length) throw new ErrorConfig(`Dispositivo «${d.clave}»: sin redes permitidas (PASARELA_REDES_PERMITIDAS o redesPermitidas). No se habla con el router.`);
   const rut = new Rut241({ ...configAdaptador(d, { certificadoPem: pem, redesPermitidas: redes, libreMs: cfg.conexionLibreMs }), salida: "dout1" });
   return { rut, avisos };
 }

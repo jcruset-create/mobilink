@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # Instala una versión nueva de la pasarela, con vuelta atrás.
 #
-#   sudo bash deployment/actualizar.sh            # desde la carpeta del repositorio actualizado
-#   sudo bash deployment/actualizar.sh --volver   # vuelve a la versión anterior
-#   sudo bash deployment/actualizar.sh --lista    # versiones instaladas
+#   sudo COMMIT=<sha> bash deployment/actualizar.sh   # instala ESE commit y ningún otro
+#   sudo bash deployment/actualizar.sh --volver        # vuelve a la versión anterior
+#   sudo bash deployment/actualizar.sh --lista         # versiones instaladas
+#
+# COMMIT es obligatorio: la versión que se instala tiene que ser un commit
+# conocido y revisado (docs/GUIA-VPS.md, «Descargar el código»).
+#   · Con clon de git: HEAD tiene que ser ese commit y no puede haber cambios
+#     locales en mobilink-access-server/.
+#   · Con la copia por scp (sin git): el fichero COMMIT que va dentro del
+#     paquete tiene que decir ese commit.
+# Si no coincide, no se instala nada.
 #
 # Cada versión va en /opt/mobilink-access-server/versiones/<fecha>-<commit>
 # y «actual» es un enlace a la que está en marcha. Al actualizar:
@@ -57,15 +65,38 @@ case "${1:-}" in
     exit 0 ;;
   --solo-copiar) SOLO_COPIAR=1 ;;
   "") ;;
-  *) echo "Uso: actualizar.sh [--volver|--lista]" >&2; exit 2 ;;
+  *) echo "Uso: COMMIT=<sha> actualizar.sh | actualizar.sh --volver | --lista" >&2; exit 2 ;;
 esac
 
-commit=$(git -C "$ORIGEN" rev-parse --short HEAD 2>/dev/null || echo sin-git)
-nueva="$VERSIONES/$(date -u +%Y%m%d-%H%M%S)-$commit"
+# 1. Qué commit es, y que es el que se ha pedido.
+esperado=$(printf '%s' "${COMMIT:-}" | tr 'A-F' 'a-f')
+if [[ ! "$esperado" =~ ^[0-9a-f]{7,40}$ ]]; then
+  echo "Falta COMMIT=<sha> (7 a 40 caracteres hexadecimales): el commit revisado que se quiere instalar." >&2
+  exit 2
+fi
+if git -C "$ORIGEN" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  commit=$(git -C "$ORIGEN" rev-parse HEAD)
+  if [[ -n "$(git -C "$ORIGEN" status --porcelain --untracked-files=no -- .)" ]]; then
+    echo "Hay cambios locales en $ORIGEN: no se instala una versión que no es la del commit." >&2
+    git -C "$ORIGEN" status --short -- . >&2
+    exit 1
+  fi
+elif [[ -f "$ORIGEN/COMMIT" ]]; then
+  commit=$(tr -dc '0-9a-f' < "$ORIGEN/COMMIT")
+else
+  echo "No es un clon de git ni trae fichero COMMIT: no se sabe qué versión es." >&2
+  exit 1
+fi
+if [[ "$commit" != "$esperado"* ]]; then
+  echo "El código es el commit ${commit:-desconocido}, no el pedido ($esperado). No se instala." >&2
+  exit 1
+fi
+nueva="$VERSIONES/$(date -u +%Y%m%d-%H%M%S)-${commit:0:12}"
 install -d -m 0755 "$VERSIONES"
 install -d -m 0755 "$nueva"
 cp -r "$ORIGEN/src" "$ORIGEN/scripts" "$ORIGEN/deployment" "$ORIGEN/docs" "$ORIGEN/package.json" "$ORIGEN/README.md" "$nueva/"
 [[ -f "$ORIGEN/.env.example" ]] && cp "$ORIGEN/.env.example" "$nueva/"
+echo "$commit" > "$nueva/COMMIT"
 chown -R root:root "$nueva"
 chmod -R go-w "$nueva"
 chmod 0755 "$nueva/deployment/mobilink-node" "$nueva/deployment/mobilink-access"

@@ -20,7 +20,7 @@ Pulsa **ABRIR PUERTA**, pon un motivo si quieres y confirma. Queda registrado co
 | Mensaje | Qué ha pasado |
 |---|---|
 | **Orden enviada correctamente** | El equipo confirmó que activó la salida. **No hay sensor**: no se sabe si la puerta se ha movido |
-| **Error de comunicación** | El equipo rechazó la orden, o no contestó. Si no contestó, **puede haber llegado o no**. No se repite sola: comprueba antes de volver a pulsar |
+| **Error de comunicación** | El equipo rechazó la orden, o no contestó. Si no contestó, o se cortó la conexión a medias, **puede haber llegado o no**. No se repite sola: comprueba antes de volver a pulsar |
 | **Dispositivo desconectado** | No se llegó a mandar: VPN, pasarela o router sin conexión |
 | **Acceso denegado** | Hay otra orden en curso para esa puerta, o un límite |
 
@@ -33,6 +33,7 @@ Hazlo **solo** cuando el equipo esté conectado a la puerta y probado (ver la [l
 1. En el dispositivo, pulsa Editar.
 2. Cambia la Etapa a «Producción».
 3. Guarda. El panel pide confirmación.
+4. En el VPS, quien lo administra pone también `"etapa": "produccion"` en el registro de la pasarela y la reinicia. Es una segunda llave: mientras el VPS diga «laboratorio», la pasarela rechaza las aperturas de clientes («El dispositivo está en laboratorio en la pasarela»), aunque el panel diga producción.
 
 Queda auditado. A partir de ese momento se mandan al router los teléfonos de los clientes. Para volver a laboratorio (por una avería o una obra), se hace igual: los clientes dejan de poder abrir desde la app al momento.
 

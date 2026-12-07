@@ -26,6 +26,7 @@
  */
 
 import http from "node:http";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Rut241, ResultadoApertura } from "./adapters/teltonika/rut241.ts";
 import { formatoEquipo, TelefonoNoValido, enmascarar } from "./adapters/teltonika/telefonos.ts";
@@ -46,6 +47,8 @@ const TAM_MAX = 64 * 1024;
 const MAX_TELEFONOS = 500;
 /** Una apertura no se ejecuta si llega con más retraso que esto (o caducada). */
 const CADUCIDAD_MAX_MS = 30_000;
+/** Quién puede activar un dispositivo en «laboratorio»: el personal (desde el panel) y la herramienta del VPS. */
+const SOLICITANTES_LABORATORIO = new Set(["admin", "pasarela"]);
 
 const err = (status: number, codigo: string, mensaje: string): Respuesta => ({ status, cuerpo: { ok: false, codigo, mensaje } });
 
@@ -55,8 +58,24 @@ export const sinPrefijoApi = (ruta: string) => (ruta === "/api" ? "/" : ruta.rep
 export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, opciones: { auditoria?: Auditoria; ahora?: () => number } = {}): Pasarela {
   const ahora = opciones.ahora ?? Date.now;
   const auditoria = opciones.auditoria ?? new Auditoria(cfg.carpetaDatos);
-  const firma = new VerificadorFirma(cfg.secretos, cfg.margenFirmaMs);
-  const idem = new Idempotencia<Respuesta>();
+  // Lo visto (firmas) y las claves de las aperturas sobreviven a un reinicio.
+  const firma = new VerificadorFirma(cfg.secretos, cfg.margenFirmaMs, { fichero: path.join(cfg.carpetaDatos, "firmas-vistas.jsonl"), ahora: ahora() });
+  const idem = new Idempotencia<Respuesta>({
+    fichero: path.join(cfg.carpetaDatos, "idempotencia.jsonl"),
+    // Sólo las aperturas (sus respuestas no llevan teléfonos); los teléfonos se aplican por plan y releyendo.
+    persistir: (clave) => /^POST \/doors\/[a-z0-9-]+\/open /.test(clave),
+    interrumpida: () => ({
+      status: 504,
+      cuerpo: {
+        ok: false,
+        estado: "desconocido",
+        codigo: "INTERRUMPIDA",
+        mensaje: "La pasarela se reinició mientras ejecutaba esta orden: no se sabe si llegó al router. No se repite.",
+        aperturaFisica: "sin_sensor",
+      },
+    }),
+    ahora: ahora(),
+  });
   const limite = new LimitePorPuerta();
   const puertas = new Map<string, Puerta>(cfg.registro.puertas.map((p) => [p.clave, p]));
   const fichas = new Map(cfg.registro.dispositivos.map((d) => [d.clave, d]));
@@ -152,7 +171,15 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
     const cuerpo = (c.json ?? {}) as { caducaEn?: unknown; solicitante?: unknown };
     const caducaEn = Number(cuerpo.caducaEn);
     const recibida = ahora();
-    const op = nuevaOp(c, "apertura", puerta.dispositivo, { puerta: puerta.clave, solicitante: solicitanteDe(cuerpo.solicitante) });
+    const solicitante = solicitanteDe(cuerpo.solicitante);
+    const op = nuevaOp(c, "apertura", puerta.dispositivo, { puerta: puerta.clave, solicitante });
+    // Segunda llave del laboratorio, independiente de la base de datos de la app:
+    // un dispositivo en «laboratorio» sólo lo activa el personal (o esta herramienta).
+    const etapa = fichas.get(puerta.dispositivo)?.etapa ?? "laboratorio";
+    if (etapa === "laboratorio" && !SOLICITANTES_LABORATORIO.has(solicitante?.tipo ?? "")) {
+      cerrar(op, "rechazada", { codigo: "EN_LABORATORIO", mensaje: "Dispositivo en laboratorio: sólo aperturas del personal." });
+      return conModo({ status: 423, cuerpo: { ok: false, operacion: op.id, estado: "rechazada", codigo: "EN_LABORATORIO", mensaje: "El dispositivo está en laboratorio en la pasarela: sólo admite aperturas del personal." } });
+    }
     // Una apertura no se guarda para luego: si llega tarde, se descarta.
     if (!Number.isFinite(caducaEn) || caducaEn > ahora() + CADUCIDAD_MAX_MS) {
       cerrar(op, "rechazada", { codigo: "SIN_CADUCIDAD", mensaje: "La orden no trae una caducidad válida." });
@@ -334,7 +361,7 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
       const cuerpo = Buffer.concat(trozos);
       // Se firma la ruta con su consulta (?tipo=…), tal cual se pide.
       const v = firma.verificar(req.headers, metodo, req.url ?? "/", cuerpo, ahora());
-      if (v.ok === false) return enviar(err(401, v.motivo, "Petición sin firma válida."));
+      if (v.ok === false) return enviar(v.motivo === "SATURADA" ? err(503, v.motivo, "Demasiadas peticiones a la vez.") : err(401, v.motivo, "Petición sin firma válida."));
       let json: unknown = null;
       if (cuerpo.length) {
         try {

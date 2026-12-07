@@ -21,7 +21,7 @@ export type DispositivoAcceso = {
   connectionType: ConnectionType;
   endpoint: string | null;
   credentialsSecretName: string | null;
-  /** Opciones NO secretas del adapter (p. ej. `ioId`, `pulseMode`, `tlsInsecure`). */
+  /** Opciones NO secretas del adapter (p. ej. `ioId`, `pulseMode`). */
   driverOptions: Record<string, unknown>;
   /** Sólo para el simulador. */
   simulation: Record<string, unknown>;

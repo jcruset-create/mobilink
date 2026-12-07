@@ -71,6 +71,63 @@ describe("despliegue en el VPS existente", () => {
     }
   });
 
+  it("la copia de seguridad no esconde errores, es sólo de root y se comprueba antes de darla por buena", () => {
+    const s = sinComentarios(leer("copia-seguridad.sh"));
+    expect(s).not.toMatch(/2>\/dev\/null \|\| true/);
+    expect(s).toMatch(/umask 077/);
+    expect(s).toMatch(/install -d -m 0700 -o root -g root/);
+    expect(s).toMatch(/chmod 0600/);
+    expect(s).toMatch(/tar -tzf/); // se lee antes de darla por buena
+    expect(s).toMatch(/flock -n/);
+  });
+
+  it("actualizar.sh sólo instala el commit pedido (COMMIT), sin cambios locales; con paquete, por su fichero COMMIT", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "actualizar-"));
+    const repo = path.join(tmp, "repo");
+    const app = path.join(repo, "mobilink-access-server");
+    fs.cpSync(new URL("../", import.meta.url).pathname, app, { recursive: true });
+    // En la prueba: sin root, sin chown y con /opt en la carpeta temporal.
+    const script = path.join(app, "deployment/actualizar.sh");
+    fs.writeFileSync(
+      script,
+      fs.readFileSync(script, "utf8")
+        .replace(/^if \[\[ \$EUID -ne 0 \]\].*$/m, "")
+        .replace(/^chown -R root:root .*$/m, "")
+        .replace(/^BASE=.*$/m, `BASE=${path.join(tmp, "opt")}`)
+    );
+    const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=prueba", "-c", "user.email=prueba@example.invalid", "-c", "commit.gpgsign=false", ...a], { cwd: repo, encoding: "utf8" }).trim();
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "prueba");
+    const sha = git("rev-parse", "HEAD");
+    const actualizar = (cwd: string, env: Record<string, string>) => {
+      try {
+        execFileSync("bash", [path.join(cwd, "deployment/actualizar.sh"), "--solo-copiar"], { cwd, env: { PATH: process.env.PATH ?? "", ...env }, stdio: "pipe" });
+        return 0;
+      } catch (e) {
+        return (e as { status: number }).status;
+      }
+    };
+    expect(actualizar(app, {})).toBe(2); // sin COMMIT
+    expect(actualizar(app, { COMMIT: "deadbeef" })).toBe(1); // otro commit
+    expect(actualizar(app, { COMMIT: sha.slice(0, 10) })).toBe(0);
+    const versiones = fs.readdirSync(path.join(tmp, "opt/versiones"));
+    expect(versiones).toHaveLength(1);
+    expect(fs.readFileSync(path.join(tmp, "opt/versiones", versiones[0]!, "COMMIT"), "utf8").trim()).toBe(sha);
+    // Con un cambio local sin commitear, no se instala.
+    fs.appendFileSync(path.join(app, "README.md"), "\ncambio local\n");
+    expect(actualizar(app, { COMMIT: sha })).toBe(1);
+    // Paquete sin git (opción B): manda su fichero COMMIT.
+    const paquete = path.join(tmp, "paquete");
+    fs.cpSync(app, paquete, { recursive: true });
+    fs.writeFileSync(path.join(paquete, "COMMIT"), sha);
+    expect(actualizar(paquete, { COMMIT: sha })).toBe(0);
+    expect(actualizar(paquete, { COMMIT: "abcdef1" })).toBe(1);
+    fs.rmSync(path.join(paquete, "COMMIT"));
+    expect(actualizar(paquete, { COMMIT: sha })).toBe(1); // sin git ni COMMIT: no se sabe qué es
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
   it("las credenciales entre comillas simples en secretos.env llegan intactas con el lanzador (bash)", () => {
     const f = path.join(os.tmpdir(), `secretos-${process.pid}.env`);
     fs.writeFileSync(f, `RUT_PRUEBA='{"usuario":"mobilink-api","contrasena":"a b\\"c$d"}'\n`);

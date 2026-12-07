@@ -33,9 +33,11 @@ El navegador nunca habla con la pasarela.
 | Teléfonos: cerrojo por dispositivo, protegidos, desconocidos conservados, comprobación por relectura, lista vacía | **Implementado y probado contra el simulador** |
 | Normalización a formato nacional (+34 → 9 cifras) | **Implementado.** Comprobado en el equipo con Orange. Los extranjeros se rechazan por defecto |
 | Firma HMAC (con la consulta), idempotencia, límites, caducidad de aperturas, auditoría | **Implementado y probado** |
+| Repeticiones de firma e idempotencia de aperturas **persistentes**: aguantan un reinicio. Una apertura interrumpida por un reinicio no se repite | **Implementado y probado** |
+| Segunda llave de laboratorio: con `etapa: laboratorio` en el registro, solo el personal abre | **Implementado y probado** |
 | Modo SIMULACIÓN | **Implementado y probado** (un RUT241 simulado por dispositivo) |
 | Despliegue en el VPS ya preparado: instalador sin tocar OpenVPN ni el cortafuegos, versiones con vuelta atrás, diagnóstico, vigilancia, copias | **Preparado y con pruebas estáticas. Sin ejecutar en el VPS:** necesita autorización |
-| Comunicación real con el RUT241 desde el VPS | **Pendiente de autorización** (primero `diagnostico tls` y `latencia`, que no activan nada) |
+| Comunicación real con el RUT241 desde el VPS | **Comprobada a mano** (7/12/2026): `curl` con el certificado verificado da HTTP 200, la API autentica, y `dout1` se activa 2000 ms y vuelve a 0. La pasarela aún no está instalada |
 | Accionamiento físico de la puerta | **Pendiente.** El equipo está en laboratorio, sin conectar a la puerta |
 | Sensor de puerta (din1) | **No existe.** «Orden enviada correctamente» o «impulso confirmado» **no** significa «puerta abierta». `GET /doors/:clave/status` responde `estadoPuerta: "desconocido"` |
 | Registro de las llamadas telefónicas que abren la puerta | **No implementado.** Hace falta que el router envíe sus eventos; no se inventan |
@@ -157,6 +159,10 @@ Los certificados de prueba se generan al vuelo con `openssl`. No hay ninguna cla
 
 ## Documentación
 
+- [**Asistente de instalación de Puerta 01**](docs/INSTALACION-PUERTA-01.md): paso a paso por Windows, VPS, Supabase, Render y Mobilink
+- [**Pruebas de laboratorio**](docs/PRUEBAS-LABORATORIO.md): las 15 pruebas, de la simulación a la recuperación
+- [Render ↔ VPS](docs/RENDER-VPS.md): opciones para publicar la pasarela y recomendación
+- [Migración 0019 y despliegue de la app](docs/DESPLIEGUE-APP.md): orden exacto, verificación y recuperación
 - [Guía de despliegue en el VPS ya preparado](docs/GUIA-VPS.md): instalar, secretos, certificado, publicar la API, actualizar y volver atrás, recuperación
 - [Certificado del router](docs/CERTIFICADOS.md): verificación, CA y renovación
 - [Latencia](docs/LATENCIA.md): de dónde sale y cómo medirla

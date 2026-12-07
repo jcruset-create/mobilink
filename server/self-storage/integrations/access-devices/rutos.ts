@@ -38,8 +38,18 @@ import {
 
 type Credenciales = { username: string; password: string; ca?: string };
 
+/**
+ * Sólo variables con este prefijo: el nombre lo escribe el personal en el
+ * panel, y no puede servir para mandar OTRO secreto del servidor (base de
+ * datos, Stripe…) a un endpoint.
+ */
+export const PREFIJO_CREDENCIALES = /^SS_(RUT241|ACCESS)_[A-Z0-9_]{1,60}$/;
+
 function credenciales(d: DispositivoAcceso): Credenciales {
   if (!d.credentialsSecretName) throw new ErrorDispositivo("NOT_CONFIGURED", "El dispositivo no tiene variable de credenciales.");
+  if (!PREFIJO_CREDENCIALES.test(d.credentialsSecretName)) {
+    throw new ErrorDispositivo("NOT_CONFIGURED", "La variable de credenciales tiene que empezar por SS_RUT241_ o SS_ACCESS_.");
+  }
   const crudo = process.env[d.credentialsSecretName];
   if (!crudo) throw new ErrorDispositivo("NOT_CONFIGURED", `Falta la variable de entorno ${d.credentialsSecretName} en el servidor.`);
   try {
@@ -78,9 +88,9 @@ function peticion(d: DispositivoAcceso, metodo: string, ruta: string, cuerpo: un
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     timeout: TIEMPO_PETICION_MS,
-    // Certificado autofirmado del router: se fija su CA (credenciales). Sólo
-    // si se pide expresamente se acepta cualquiera (pruebas de laboratorio).
-    ...(url.protocol === "https:" ? { ca, rejectUnauthorized: d.driverOptions.tlsInsecure !== true } : {}),
+    // Certificado autofirmado del router: se fija su CA (credenciales). La
+    // verificación no se desactiva nunca.
+    ...(url.protocol === "https:" ? { ca, rejectUnauthorized: true } : {}),
   };
   const lib = url.protocol === "https:" ? https : http;
   return new Promise((resolve, reject) => {
@@ -118,9 +128,9 @@ export class Rut241Adapter implements AccessDeviceAdapter {
     if (d.connectionType === "vpn_http" && !privada) {
       throw new ErrorDispositivo("NOT_CONFIGURED", "Con conexión por VPN el endpoint tiene que ser una dirección privada.");
     }
-    // La contraseña nunca cruza Internet en claro ni contra un certificado sin verificar.
-    if (!privada && (destino.protocol !== "https:" || d.driverOptions.tlsInsecure === true)) {
-      throw new ErrorDispositivo("NOT_CONFIGURED", "Por Internet el endpoint tiene que ser https con certificado verificado (fija la CA en las credenciales).");
+    // La contraseña sólo viaja por https verificado (http únicamente contra la propia máquina, en pruebas).
+    if (destino.protocol !== "https:" && !esLoopback(destino.hostname)) {
+      throw new ErrorDispositivo("NOT_CONFIGURED", "El endpoint tiene que ser https con certificado verificado (fija la CA en las credenciales).");
     }
     const r = await peticion(d, "POST", "/api/login", { username: cred.username, password: cred.password }, null, cred.ca);
     const data = (r.json as { success?: boolean; data?: { token?: string; expires?: number } } | null)?.data;

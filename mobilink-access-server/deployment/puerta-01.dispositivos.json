@@ -1,0 +1,44 @@
+{
+  "_nota": "Registro de la pasarela para Mobilink Reus · Puerta 01 (RUT241 en LABORATORIO, sin puerta física conectada). Se copia a /etc/mobilink-access/dispositivos.json (root:mobilink-access 0640). SIN SECRETOS: «credenciales» es el NOMBRE de la variable que va en /etc/mobilink-access/secretos.env. «telefonosProtegidos» lleva MARCADORES: la pasarela NO arranca hasta que se sustituyen en el VPS por los números administrativos reales que ya tiene el router (o se deja la lista vacía []). Esos números no se suben al repositorio. «host» se resuelve por /etc/hosts a 192.168.255.6 y tiene que caer dentro de «redesPermitidas». «etapa: laboratorio»: la pasarela sólo acepta órdenes del personal (admin) y de la línea de órdenes del VPS; pasar a producción exige cambiarlo aquí Y en el panel de Mobilink, con autorización.",
+  "dispositivos": [
+    {
+      "clave": "reus-puerta-01",
+      "nombre": "Mobilink Reus - Puerta 01",
+      "fabricante": "Teltonika",
+      "modelo": "RUT241",
+      "host": "Teltonika209727BE89D0",
+      "puerto": 443,
+      "certificado": "/etc/mobilink/certs/rut241-puerta01.pem",
+      "huellaSha256": "ED:F9:18:68:73:48:7B:5D:CF:40:9D:15:E0:C9:9C:0E:80:40:99:AA:BF:44:E4:7A:EC:4C:49:B3:BA:B0:3B:7F",
+      "credenciales": "RUT_REUS_PUERTA_01",
+      "grupo": {
+        "config": "user_groups",
+        "seccion": "auto",
+        "nombre": "Puerta",
+        "campo": "tel"
+      },
+      "formato": {
+        "formato": "es_nacional",
+        "extranjeros": "rechazar"
+      },
+      "listaVacia": "borrar_opcion",
+      "telefonosProtegidos": [
+        "<TELEFONO_PROTEGIDO_1>",
+        "<TELEFONO_PROTEGIDO_2>"
+      ],
+      "redesPermitidas": [
+        "192.168.255.0/24"
+      ],
+      "etapa": "laboratorio"
+    }
+  ],
+  "puertas": [
+    {
+      "clave": "reus-principal",
+      "nombre": "Puerta principal (laboratorio, sin cerradura)",
+      "dispositivo": "reus-puerta-01",
+      "salida": "dout1",
+      "impulsoMs": 2000
+    }
+  ]
+}

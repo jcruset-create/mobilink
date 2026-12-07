@@ -101,7 +101,11 @@ export function createPortalRouter(): Router {
     const { rows } = await pool.query(
       `SELECT t.full_name AS "fullName", t.starts_at AS "startsAt", t.ends_at AS "endsAt", t.max_uses AS "maxUses", t.uses_count AS "usesCount", t.status,
               coalesce((SELECT json_agg(json_build_object('id', d.id, 'name', d.name)) FROM self_storage_temporary_access_doors td
-                         JOIN self_storage_doors d ON d.id = td.door_id WHERE td.temporary_access_id = t.id), '[]') AS doors
+                         JOIN self_storage_doors d ON d.id = td.door_id
+                         -- Una puerta cuyo equipo está en pruebas (laboratorio) no se enseña a quien no es personal.
+                         JOIN self_storage_device_outputs o ON o.id = d.device_output_id
+                         JOIN self_storage_devices v ON v.id = o.device_id AND v.stage = 'production'
+                        WHERE td.temporary_access_id = t.id), '[]') AS doors
          FROM self_storage_temporary_accesses t WHERE t.id = $1`,
       [t.id]
     );

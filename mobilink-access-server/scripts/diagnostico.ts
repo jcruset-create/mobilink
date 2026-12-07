@@ -18,13 +18,17 @@
  *       cuántos números tiene el grupo y en qué sección está (enmascarados).
  *
  * Lee la misma configuración que el servicio (pasarela.env y secretos.env,
- * cargados por el lanzador `mobilink-access`) y exige PASARELA_MODO=real.
+ * cargados por el lanzador `mobilink-access`). Funciona aunque el servicio
+ * esté en SIMULACIÓN: así se comprueba el router real (TLS, latencia, lista)
+ * antes de pasar el servicio a modo real. Nada de esto activa la salida.
  */
 
+import dns from "node:dns";
 import fs from "node:fs";
+import net from "node:net";
 import { analizarPem } from "../src/adapters/teltonika/certificado.ts";
 import { enmascarar } from "../src/adapters/teltonika/telefonos.ts";
-import { cerrarConexiones } from "../src/adapters/teltonika/transporte.ts";
+import { cerrarConexiones, enRedes } from "../src/adapters/teltonika/transporte.ts";
 import { cargarConfig, credencialesDe, type Config } from "../src/config/config.ts";
 import { prepararReal } from "../src/devices/dispositivos.ts";
 import { comprobarSaludo } from "./fijar-certificado.ts";
@@ -79,15 +83,28 @@ async function main() {
   const [accion, clave, extra] = process.argv.slice(2);
   const cfg = cargarConfig();
   if (accion === "config") {
-    process.exitCode = config(cfg) ? 0 : 1;
+    const ok = config(cfg);
+    // En simulación no se usan ni el certificado ni las credenciales: avisa, pero no impide arrancar ni actualizar.
+    if (!ok && cfg.modo !== "real") console.log("(En SIMULACIÓN esto no impide arrancar; en modo real, sí.)");
+    process.exitCode = ok || cfg.modo !== "real" ? 0 : 1;
     return;
   }
   if (cfg.modo !== "real") {
-    console.error("Estas comprobaciones hablan con el router: hacen falta PASARELA_MODO=real y la VPN.");
-    process.exit(2);
+    // El servicio sigue en SIMULACIÓN; estas comprobaciones son de SÓLO LECTURA y
+    // hablan con el router real desde esta herramienta, no desde el servicio.
+    console.log("Pasarela en SIMULACIÓN: esta comprobación (sólo lectura) habla con el router REAL por la VPN.");
   }
   const d = dispositivo(cfg, clave);
   if (accion === "tls") {
+    // Antes del saludo, el destino tiene que estar en la VPN (como en el servicio).
+    const redes = d.redesPermitidas?.length ? d.redesPermitidas : cfg.redesPermitidas;
+    const ip = net.isIP(d.host) ? d.host : (await dns.promises.lookup(d.host, { family: 4 })).address;
+    if (!redes.length || !enRedes(ip, redes)) {
+      console.log(`FALLA (DESTINO_NO_PERMITIDO): ${d.host} → ${ip}, fuera de las redes permitidas (${redes.join(", ") || "ninguna"}).`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`${d.host} → ${ip} (dentro de ${redes.join(", ")})`);
     const r = await comprobarSaludo(d.host, d.puerto, fs.readFileSync(d.certificado, "utf8"), d.huellaSha256);
     console.log(r.ok ? `OK · ${r.protocolo} · ${r.cifrado} · saludo en ${r.saludoMs} ms` : `FALLA (${r.codigo}): ${r.mensaje}`);
     process.exitCode = r.ok ? 0 : 1;

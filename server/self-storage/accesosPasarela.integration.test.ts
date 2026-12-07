@@ -143,6 +143,8 @@ async function arrancarPasarela() {
         listaVacia: "borrar_opcion",
         // En el VPS sólo está protegido el primero: el resto lo protege Mobilink al importarlos.
         telefonosProtegidos: ["600000001"],
+        // En la pasarela también: si no, sólo abre el personal (segunda llave del laboratorio).
+        etapa: "produccion",
       },
     ],
     puertas: [{ clave: "reus-principal", nombre: "Puerta principal", dispositivo: "reus-puerta-01", salida: "dout1", impulsoMs: 2000 }],
@@ -199,6 +201,8 @@ async function limpiar() {
   for (const sql of [
     `DELETE FROM self_storage_access_events WHERE empresa_id = $1`,
     `DELETE FROM self_storage_access_permissions WHERE empresa_id = $1`,
+    `DELETE FROM self_storage_temporary_access_doors WHERE temporary_access_id IN (SELECT id FROM self_storage_temporary_accesses WHERE empresa_id = $1)`,
+    `DELETE FROM self_storage_temporary_accesses WHERE empresa_id = $1`,
     `DELETE FROM self_storage_doors WHERE empresa_id = $1`,
     `DELETE FROM self_storage_device_outputs WHERE empresa_id = $1`,
     `DELETE FROM self_storage_devices WHERE empresa_id = $1`,
@@ -426,7 +430,7 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
   });
 
   it("7 · por la pasarela no se guardan dirección ni credenciales del router", async () => {
-    const r = await api("/devices", admin, { method: "POST", body: { centerId: centro.id, name: "Otro", connectionType: "gateway", gatewayKey: "reus-puerta-02", endpoint: "https://192.168.255.7", credentialsSecretName: "RUT_X" } });
+    const r = await api("/devices", admin, { method: "POST", body: { centerId: centro.id, name: "Otro", connectionType: "gateway", gatewayKey: "reus-puerta-02", endpoint: "https://192.168.255.7", credentialsSecretName: "SS_RUT241_X" } });
     expect(r.body.code).toBe("PASARELA_SIN_ENDPOINT");
     expect((await api("/devices", admin, { method: "POST", body: { centerId: centro.id, name: "Sin clave", connectionType: "gateway" } })).body.code).toBe("FALTA_CLAVE_PASARELA");
   });
@@ -490,6 +494,13 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     expect(await ok(portal("/access/doors", AUTH_ANA))).toEqual([]);
     const r = await ok(abrir(AUTH_ANA, puerta.id));
     expect(r).toMatchObject({ decision: "denied", reason: "DEVICE_IN_LAB", outcome: "denied", activationConfirmed: false });
+    expect(router.aperturas).toBe(0);
+    // Un enlace temporal tampoco: no la lista ni la abre.
+    const k = await contratoActivo(ana.id);
+    const hora = 3_600_000;
+    const tmp = await ok(api("/temporary-accesses", admin, { method: "POST", body: { contractId: k.id, fullName: "Técnico de prueba", startsAt: new Date(Date.now() - hora).toISOString(), endsAt: new Date(Date.now() + hora).toISOString(), doorIds: [puerta.id], withLink: true } }), 201);
+    expect((await ok(portal("/access/temporary/doors", null, { method: "POST", body: { token: tmp.token } }))).doors).toEqual([]);
+    expect(await ok(portal("/access/temporary/open", null, { method: "POST", body: { token: tmp.token, doorId: puerta.id } }))).toMatchObject({ decision: "denied", reason: "DEVICE_IN_LAB" });
     expect(router.aperturas).toBe(0);
     // El personal sí (apertura administrativa de prueba, auditada).
     const a = await ok(api(`/doors/${puerta.id}/open`, admin, { method: "POST", body: { reason: "Prueba de laboratorio" } }));

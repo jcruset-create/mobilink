@@ -3,7 +3,10 @@
 # 26.04, acceso SSH con clave, UFW activo y la VPN de RMS funcionando como
 # openvpn-client@mobilink). Idempotente: se puede repetir.
 #
-#   sudo bash mobilink-access-server/deployment/instalar.sh [--con-caddy]
+#   sudo COMMIT=<sha> bash mobilink-access-server/deployment/instalar.sh [--con-caddy]
+#
+# COMMIT: el commit revisado que se instala (ver actualizar.sh). Sin él, o si
+# el código no es ese commit, no se instala nada.
 #
 # Qué hace:
 #   1. comprueba el sistema y AVISA (no cambia) del estado de la VPN;
@@ -30,6 +33,10 @@ if [[ $EUID -ne 0 ]]; then echo "Ejecutar como root" >&2; exit 1; fi
 ORIGEN="$(cd "$(dirname "$0")/.." && pwd)"
 CON_CADDY=0
 [[ "${1:-}" == "--con-caddy" ]] && CON_CADDY=1
+if [[ -z "${COMMIT:-}" ]]; then
+  echo "Falta COMMIT=<sha>: el commit revisado que se instala (docs/GUIA-VPS.md, paso 2)." >&2
+  exit 2
+fi
 
 echo "== 1. Sistema"
 . /etc/os-release

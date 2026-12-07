@@ -420,7 +420,7 @@ const camposDispositivo = {
   connectionType: z.enum(CONNECTION_TYPES),
   endpoint: z.string().trim().regex(/^https?:\/\/[^\s@]+$/, "URL http(s)://host[:puerto]").max(300).nullable().optional(),
   /** NOMBRE de la variable de entorno con las credenciales. Nunca la credencial. */
-  credentialsSecretName: z.string().trim().regex(/^[A-Z][A-Z0-9_]{2,80}$/, "nombre de variable de entorno en MAYÚSCULAS").nullable().optional(),
+  credentialsSecretName: z.string().trim().regex(/^SS_(RUT241|ACCESS)_[A-Z0-9_]{1,60}$/, "nombre de variable de entorno que empiece por SS_RUT241_ o SS_ACCESS_").nullable().optional(),
   driverOptions: jsonPlano,
   simulation: jsonPlano,
   phoneAccessMode: z.enum(["none", "rut_whitelist"]),

@@ -1,6 +1,8 @@
 # Guía de despliegue en el VPS (ya preparado)
 
-El VPS **ya existe y funciona**: OVHcloud VPS-2 (Singapur), Ubuntu 26.04, acceso SSH como `ubuntu` con clave ED25519, UFW activo con el 22 limitado y la VPN de RMS como servicio `openvpn-client@mobilink` (`/etc/openvpn/client/mobilink.conf`). Dentro de la VPN, el VPS es `192.168.255.14` y el RUT241 «Mobilink - Puerta 01» es `192.168.255.6`.
+> **Para Puerta 01, sigue el [asistente paso a paso](INSTALACION-PUERTA-01.md)** y después las [pruebas de laboratorio](PRUEBAS-LABORATORIO.md). Esta guía es la referencia de cada pieza.
+
+El VPS **ya existe y funciona**: OVHcloud (`139.99.44.60`), Ubuntu 26.04.1 LTS, acceso SSH como `ubuntu` con clave ED25519, UFW activo con el 22 limitado y la VPN de RMS como servicio `openvpn-client@mobilink` (`/etc/openvpn/client/mobilink.conf`). Dentro de la VPN, el VPS es `192.168.255.14` y el RUT241 «Mobilink - Puerta 01» es `192.168.255.6`.
 
 Esta guía **no** reinstala ni toca nada de eso:
 
@@ -53,39 +55,38 @@ La pasarela necesita **Node 22.6 o superior** y no tiene dependencias: no hay `n
 node -v 2>/dev/null || echo "sin node"
 ```
 
-El instalador (paso 3) instala `nodejs` del repositorio de Ubuntu si falta. Ubuntu 26.04 trae una versión suficiente.
+El instalador (paso 3) instala `nodejs` del repositorio de Ubuntu si falta. Ubuntu 26.04 trae **Node 22.22**, que ya incluye TypeScript nativo (desde 22.18): no hace falta ningún repositorio externo.
 
 Si dijera que la versión no llega, instala Node 22 LTS desde el repositorio oficial de NodeSource o con el paquete de la distribución que lo traiga, y repite el instalador. No hace falta nada más: el lanzador `deployment/mobilink-node` detecta si Node trae TypeScript nativo y, si no, añade `--experimental-strip-types`.
 
 ## 2. Traer el código
 
-El repositorio es privado. Hay dos opciones.
+El repositorio es privado. Lo que se instala es siempre **un commit concreto y revisado** (`<COMMIT>`, 40 caracteres). El instalador y `actualizar.sh` se niegan a instalar si el código no es ese commit o tiene cambios locales.
 
-**Con acceso de solo lectura** (deploy key de GitHub, solo lectura). **VPS:**
+Hay dos opciones. Las órdenes exactas, con lo que debe salir y qué hacer si falla, están en el [asistente, paso U2](INSTALACION-PUERTA-01.md#u2--descargar-el-código-fijado-a-commit).
 
-```bash
-sudo git clone https://github.com/jcruset-create/mobilink.git /opt/mobilink-repo
-```
+**A · Deploy key de solo lectura** (el VPS lee el repositorio):
 
-**Sin dar acceso a GitHub al VPS.** **Windows:**
+- Clave ED25519 **nueva**, creada en el VPS en `/root/.ssh/mobilink_deploy_ro`.
+- Se añade en GitHub → Settings → Deploy keys, **sin** «Allow write access».
+- **No es la clave de administración del VPS**: esa se queda en el PC de Windows y nunca se usa para GitHub.
+- La huella de GitHub se fija en `/root/.ssh/known_hosts_github` y se compara con la publicada por GitHub.
+- Clon parcial (`--sparse`, solo `mobilink-access-server/`) por **SSH**, en `/opt/mobilink-repo`, y `git checkout --detach <COMMIT>`.
 
-```powershell
-scp -r .\mobilink-access-server ubuntu@IP_DEL_VPS:/tmp/mobilink-access-server
-```
+**B · Paquete revisado copiado desde Windows** (el VPS no tiene acceso a GitHub):
 
-Y en el **VPS**, muévelo a su sitio:
+- En Windows, `git archive` del commit, con un fichero `COMMIT` dentro (`--add-virtual-file`).
+- Se calcula `Get-FileHash` y se copia con `scp`.
+- En el VPS se compara `sha256sum` y se descomprime en `/opt/mobilink-paquete`.
 
-```bash
-sudo mkdir -p /opt/mobilink-repo
-sudo mv /tmp/mobilink-access-server /opt/mobilink-repo/
-```
+En ninguna de las dos se usa un token personal de GitHub ni se pide en un chat.
 
 ## 3. Instalar
 
 **VPS:**
 
 ```bash
-sudo bash /opt/mobilink-repo/mobilink-access-server/deployment/instalar.sh
+sudo COMMIT=<COMMIT> bash "$ORIGEN/deployment/instalar.sh"     # $ORIGEN: /opt/mobilink-repo/… o /opt/mobilink-paquete/…
 ```
 
 Es idempotente: se puede repetir sin miedo. Hace esto:
@@ -96,7 +97,7 @@ Es idempotente: se puede repetir sin miedo. Hace esto:
 - Crea las carpetas:
   - `/etc/mobilink-access` (0750): `pasarela.env`, `secretos.env` (0640) y `dispositivos.json`;
   - `/var/lib/mobilink-access`: el registro de operaciones.
-- Copia la versión a `/opt/mobilink-access-server/versiones/<fecha>-<commit>` y la enlaza como `actual`.
+- Comprueba que el código es `<COMMIT>` y lo copia a `/opt/mobilink-access-server/versiones/<fecha>-<commit>` (con un fichero `COMMIT`). La enlaza como `actual`.
 - Instala el servicio `mobilink-access-server` (habilitado, **sin arrancar**).
 - Instala la herramienta `mobilink-access`.
 - Programa las tareas: copia diaria, aviso de caducidades los lunes y vigilancia cada 5 minutos.
@@ -168,7 +169,7 @@ Si dice «FIRMADO POR UNA CA QUE NO ESTÁ EN EL FICHERO», añade la CA al final
 sudo nano /etc/mobilink-access/dispositivos.json
 ```
 
-Parte de `deployment/dispositivos.ejemplo.json`:
+Para Puerta 01 hay un registro hecho: `deployment/puerta-01.dispositivos.json`. Lleva el host `Teltonika209727BE89D0`, la huella real, `dout1` con 2000 ms, el grupo «Puerta» con sección `auto` y la etapa `laboratorio`. Solo hay que sustituir los **marcadores** de `telefonosProtegidos`: la pasarela no arranca con un marcador sin rellenar. Para otros equipos, parte de `deployment/dispositivos.ejemplo.json`:
 
 | Campo | Qué poner |
 |---|---|
@@ -179,7 +180,7 @@ Parte de `deployment/dispositivos.ejemplo.json`:
 | `grupo` | `{"config":"user_groups","seccion":"auto","nombre":"Puerta","campo":"tel"}`. Con `auto` busca la sección por nombre; no se da por hecho que sea siempre «1» |
 | `telefonosProtegidos` | Los teléfonos administrativos que ya tiene el router. **Se rellenan aquí, en el VPS; nunca en el repositorio** |
 | `redesPermitidas` | `["192.168.255.0/24"]` |
-| `etapa` | `laboratorio` mientras el equipo no esté conectado a la puerta |
+| `etapa` | `laboratorio` mientras el equipo no esté conectado a la puerta. Es la **segunda llave** del laboratorio: con `laboratorio`, la pasarela solo acepta aperturas del personal (`admin`) y de la herramienta `mobilink-access`, diga lo que diga la base de datos de la app. Para producción hay que cambiarla aquí **y** en el panel |
 
 Las puertas (`puertas[]`) llevan la salida (`dout1`) y el impulso (`impulsoMs`, 2000). Mobilink nunca los decide: solo manda la clave de la puerta.
 
@@ -195,19 +196,30 @@ curl -s http://127.0.0.1:8787/health         # {"ok":true,"modo":"simulacion",�
 sudo mobilink-access llamar GET /devices
 ```
 
-`diagnostico config` funciona en cualquier modo y no usa la red: comprueba el registro, que cada certificado se puede leer (huella, CA y caducidad), que las credenciales existen y tienen forma (sin enseñarlas) y las redes permitidas. Las demás comprobaciones de `diagnostico` hablan con el router y exigen el modo real (paso 10).
+`diagnostico config` funciona en cualquier modo y no usa la red: comprueba el registro, que cada certificado se puede leer (huella, CA y caducidad), que las credenciales existen y tienen forma (sin enseñarlas) y las redes permitidas. En simulación, que falten las credenciales es solo un aviso.
+
+Las demás comprobaciones (`tls`, `latencia`, `telefonos`) son **de solo lectura** y hablan con el router **real** por la VPN, también con la pasarela en simulación. Así se puede comprobar el certificado antes de pasar a modo real. `tls` comprueba antes que el host resuelve dentro de las redes permitidas.
 
 En **SIMULACIÓN** no se manda nada a ningún router: la pasarela levanta un RUT241 simulado en 127.0.0.1.
 
 ## 8. Publicar la API
 
-El servidor de Mobilink (Render) tiene que llegar a la pasarela. Hoy solo escucha en `127.0.0.1:8787`. **Abrir un puerto en producción necesita autorización expresa**, así que primero se mira el plan:
+El servidor de Mobilink (Render) tiene que llegar a la pasarela. Hoy solo escucha en `127.0.0.1:8787`. **Publicarla necesita autorización expresa.**
+
+La comparación completa está en [RENDER-VPS.md](RENDER-VPS.md). **Recomendación: opción B, Cloudflare Tunnel con un token de servicio de Access, además de la firma HMAC.** No abre ningún puerto ni toca UFW. Los pasos están en el [asistente, U9](INSTALACION-PUERTA-01.md#u9--publicar-la-pasarela-con-cloudflare-tunnel-opción-recomendada).
+
+La opción A (Caddy en el 443) queda como alternativa si no se puede usar Cloudflare. Tiene dos límites que hay que asumir:
+
+- las IP de salida de Render son **compartidas** por todos los clientes de la región y **han cambiado** alguna vez, así que el filtro por IP no identifica a Mobilink;
+- Let's Encrypt necesita el **80 abierto a todo el mundo** (HTTP-01), o un token de la API del DNS en el VPS y un Caddy con el módulo DNS-01.
+
+Para ver qué reglas añadiría el script, sin aplicar nada:
 
 ```bash
 bash /opt/mobilink-access-server/actual/deployment/cortafuegos.sh     # solo enseña lo que haría
 ```
 
-### Opción A, recomendada: Caddy con HTTPS en el 443
+### Opción A (alternativa): Caddy con HTTPS en el 443
 
 1. Crea un registro DNS `A` (por ejemplo `accesos.tudominio.es`) que apunte a la IP pública del VPS.
 2. Instala Caddy:
@@ -223,7 +235,7 @@ bash /opt/mobilink-access-server/actual/deployment/cortafuegos.sh     # solo ens
    sudo sed -i 's/accesos.ejemplo-mobilink.es/accesos.tudominio.es/' /etc/caddy/Caddyfile
    ```
 
-4. **Con la autorización**, abre el 443 (y el 80, solo para Let's Encrypt). Si puedes, limita el 443 a las IP de salida de Render:
+4. **Con la autorización**, abre el 443 (y el 80, que Let's Encrypt necesita abierto a todos). Limita el 443 a las IP que muestre ese día el panel de Render (Connect → Outbound), sabiendo que pueden cambiar:
 
    ```bash
    ORIGENES="IP_SALIDA_RENDER_1 IP_SALIDA_RENDER_2" sudo bash /opt/mobilink-access-server/actual/deployment/cortafuegos.sh --aplicar
@@ -238,14 +250,9 @@ bash /opt/mobilink-access-server/actual/deployment/cortafuegos.sh     # solo ens
 
 El script **no reinicia UFW ni quita ninguna regla**: solo añade estas. Caddy publica únicamente las rutas de la API, con y sin `/api`. Todo lo demás da 404. El panel del RUT241 no se publica.
 
-### Opción B: sin abrir puertos (túnel saliente)
+### Opción B (recomendada): Cloudflare Tunnel + Access
 
-Un túnel saliente (Cloudflare Tunnel o similar) apunta a `http://127.0.0.1:8787` desde el VPS y no necesita abrir ningún puerto.
-
-- **A favor:** la superficie expuesta es menor.
-- **En contra:** depende de un tercero más, que también ve el tráfico (va firmado, pero no cifrado de extremo a extremo con la pasarela).
-
-Si se elige, se documenta aparte. No cambia nada de la pasarela.
+Ver [RENDER-VPS.md](RENDER-VPS.md) y el [asistente, U9](INSTALACION-PUERTA-01.md#u9--publicar-la-pasarela-con-cloudflare-tunnel-opción-recomendada).
 
 ## 9. Conectar Mobilink (Render)
 
@@ -255,6 +262,9 @@ En Render (servicio de Mobilink):
 |---|---|
 | `ACCESS_GATEWAY_URL` | `https://accesos.tudominio.es` |
 | `ACCESS_GATEWAY_SECRET` | El secreto del paso 4 |
+| `ACCESS_GATEWAY_CF_CLIENT_ID` y `ACCESS_GATEWAY_CF_CLIENT_SECRET` | Solo con la opción B: el token de servicio de Cloudflare Access. Van las dos o ninguna |
+
+`SS_ACCESS_DIRECT_DEVICES` **no** se pone. Sin ella, las conexiones directas de Render con routers (`direct_http` y `vpn_http`) están apagadas y todo va por la pasarela. Antes de dar de alta nada, la migración 0019 tiene que estar aplicada y el PR desplegado: ver [DESPLIEGUE-APP.md](DESPLIEGUE-APP.md).
 
 En el panel de Mobilink, ve a Control de accesos → Puertas y dispositivos → Nuevo dispositivo:
 
@@ -300,19 +310,31 @@ Solo **con autorización expresa** para activar hardware real. El equipo aún no
 
    Sin `--abrir-de-verdad`, la herramienta se niega a abrir en modo real.
 
-Después sigue la [lista de comprobaciones](CHECKLIST-PRODUCCION.md). Pasar el dispositivo a **Producción** en el panel se hace solo cuando esté conectado a la puerta y probado. El cambio pide confirmación y queda auditado.
+Después sigue las [pruebas de laboratorio](PRUEBAS-LABORATORIO.md) y la [lista de comprobaciones](CHECKLIST-PRODUCCION.md).
+
+Pasar a **producción** se hace solo cuando el equipo esté conectado a la puerta y probado. Exige dos cambios:
+
+- **Etapa → Producción** en el panel, que pide confirmación y queda auditado;
+- `"etapa": "produccion"` en el registro del VPS, y reiniciar el servicio.
+
+Con solo uno de los dos, los clientes **no** pueden abrir.
 
 ## 11. Actualizar y volver atrás
 
-**VPS**, con el repositorio actualizado (`git pull` en `/opt/mobilink-repo` o un `scp` nuevo):
+**VPS**, con el código del commit nuevo ya descargado:
+
+- **A:** `sudo git -C /opt/mobilink-repo fetch origin main && sudo git -C /opt/mobilink-repo checkout --detach <COMMIT>`;
+- **B:** un paquete nuevo de W2, comprobado con `sha256sum` y descomprimido en `/opt/mobilink-paquete`.
+
+Luego:
 
 ```bash
-sudo bash /opt/mobilink-repo/mobilink-access-server/deployment/actualizar.sh
+sudo COMMIT=<COMMIT> bash "$ORIGEN/deployment/actualizar.sh"
 ```
 
 Pasos que sigue:
 
-1. Copia la versión nueva.
+1. Comprueba que el código es exactamente `<COMMIT>` y que no tiene cambios locales; si no, no instala nada. Después copia la versión nueva.
 2. Comprueba la configuración **con ella**. Si falla, no cambia nada.
 3. Cambia el enlace `actual` y reinicia.
 4. Espera a `/health`. Si no contesta en 20 s, vuelve sola a la anterior.
@@ -341,12 +363,13 @@ Los registros nunca llevan contraseñas, tokens ni claves. Los teléfonos aparec
 
 Copias:
 
-- **Cada noche:** `/usr/local/sbin/mobilink-access-copia` guarda en `/var/backups/mobilink-access` (14 días, solo `root`):
+- **Cada noche:** `/usr/local/sbin/mobilink-access-copia` guarda en `/var/backups/mobilink-access`. La carpeta es 0700 y cada copia 0600, solo `root`; se guardan 14 días. Si algo falla, lo dice en `/var/log/mobilink-access-copia.log` y sale con error; antes de dar una copia por buena, comprueba que se puede leer. Copia esto:
   - `/etc/mobilink-access`;
   - `/etc/mobilink/certs`;
   - la configuración de la VPN;
   - el registro de operaciones.
-- **Fuera del VPS:** llévala periódicamente a un volumen cifrado.
+- **Lleva secretos:** las contraseñas de los routers, el secreto de firma y la clave de la VPN.
+- **Fuera del VPS:** solo **cifrada**. Por ejemplo, `sudo tar -C /var/backups -cf - mobilink-access | gpg --symmetric --cipher-algo AES256 -o copia.tar.gpg`. La contraseña de `gpg` no se guarda en el VPS.
 
 ## 13. Recuperación
 

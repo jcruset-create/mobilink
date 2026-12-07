@@ -1298,15 +1298,24 @@ Confirmado:
 
 Transporte y credenciales:
 
-- Variable de entorno con el **nombre** guardado en el dispositivo
-  (`^[A-Z][A-Z0-9_]{2,80}$`), con JSON
+- **Conexión directa apagada por defecto.** `direct_http` y `vpn_http`
+  sólo funcionan con `SS_ACCESS_DIRECT_DEVICES=1` en el servidor; si no,
+  responden «no configurado» sin abrir ninguna conexión. La vía normal es la
+  pasarela del VPS (`gateway`).
+- Variable de entorno con el **nombre** guardado en el dispositivo. El nombre
+  tiene que empezar por `SS_RUT241_` o `SS_ACCESS_`
+  (`^SS_(RUT241|ACCESS)_[A-Z0-9_]{1,60}$`), para que quien gestiona
+  dispositivos no pueda apuntar a otro secreto del servidor
+  (`DATABASE_URL`, `ACCESS_GATEWAY_SECRET`…) y mandarlo a un router.
+  Contenido: JSON
   `{"username":"…","password":"…","ca":"-----BEGIN CERTIFICATE-----…"}`.
   El valor nunca llega a la base, al log ni al navegador.
 - `ca`: el certificado autofirmado del router se **fija** (pinning).
-- Por Internet sólo `https` con certificado verificado; `http` en claro o
-  `tlsInsecure` sólo se aceptan contra direcciones privadas (VPN/LAN).
-- `vpn_http` exige una dirección privada (10/8, 172.16/12, 192.168/16,
-  100.64/10 de CGNAT/Tailscale).
+- Siempre `https` con certificado verificado. **No hay forma de desactivar
+  la verificación** (el antiguo `tlsInsecure` se ha quitado). `http` en claro
+  sólo contra 127.0.0.1 (pruebas).
+- `vpn_http` exige además una dirección privada (10/8, 172.16/12,
+  192.168/16, 100.64/10 de CGNAT/Tailscale).
 
 ### Sincronización de teléfonos (`rut_whitelist`)
 

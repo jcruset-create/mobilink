@@ -102,6 +102,12 @@ export function validarRegistro(r: unknown): Registro {
     if (d.etapa !== undefined && !["laboratorio", "produccion"].includes(d.etapa)) throw new ErrorConfig(`${donde}: etapa tiene que ser «laboratorio» o «produccion».`);
     if (!["borrar_opcion", "lista_vacia"].includes(d.listaVacia)) throw new ErrorConfig(`${donde}: listaVacia no válida.`);
     if (!Array.isArray(d.telefonosProtegidos)) throw new ErrorConfig(`${donde}: telefonosProtegidos tiene que ser una lista (puede estar vacía).`);
+    for (const t of d.telefonosProtegidos) {
+      // Un marcador sin rellenar («<TELEFONO_PROTEGIDO_1>») no puede llegar nunca al router.
+      if (typeof t !== "string" || !/^\+?[0-9 ]{3,20}$/.test(t.trim())) {
+        throw new ErrorConfig(`${donde}: telefonosProtegidos tiene una entrada que no es un número (¿un marcador sin rellenar?). Pon los números reales en el VPS o deja la lista vacía.`);
+      }
+    }
   }
   const puertas = new Set<string>();
   for (const p of reg.puertas) {
