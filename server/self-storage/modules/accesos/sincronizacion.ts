@@ -28,6 +28,7 @@ import { ESTADOS_CON_PERMISOS, puertasDelContrato, telefonosDeseados, type Candi
 import { adapterDe, type DispositivoAcceso, type EstadoDispositivo } from "../../integrations/access-devices/index.ts";
 import { cargarActor, dispositivoDeFila, puertasDeCentro, puertasDeDispositivo, type Quien } from "./contexto.ts";
 import { anotarIncidencia, resolverIncidencias } from "./incidencias.ts";
+import { ErrorSelfStorage } from "../../errors.ts";
 import type { Diagnostico } from "../../integrations/access-devices/types.ts";
 import type { ContractStatus } from "../../../../src/modules/self-storage/types/enums.ts";
 
@@ -308,6 +309,16 @@ export async function aplicarSync(deviceId: string, o: { manual?: boolean; planC
     );
     await anotarIncidencia({ deviceId, kind: "sync_manual_review", severity: "high", detail: `${sens.motivos.join(", ")}: ${quitar.length} baja(s) esperando confirmación`, code: sens.motivos[0] });
     return "manual_review";
+  }
+
+  // Una persona confirmó UN plan concreto: si al escribir ya no es ese (cambió entre
+  // la vista previa y ahora), no se escribe nada y se vuelve a pedir que lo revise.
+  if (o.planConfirmado && o.planConfirmado !== huellaPlan(plan)) {
+    await pool.query(
+      `UPDATE self_storage_device_syncs SET status = 'pending', updated_at = now() WHERE device_id = $1 AND status = 'processing'`,
+      [deviceId]
+    );
+    throw new ErrorSelfStorage("PLAN_CAMBIADO", "El plan ha cambiado desde la vista previa: revísalo otra vez antes de confirmar.", 409);
   }
 
   let ok = false;

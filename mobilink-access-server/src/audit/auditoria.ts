@@ -32,8 +32,10 @@ export type Operacion = {
 
 /** Nombres de campo que nunca se escriben (en español y en inglés, también en cabeceras). */
 const PROHIBIDO = /(contrase|password|passwd|token|session|sesion|secret|authorization|cookie|signature|firma|hmac|api[-_]?key|credencial|private[-_]?key|clave[-_]?privada)/i;
+/** Campos de medida que contienen «sesion» pero no son secretos: sólo si el valor es número o sí/no. */
+const MEDIDA = /^(sesionMs|sesionNueva|sessionMs|sessionReused)$/;
 /** Un teléfono dentro de un texto libre (mensaje del router, etc.): sólo sus 3 últimas cifras. */
-const TELEFONO_EN_TEXTO = /(?<![\w-])\+?\d(?:[ .]?\d){7,14}(?![\w-])/g;
+const TELEFONO_EN_TEXTO = /(?<![\w-])(?:\+?\d(?:[ .]?\d){7,14}|\+\d{1,3}(?:-\d{2,4}){2,4}|[6789]\d{2}(?:-\d{2,3}){2,3})(?![\w-])/g;
 
 /** Quita cualquier campo con pinta de secreto y tapa teléfonos sueltos en los textos, por si acaso. */
 export function sanear(v: unknown, prof = 0): unknown {
@@ -42,7 +44,8 @@ export function sanear(v: unknown, prof = 0): unknown {
   if (Array.isArray(v)) return v.map((x) => sanear(x, prof + 1));
   if (v && typeof v === "object") {
     const o: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v)) o[k] = PROHIBIDO.test(k) ? "***" : sanear(x, prof + 1);
+    // Medidas de tiempo y marcas (sesionMs, sesionNueva) no son secretos: se conservan (INC-08).
+    for (const [k, x] of Object.entries(v)) o[k] = PROHIBIDO.test(k) && !(MEDIDA.test(k) && (typeof x === "number" || typeof x === "boolean")) ? "***" : sanear(x, prof + 1);
     return o;
   }
   return v;

@@ -24,6 +24,12 @@ type Severidad = "high" | "medium" | "low";
 
 type Ejecutor = { query: typeof pool.query };
 
+/** El detalle viene de mensajes del router o de la pasarela: puede traer teléfonos. Sólo quedan las 3 últimas cifras. */
+const TELEFONO_EN_TEXTO = /(?<![\w-])(?:\+?\d(?:[ .]?\d){7,14}|\+\d{1,3}(?:-\d{2,4}){2,4}|[6789]\d{2}(?:-\d{2,3}){2,3})(?![\w-])/g;
+export function sinTelefonos(t: string): string {
+  return t.replace(TELEFONO_EN_TEXTO, (m) => `***${m.replace(/\D/g, "").slice(-3)}`);
+}
+
 /** Abre un episodio o, si ya hay uno abierto del mismo tipo en el dispositivo, cuenta otra ocurrencia. */
 export async function anotarIncidencia(
   o: {
@@ -59,7 +65,7 @@ export async function anotarIncidencia(
       o.diagnosis?.capa ?? null,
       o.diagnosis?.certeza ?? null,
       o.severity,
-      o.detail.slice(0, 500),
+      sinTelefonos(o.detail).slice(0, 500),
       o.correlationId ?? null,
     ]
   );

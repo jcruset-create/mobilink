@@ -68,7 +68,8 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
     interrumpida: (_clave, meta) => ({
       status: 504,
       cuerpo: {
-        ...(meta?.modo === "real" || meta?.modo === "simulacion" ? { modo: meta.modo } : {}),
+        // Sin modo guardado (orden empezada con la 1.0.0/1.1.0): «null», nunca el modo de ahora.
+        modo: meta?.modo === "real" || meta?.modo === "simulacion" ? meta.modo : null,
         ok: false,
         estado: "desconocido",
         codigo: "INTERRUMPIDA",

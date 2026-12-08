@@ -543,6 +543,30 @@ describe("pasarela · reinicios, simultáneas y laboratorio", () => {
     fs.rmSync(carpeta, { recursive: true, force: true });
   });
 
+  it("Actualización desde la 1.0.0 · su fichero de idempotencia se lee tal cual: lo HECHO se repite con su modo y lo que quedó a medias da INTERRUMPIDA con modo null (nunca el de ahora)", async () => {
+    const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), "pasarela-desde-100-"));
+    const ruta = "/doors/reus-principal/open";
+    const hecha = randomUUID();
+    const aMedias = randomUUID();
+    // Líneas exactamente como las escribe la 1.0.0: sin «m» (sin modo guardado al empezar).
+    const lineas = [
+      { k: `POST ${ruta} ${hecha}`, e: "en_curso", en: Date.now() - 5_000 },
+      { k: `POST ${ruta} ${hecha}`, e: "hecho", en: Date.now() - 4_000, r: { status: 200, cuerpo: { modo: "simulacion", ok: true, operacion: "op-100", estado: "impulso_confirmado", aperturaFisica: "sin_sensor" } } },
+      { k: `POST ${ruta} ${aMedias}`, e: "en_curso", en: Date.now() - 2_000 },
+    ];
+    fs.writeFileSync(path.join(carpeta, "idempotencia.jsonl"), lineas.map((l) => `${JSON.stringify(l)}\n`).join(""));
+    const p = await otraPasarela(carpeta, "produccion", "real");
+    const c1 = abrirCuerpo();
+    expect((await pedir(p.url, ruta, c1, firmadas(ruta, c1, hecha))).body).toMatchObject({ repetida: true, modo: "simulacion", operacion: "op-100" });
+    const c2 = abrirCuerpo();
+    const r = await pedir(p.url, ruta, c2, firmadas(ruta, c2, aMedias));
+    expect(r.status).toBe(504);
+    expect(r.body).toMatchObject({ codigo: "INTERRUMPIDA", modo: null });
+    expect(sim.aperturas).toBe(0);
+    await p.parar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
   it("INC-07 · la misma Idempotency-Key para OTRA orden se rechaza (422) y no se ejecuta", async () => {
     pasarela.limite.reiniciar();
     const idem = randomUUID();
@@ -601,15 +625,20 @@ describe("pasarela · reinicios, simultáneas y laboratorio", () => {
       "x-mobilink-signature": "v1=deadbeef",
       apiKey: "k",
       mensaje: "El router rechazó +34 611 222 333 y 600000001",
+      otro: "baja de +34-611-222-555 el 2026-12-08",
+      tiempos: { sesionMs: 812, sesionNueva: true, conexionReutilizada: true, sesion: "abc" },
       operacion: "eaf10a51-c028-485e-a1a2-0bf6b5f5561c",
       recibidaEn: "2026-12-08T10:00:00.000Z",
-    }) as Record<string, string>;
+    }) as Record<string, unknown>;
     expect(x.authorization).toBe("***");
     expect(x["cf-access-client-secret"]).toBe("***");
     expect(x.cookie).toBe("***");
     expect(x["x-mobilink-signature"]).toBe("***");
     expect(x.apiKey).toBe("***");
     expect(x.mensaje).not.toMatch(/611 ?222|600000/);
+    expect(x.otro).toBe("baja de ***555 el 2026-12-08");
+    // Las medidas de tiempo se conservan (INC-08); un campo «sesion» con texto, no.
+    expect(x.tiempos).toEqual({ sesionMs: 812, sesionNueva: true, conexionReutilizada: true, sesion: "***" });
     expect(x.mensaje).toContain("***333");
     expect(x.operacion).toBe("eaf10a51-c028-485e-a1a2-0bf6b5f5561c");
     expect(x.recibidaEn).toBe("2026-12-08T10:00:00.000Z");

@@ -739,6 +739,13 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     expect(nuevo.planHash).not.toBe(plan.planHash);
     await ok(api(`/devices/${dispositivo.id}/sync`, admin, { method: "POST", body: { planHash: nuevo.planHash } }));
     expect(router.telefonos).toEqual([...ADMIN_ROUTER, "611222333"]);
+    // Defensa en profundidad: aunque llegue a la escritura, un plan que no es el confirmado no se escribe.
+    router.llamadas = [];
+    await db.query(`UPDATE self_storage_device_syncs SET status = 'pending', actual_hash = 'distinto' WHERE device_id = $1`, [dispositivo.id]);
+    const { aplicarSync } = await import("./modules/accesos/sincronizacion.ts");
+    await expect(aplicarSync(dispositivo.id, { manual: true, planConfirmado: "0".repeat(32) })).rejects.toMatchObject({ codigo: "PLAN_CAMBIADO" });
+    expect(router.llamadas.some((l) => l.operacion === "uci.set" || l.operacion === "uci.delete")).toBe(false);
+    expect((await sync()).status).not.toBe("processing");
     // Un hash mal formado ni siquiera se acepta.
     expect((await api(`/devices/${dispositivo.id}/sync`, admin, { method: "POST", body: { planHash: "x" } })).status).toBe(422);
     // Mantenimiento no puede ver el plan (lleva teléfonos).
