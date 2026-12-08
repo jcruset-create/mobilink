@@ -37,8 +37,9 @@ function fallo(res: Response, e: unknown) {
 }
 
 /**
- * `quienConsulta` devuelve el usuario del panel (taller fijo o admin). Sin
- * ella, nadie tiene alcance y las consultas de vehículo contestan 404.
+ * `quienConsulta` devuelve el usuario del panel (taller fijo o admin). Todas
+ * las rutas van detrás de `guarda` (supervisor o admin): sin `quienConsulta`,
+ * o si devuelve null, el alcance es el interno de siempre.
  */
 export function createTyreControlRouter(
   guarda: any,

@@ -57,11 +57,14 @@ let asisB = 0;          // taller B
 let otfId = 0;
 
 /** El usuario que «llama», por cabecera; lo lee la función quienConsulta. */
-type Quien = "admin" | "tallerA" | "sinNada";
-const USUARIOS: Record<Quien, { esAdmin: boolean; tallerId: number | null }> = {
+type Quien = "admin" | "tallerA" | "supervisor" | "viaAntigua";
+const USUARIOS: Record<Quien, { esAdmin: boolean; tallerId: number | null } | null> = {
   admin: { esAdmin: true, tallerId: null },
   tallerA: { esAdmin: false, tallerId: TALLER_A },
-  sinNada: { esAdmin: false, tallerId: null },
+  // Supervisor con sesión pero sin fila en assist_panel_users: hoy, todos menos los superadmin.
+  supervisor: { esAdmin: false, tallerId: null },
+  // Vía antigua del panel (x-admin-token): getAssistPanelUser devuelve null.
+  viaAntigua: null,
 };
 
 async function pedir(quien: Quien, ruta: string, init: RequestInit = {}) {
@@ -195,11 +198,31 @@ describe.skipIf(!RUN)("API de TyreControl: contexto y alcance", () => {
     expect(a.rows[0].tcOperacion).toBeNull();
   });
 
-  /* ── Sin alcance ───────────────────────────────────────────────────────── */
+  /* ── Sin regresión para quien hoy lo usa ───────────────────────────────── */
 
-  it("usuario sin taller y sin ser admin: no ve nada", async () => {
-    expect((await pedir("sinNada", `/vehicle-state?asistenciaId=${asisA}`)).status).toBe(404);
-    expect((await pedir("sinNada", `/vehicle-state?otfId=${otfId}&plate=1234ABC`)).status).toBe(404);
+  /*
+   * En producción (8/12) assist_panel_users está vacía y AUTH_MODE es «dual»:
+   * los supervisores sin fila y quien entra por la vía antigua usan hoy la
+   * ficha y el plano. Tienen que seguir viéndolos igual con la llave apagada.
+   */
+  it("supervisor sin fila en assist_panel_users: como hoy (coincidencia, cualquier taller)", async () => {
+    expect((await pedir("supervisor", `/vehicle-state?asistenciaId=${asisA}`)).body)
+      .toMatchObject({ estado: "FOUND", origenEmpresa: "unica" });
+    expect((await pedir("supervisor", `/vehicle-state?asistenciaId=${asisB}`)).status).toBe(200);
+    expect((await pedir("supervisor", `/vehicle-state?otfId=${otfId}&plate=1234ABC`)).body)
+      .toMatchObject({ estado: "FOUND" });
+  });
+
+  it("vía antigua del panel (sin sesión): como hoy", async () => {
+    expect((await pedir("viaAntigua", `/vehicle-state?asistenciaId=${asisB}`)).body)
+      .toMatchObject({ estado: "FOUND", origenEmpresa: "unica" });
+  });
+
+  it("y con la llave estricta, tampoco ellos salen de la empresa mapeada", async () => {
+    process.env.TC_RESOLUCION_ESTRICTA = "true";
+    for (const q of ["supervisor", "viaAntigua"] as const) {
+      expect((await pedir(q, `/vehicle-state?asistenciaId=${asisA}`)).body).toMatchObject({ estado: "SIN_MAPEO" });
+    }
   });
 
   /* ── OTF ───────────────────────────────────────────────────────────────── */

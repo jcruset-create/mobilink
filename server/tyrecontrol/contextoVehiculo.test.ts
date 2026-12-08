@@ -38,12 +38,14 @@ const NINGUNO = { tipo: "ninguno" } as const;
 beforeEach(() => { mapeo = null; llamadas = []; });
 afterEach(() => { delete process.env.TC_RESOLUCION_ESTRICTA; });
 
-describe("alcanceDePanel (mismas reglas que el listado de asistencias)", () => {
-  it("admin → interno; taller fijo → taller; ni una cosa ni otra → ninguno", () => {
+describe("alcanceDePanel (detrás de requireSupervisorRole)", () => {
+  it("solo el taller fijo restringe; admin, supervisor sin taller y vía antigua siguen como hoy", () => {
     expect(c.alcanceDePanel({ esAdmin: true, tallerId: 3 })).toEqual({ tipo: "interno" });
     expect(c.alcanceDePanel({ esAdmin: false, tallerId: 3 })).toEqual({ tipo: "taller", tallerId: 3 });
-    expect(c.alcanceDePanel({ esAdmin: false, tallerId: null })).toEqual({ tipo: "ninguno" });
-    expect(c.alcanceDePanel(null)).toEqual({ tipo: "ninguno" });
+    // Supervisor con sesión pero sin fila en assist_panel_users (hoy, todos menos los superadmin).
+    expect(c.alcanceDePanel({ esAdmin: false, tallerId: null })).toEqual({ tipo: "interno" });
+    // Vía antigua del panel (x-admin-token, sin sesión de Supabase): getAssistPanelUser da null.
+    expect(c.alcanceDePanel(null)).toEqual({ tipo: "interno" });
   });
 });
 
