@@ -52,7 +52,24 @@ await db.connect();
 const uno = async (sql) => (await db.query(sql)).rows[0];
 
 // ── Cerrojo 2: la marca ─────────────────────────────────────────────────────
-let marca = (await uno(`select coalesce(current_setting('mobilink.entorno', true), '') as m`)).m;
+/*
+ * La marca puede vivir en dos sitios:
+ *  · el parámetro `mobilink.entorno` de la base o del rol (Postgres local,
+ *    donde quien restaura es superusuario);
+ *  · la tabla `mobilink_meta.entorno`, porque en Supabase el rol `postgres`
+ *    NO es superusuario y desde Postgres 15 no puede guardar parámetros
+ *    propios ni en la base ni en el rol («permission denied to set parameter»).
+ * Va en un esquema propio, no en `public`, para no contar como «tabla de la
+ * aplicación» en el cerrojo 2.
+ */
+async function leerMarca() {
+  const p = (await uno(`select coalesce(current_setting('mobilink.entorno', true), '') as m`)).m;
+  if (p === "pruebas") return p;
+  const t = (await uno(`select to_regclass('mobilink_meta.entorno') is not null as hay`)).hay;
+  if (!t) return p;
+  return (await uno(`select coalesce((select valor from mobilink_meta.entorno limit 1), '') as m`)).m;
+}
+let marca = await leerMarca();
 const tablas = Number((await uno(`select count(*)::int as n from pg_tables where schemaname = 'public'`)).n);
 if (marca !== "pruebas") {
   if (!marcar) {
@@ -64,15 +81,29 @@ if (marca !== "pruebas") {
     process.exit(1);
   }
   const base = (await uno(`select current_database() as d`)).d;
+  let donde = "";
   try {
     await db.query(`alter database ${pg.escapeIdentifier(base)} set mobilink.entorno = 'pruebas'`);
+    donde = "parámetro de la base";
   } catch {
-    // En Supabase el rol de la conexión puede no ser dueño de la base: se marca el rol.
-    await db.query(`alter role current_user set mobilink.entorno = 'pruebas'`);
+    try {
+      await db.query(`alter role current_user set mobilink.entorno = 'pruebas'`);
+      donde = "parámetro del rol";
+    } catch {
+      // Supabase: ni la base ni el rol admiten el parámetro. Tabla propia.
+      await db.query(`create schema if not exists mobilink_meta`);
+      await db.query(`create table if not exists mobilink_meta.entorno (
+                        valor text not null check (valor = 'pruebas'),
+                        marcado_at timestamptz not null default now())`);
+      await db.query(`insert into mobilink_meta.entorno (valor) select 'pruebas'
+                       where not exists (select 1 from mobilink_meta.entorno)`);
+      await db.query(`revoke all on schema mobilink_meta from public`);
+      donde = "tabla mobilink_meta.entorno";
+    }
   }
   await db.query(`set mobilink.entorno = 'pruebas'`);
   marca = "pruebas";
-  console.log(`✔ base marcada como de pruebas (${base})`);
+  console.log(`✔ base marcada como de pruebas (${base}, ${donde})`);
 }
 
 // ── Cerrojo 3: ya restaurada ────────────────────────────────────────────────

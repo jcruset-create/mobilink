@@ -67,7 +67,17 @@ if (n === 0) {
 // 4. Semillas (cada una se niega si la base no está marcada como de pruebas).
 const db2 = new pg.Client({ connectionString: url, ssl });
 await db2.connect();
-const marca = (await db2.query(`select coalesce(current_setting('mobilink.entorno', true), '') as m`)).rows[0].m;
+// La marca: parámetro de la base o del rol, o la tabla mobilink_meta.entorno
+// (Supabase, ver restaurar-esquema.mjs). Con la tabla, se fija en ESTA sesión
+// para que las semillas, que miran current_setting, la vean.
+let marca = (await db2.query(`select coalesce(current_setting('mobilink.entorno', true), '') as m`)).rows[0].m;
+if (marca !== "pruebas") {
+  const hay = (await db2.query(`select to_regclass('mobilink_meta.entorno') is not null as h`)).rows[0].h;
+  if (hay) {
+    marca = (await db2.query(`select coalesce((select valor from mobilink_meta.entorno limit 1), '') as m`)).rows[0].m;
+    if (marca === "pruebas") await db2.query(`set mobilink.entorno = 'pruebas'`);
+  }
+}
 if (marca !== "pruebas") parar("La base no está marcada como de pruebas: no se siembra ni se arranca.");
 for (const f of ["semilla-staging.sql", "semilla-mobilink-staging.sql", "semilla-tyrecontrol-staging.sql"]) {
   // Sin las líneas de psql (\set …): aquí se ejecuta con el driver.
