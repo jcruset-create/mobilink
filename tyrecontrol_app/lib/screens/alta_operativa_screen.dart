@@ -5,6 +5,7 @@ import '../models/tipo_llanta.dart';
 import '../services/supabase_service.dart';
 import '../theme/app_theme.dart';
 import 'inventario_inicial_screen.dart';
+import '../widgets/selector_llanta.dart';
 
 /// El alta operativa de un vehículo, paso a paso.
 ///
@@ -50,13 +51,14 @@ class AltaOperativaScreen extends StatefulWidget {
   State<AltaOperativaScreen> createState() => _AltaOperativaScreenState();
 }
 
-enum _Paso { vehiculo, tipo, medida, llanta, configuracion }
+enum _Paso { vehiculo, tipo, medida, llanta, sensor, configuracion }
 
 const _titulos = <_Paso, String>{
   _Paso.vehiculo: 'El vehículo',
   _Paso.tipo: '¿Qué vehículo es?',
   _Paso.medida: '¿Qué medida llevan?',
   _Paso.llanta: '¿Qué llanta llevan?',
+  _Paso.sensor: '¿Lleva sensor de presión?',
   _Paso.configuracion: 'Sus ruedas',
 };
 
@@ -73,6 +75,8 @@ class _AltaOperativaScreenState extends State<AltaOperativaScreen> {
   bool _medidaDecidida = false;
   String? _llantaId;
   bool _llantaDecidida = false;
+  bool? _sensor;
+  bool _sensorDecidido = false;
   bool _cargando = true;
   bool _guardando = false;
   String? _error;
@@ -108,6 +112,8 @@ class _AltaOperativaScreenState extends State<AltaOperativaScreen> {
         _medidaDecidida = _medidaId != null;
         _llantaId = v?['tipo_llanta_id'] as String?;
         _llantaDecidida = _llantaId != null;
+        _sensor = v?['sensor_presion'] as bool?;
+        _sensorDecidido = _sensor != null;
         _cargando = false;
       });
     } catch (e) {
@@ -133,6 +139,8 @@ class _AltaOperativaScreenState extends State<AltaOperativaScreen> {
         return _medidaDecidida;
       case _Paso.llanta:
         return _llantaDecidida;
+      case _Paso.sensor:
+        return _sensorDecidido;
       case _Paso.configuracion:
         return _config.esValida && !_guardando;
     }
@@ -160,6 +168,7 @@ class _AltaOperativaScreenState extends State<AltaOperativaScreen> {
         tipoId: _tipoId!,
         medidaId: _medidaId,
         tipoLlantaId: _llantaId,
+        sensorPresion: _sensor,
       );
       if (!mounted) return;
       // Directo al inventario, sin pasar por el menú: el técnico está delante
@@ -225,6 +234,8 @@ class _AltaOperativaScreenState extends State<AltaOperativaScreen> {
         return _pasoMedida();
       case _Paso.llanta:
         return _pasoLlanta();
+      case _Paso.sensor:
+        return _pasoSensor();
       case _Paso.configuracion:
         return _pasoConfiguracion();
     }
@@ -321,39 +332,35 @@ class _AltaOperativaScreenState extends State<AltaOperativaScreen> {
     ]);
   }
 
-  // ── Paso 4: el tipo de llanta ─────────────────────────────────────────────
+  // ── Paso 4: la llanta, por pasos ─────────────────────────────────────────
   Widget _pasoLlanta() {
-    if (_llantas.isEmpty) {
-      return const _Aviso(
-        icono: Icons.warning_amber,
-        texto: 'No hay tipos de llanta en el catálogo. Tiene que crearlos oficina; '
-            'mientras tanto, sigue con «No lo sé ahora».',
-      );
-    }
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('Acero o aluminio, y la medida de la llanta.',
+      const Text('Hierro o aluminio, la medida de la llanta y sus agujeros.',
           style: TextStyle(color: AppColors.textSecondary)),
       const SizedBox(height: 16),
-      for (final l in _llantas) ...[
-        _Opcion(
-          texto: nombreTipoLlanta(l),
-          elegido: _llantaDecidida && _llantaId == l['id'],
-          onTap: () => setState(() {
-            _llantaId = l['id'] as String?;
-            _llantaDecidida = true;
-          }),
-        ),
-        const SizedBox(height: 10),
-      ],
-      _Opcion(
-        texto: 'No lo sé ahora',
-        detalle: 'Se deja como está y lo completa oficina.',
-        elegido: _llantaDecidida && _llantaId == null,
-        onTap: () => setState(() { _llantaId = null; _llantaDecidida = true; }),
+      SelectorLlanta(
+        valorId: _llantaId,
+        llantas: _llantas,
+        noLoSe: _llantaDecidida && _llantaId == null,
+        onCreada: (f) => setState(() => _llantas = [..._llantas, f]),
+        onCambio: (id, decidida) => setState(() { _llantaId = id; _llantaDecidida = decidida; }),
       ),
     ]);
   }
 
+  // ── Paso 5: el sensor de presión ──────────────────────────────────────────
+  Widget _pasoSensor() {
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('Si las ruedas llevan sensor de presión (TPMS) en la válvula.',
+          style: TextStyle(color: AppColors.textSecondary)),
+      const SizedBox(height: 16),
+      SelectorSensorPresion(
+        valor: _sensor,
+        decidido: _sensorDecidido,
+        onCambio: (v) => setState(() { _sensor = v; _sensorDecidido = true; }),
+      ),
+    ]);
+  }
 
   // ── Paso 3: ver lo que va a quedar ─────────────────────────────────────────
   Widget _pasoConfiguracion() {
@@ -379,6 +386,8 @@ class _AltaOperativaScreenState extends State<AltaOperativaScreen> {
       _Resumen(etiqueta: 'Medida', valor: _textoMedida),
       const SizedBox(height: 8),
       _Resumen(etiqueta: 'Llanta', valor: _textoLlanta),
+      const SizedBox(height: 8),
+      _Resumen(etiqueta: 'Sensor de presión', valor: _sensor == null ? 'Sin indicar' : (_sensor! ? 'Sí' : 'No')),
       const SizedBox(height: 20),
       _Aviso(
         icono: Icons.info_outline,
@@ -386,7 +395,7 @@ class _AltaOperativaScreenState extends State<AltaOperativaScreen> {
             'existen: son de este tipo y las comparten todos los camiones iguales, así que '
             'no se crea ni se duplica ninguna.',
       ),
-      if (_medidaId == null || _llantaId == null) ...[
+      if (_medidaId == null || _llantaId == null || _sensor == null) ...[
         const SizedBox(height: 12),
         const _Aviso(
           icono: Icons.info_outline,

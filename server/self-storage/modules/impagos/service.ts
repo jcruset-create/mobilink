@@ -161,7 +161,11 @@ export async function ejecutarImpagos(ahora = new Date()): Promise<{ avisos: num
           await c.query(`UPDATE self_storage_dunning_cases SET ${correo.columna} = $2 WHERE id = $1`, [d.id, ahora]);
           r.avisos++;
         } else if (a === "suspend") {
-          if (d.contract_id) {
+          // Activado por defecto (decisión de la empresa); se puede apagar en Configuración.
+          const bloquearAcceso = await leerAjuste(c, d.empresa_id, d.center_id ?? null, "access.payment_block_enabled");
+          if (d.contract_id && !bloquearAcceso) {
+            await auditar(c, actor, { action: "dunning.access_block_skipped", entityType: "invoice", entityId: d.invoice_id, after: { caseId: d.id, reason: "Bloqueo por impago desactivado en Configuración" } });
+          } else if (d.contract_id) {
             await bloquear(c, actor, { empresaId: d.empresa_id, customerId: d.customer_id, contractId: d.contract_id, reason: "payment", source: "system", notes: `Impago de la factura ${aviso.invoice_number}`, dunningCaseId: d.id });
             await suspenderSiActivo(c, actor, d.contract_id, "payment");
             await encolar(c, { ...comun, plantilla: "dunning.suspended", dedupeKey: d.id, datos });

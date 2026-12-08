@@ -5,7 +5,8 @@
  * docs/self-storage/ARQUITECTURA.md §18.4):
  *   · POST /api/login {username, password} → token Bearer de ~5 min;
  *   · POST /api/io/{dout}/actions/change_state {"data":{"value":"1"}};
- *   · desde RutOS 7.18 ese mismo endpoint acepta una duración (pulso nativo);
+ *   · desde RutOS 7.18 ese mismo endpoint acepta una duración (pulso nativo):
+ *     «time» en MILISEGUNDOS, comprobado en el RUT241 de Mobilink;
  *   · el RUT241 tiene UNA salida digital de colector abierto (30 V/300 mA):
  *     la cerradura va con un relé externo.
  *
@@ -37,8 +38,18 @@ import {
 
 type Credenciales = { username: string; password: string; ca?: string };
 
+/**
+ * Sólo variables con este prefijo: el nombre lo escribe el personal en el
+ * panel, y no puede servir para mandar OTRO secreto del servidor (base de
+ * datos, Stripe…) a un endpoint.
+ */
+export const PREFIJO_CREDENCIALES = /^SS_(RUT241|ACCESS)_[A-Z0-9_]{1,60}$/;
+
 function credenciales(d: DispositivoAcceso): Credenciales {
   if (!d.credentialsSecretName) throw new ErrorDispositivo("NOT_CONFIGURED", "El dispositivo no tiene variable de credenciales.");
+  if (!PREFIJO_CREDENCIALES.test(d.credentialsSecretName)) {
+    throw new ErrorDispositivo("NOT_CONFIGURED", "La variable de credenciales tiene que empezar por SS_RUT241_ o SS_ACCESS_.");
+  }
   const crudo = process.env[d.credentialsSecretName];
   if (!crudo) throw new ErrorDispositivo("NOT_CONFIGURED", `Falta la variable de entorno ${d.credentialsSecretName} en el servidor.`);
   try {
@@ -77,9 +88,9 @@ function peticion(d: DispositivoAcceso, metodo: string, ruta: string, cuerpo: un
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     timeout: TIEMPO_PETICION_MS,
-    // Certificado autofirmado del router: se fija su CA (credenciales). Sólo
-    // si se pide expresamente se acepta cualquiera (pruebas de laboratorio).
-    ...(url.protocol === "https:" ? { ca, rejectUnauthorized: d.driverOptions.tlsInsecure !== true } : {}),
+    // Certificado autofirmado del router: se fija su CA (credenciales). La
+    // verificación no se desactiva nunca.
+    ...(url.protocol === "https:" ? { ca, rejectUnauthorized: true } : {}),
   };
   const lib = url.protocol === "https:" ? https : http;
   return new Promise((resolve, reject) => {
@@ -117,9 +128,9 @@ export class Rut241Adapter implements AccessDeviceAdapter {
     if (d.connectionType === "vpn_http" && !privada) {
       throw new ErrorDispositivo("NOT_CONFIGURED", "Con conexión por VPN el endpoint tiene que ser una dirección privada.");
     }
-    // La contraseña nunca cruza Internet en claro ni contra un certificado sin verificar.
-    if (!privada && (destino.protocol !== "https:" || d.driverOptions.tlsInsecure === true)) {
-      throw new ErrorDispositivo("NOT_CONFIGURED", "Por Internet el endpoint tiene que ser https con certificado verificado (fija la CA en las credenciales).");
+    // La contraseña sólo viaja por https verificado (http únicamente contra la propia máquina, en pruebas).
+    if (destino.protocol !== "https:" && !esLoopback(destino.hostname)) {
+      throw new ErrorDispositivo("NOT_CONFIGURED", "El endpoint tiene que ser https con certificado verificado (fija la CA en las credenciales).");
     }
     const r = await peticion(d, "POST", "/api/login", { username: cred.username, password: cred.password }, null, cred.ca);
     const data = (r.json as { success?: boolean; data?: { token?: string; expires?: number } } | null)?.data;
@@ -168,10 +179,12 @@ export class Rut241Adapter implements AccessDeviceAdapter {
     try {
       if (modo === "native") {
         // RutOS ≥ 7.18: la propia salida se apaga sola al cabo de `time`.
+        // Comprobado en el RUT241 (RUT2M_R_00.07.24.5): «time» en MILISEGUNDOS y como texto
+        // ({"value":"1","time":"2000"} → «State will be changed back after 2000ms»).
         const campo = typeof d.driverOptions.pulseTimeField === "string" ? d.driverOptions.pulseTimeField : "time";
-        const enSegundos = d.driverOptions.pulseTimeUnit !== "ms";
+        const enSegundos = d.driverOptions.pulseTimeUnit === "s";
         const duracion = enSegundos ? Math.max(1, Math.round(s.pulseDurationMs / 1000)) : s.pulseDurationMs;
-        const r = await conTiempo(this.api(d, "POST", ruta, { data: { value: "1", [campo]: duracion } }), TIEMPO_PETICION_MS + 1000);
+        const r = await conTiempo(this.api(d, "POST", ruta, { data: { value: "1", [campo]: String(duracion) } }), TIEMPO_PETICION_MS + 1000);
         return r.status < 300 ? { ok: true, latencyMs: Date.now() - t0, httpStatus: r.status } : { ok: false, latencyMs: Date.now() - t0, code: "OUTPUT_FAILED", httpStatus: r.status };
       }
       // Firmware antiguo: encender, esperar y apagar SIEMPRE (finally), también si algo falla.

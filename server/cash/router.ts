@@ -36,6 +36,7 @@ import * as documentos from "./documents.ts";
 import * as ingresos from "./bankdeposits.ts";
 import { posicionGlobal } from "./posicion.ts";
 import { informeCierre, informeIngreso } from "./report.ts";
+import { hojaCambio, hojaDePedido } from "./hojaCambio.ts";
 import { anotarConfirmacion, escanearFactura } from "./invoice-scan/service.ts";
 import * as liquidaciones from "./expenseclaims/service.ts";
 import * as tickets from "./expenseclaims/lines.ts";
@@ -198,7 +199,9 @@ function lineas(v: unknown, campo: string): LineaDenominacion[] {
 /**
  * Líneas que además llevan envases y una explicación: lo que se le pide al
  * banco y lo que el banco acaba dando. `cantidad` son SIEMPRE piezas;
- * `cartuchos` y `bolsas`, cuántos envases precintados son esas piezas.
+ * `cartuchos` y `bolsas`, cuántos envases precintados son esas piezas. Las
+ * bolsas se leen para poder decir que no: el banco no las sirve, y lo dice
+ * `tesoreria.exigirSinBolsas`.
  */
 function lineasConCartuchos(
   v: unknown,
@@ -1389,6 +1392,41 @@ export function createCashRouter(): Router {
     })
   );
 
+  /**
+   * El cierre de caja de Genes del día, en PDF. Uno por jornada: subir otro lo
+   * sustituye. Se admite con la jornada cerrada —Genes cierra después—
+   * porque solo cuelga un papel y no toca el dinero.
+   */
+  r.get(
+    "/sessions/:id/erp-close",
+    exigirPermiso("cash.view"),
+    ruta(async (req, res) => {
+      res.json({
+        documento: await documentos.cierreErpDeJornada(
+          req.authCtx!.empresaId,
+          enteroPositivo(req.params.id, "id")
+        ),
+      });
+    })
+  );
+
+  r.post(
+    "/sessions/:id/erp-close",
+    exigirPermiso("cash.document.attach"),
+    subida(subidaDocumento.single("documento"), 15),
+    ruta(async (req, res) => {
+      if (!req.file) {
+        throw new ErrorCaja("ENTRADA_NO_VALIDA", "No ha llegado ningún documento.", 400);
+      }
+      const documento = await documentos.adjuntarCierreErp(
+        contexto(req),
+        enteroPositivo(req.params.id, "id"),
+        req.file
+      );
+      res.status(201).json({ documento });
+    })
+  );
+
   r.post(
     "/documents/:id/void",
     exigirPermiso("cash.document.void"),
@@ -1741,6 +1779,52 @@ export function createCashRouter(): Router {
       }
       const importe = enteroPositivo(req.query.importe, "importe");
       res.json(await tesoreria.proponerPedido(sessionId, sesion.registerId, importe));
+    })
+  );
+
+  /*
+   * La hoja para el banco de un cambio que todavía no se ha confirmado.
+   *
+   * Es un POST porque lo pedido vive solo en la pantalla: se imprime ANTES de
+   * sacar el dinero, para que el banco dé exactamente eso. No guarda nada.
+   */
+  r.post(
+    "/sessions/:id/change-sheet.pdf",
+    exigirPermiso("cash.treasury.manage"),
+    ruta(async (req, res) => {
+      const sessionId = enteroPositivo(req.params.id, "id");
+      const sesion = await obtenerSesion(sessionId);
+      if (!sesion || sesion.empresaId !== req.authCtx!.empresaId) {
+        throw new ErrorCaja("JORNADA_NO_ENCONTRADA", "La jornada no existe.", 404);
+      }
+      const b = req.body ?? {};
+      const solicitado = lineasConCartuchos(b.solicitado, "solicitado");
+      tesoreria.exigirSinBolsas(solicitado);
+      const pdf = await hojaCambio(req.authCtx!.empresaId, {
+        numero: null,
+        registerId: sesion.registerId,
+        fechaMs: Date.now(),
+        pedidoPor: req.authCtx!.userId,
+        entregado: lineas(b.salida, "salida"),
+        solicitado,
+        importeCentimos: enteroPositivo(b.importeCentimos, "importeCentimos"),
+      });
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `inline; filename="cambio-banco.pdf"`);
+      res.send(pdf);
+    })
+  );
+
+  /** La hoja para el banco de un pedido ya confirmado. */
+  r.get(
+    "/change-orders/:id/sheet.pdf",
+    exigirPermiso("cash.view"),
+    ruta(async (req, res) => {
+      const pedidoId = enteroPositivo(req.params.id, "id");
+      const pdf = await hojaDePedido(req.authCtx!.empresaId, pedidoId);
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `inline; filename="cambio-banco-${pedidoId}.pdf"`);
+      res.send(pdf);
     })
   );
 
@@ -3278,6 +3362,30 @@ export function createCashRouter(): Router {
     })
   );
 
+  /**
+   * Abrir a mano un cartucho o una bolsa: el precinto sale y sus monedas
+   * entran sueltas. Neto cero. Va bajo `/sessions/:id` para que la puerta del
+   * ámbito compruebe que la jornada es de tu caja.
+   */
+  r.post(
+    "/sessions/:id/open-container",
+    exigirPermiso("cash.movement.create"),
+    ruta(async (req, res) => {
+      const b = req.body ?? {};
+      const formato = b.formato === "bolsa" ? "bolsa" : b.formato === "cartucho" ? "cartucho" : null;
+      if (!formato) {
+        throw new ErrorCaja("ENTRADA_NO_VALIDA", "formato tiene que ser «cartucho» o «bolsa».", 400);
+      }
+      const r2 = await servicio.abrirEnvaseAMano(contexto(req), {
+        sessionId: enteroPositivo(req.params.id, "id"),
+        valor: enteroPositivo(b.valor, "valor"),
+        formato,
+        cantidad: b.cantidad == null ? 1 : enteroPositivo(b.cantidad, "cantidad"),
+      });
+      res.status(201).json(r2);
+    })
+  );
+
   // ── Otros movimientos de efectivo ────────────────────────────────────────
   const TIPOS_MOVIMIENTO = new Set(["MANUAL_IN", "MANUAL_OUT", "CASH_DELIVERY", "BANK_DEPOSIT", "ADJUSTMENT"]);
 
@@ -3429,7 +3537,12 @@ export function createCashRouter(): Router {
         /* El fondo fijo va en la fila para que el histórico pueda decir
            cuánto le faltó a la caja ese día sin adivinar de qué caja era. */
         `SELECT s.*, c.nombre AS caja_nombre, c.centro AS caja_centro,
-                c.fondo_objetivo_centimos AS caja_fondo_objetivo_centimos
+                c.fondo_objetivo_centimos AS caja_fondo_objetivo_centimos,
+                /* El cierre de Genes del día, si ya está adjunto: es la
+                   columna «Cierre Genes» del histórico. */
+                (SELECT d.id FROM cash_operation_documents d
+                  WHERE d.session_id = s.id AND d.clase = 'CIERRE_ERP' AND NOT d.anulado
+                  ORDER BY d.id DESC LIMIT 1) AS cierre_erp_documento_id
            FROM cash_sessions s
            JOIN cash_registers c ON c.id = s.register_id
           WHERE ${filtros.join(" AND ")}

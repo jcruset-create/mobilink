@@ -30,19 +30,19 @@ describe("filas de la pantalla de cambio", () => {
 
     // Las propuestas traen su cantidad y su porqué…
     expect(filas.find((f) => f.valor === 1000)).toMatchObject({
-      cantidades: { sueltas: 2, cartuchos: 0, bolsas: 0 },
+      cantidades: { sueltas: 2, cartuchos: 0 },
       porTubo: 0,
     });
     // 25 piezas que son un cartucho: van a la casilla de cartuchos, no a la de
     // sueltas, o la pantalla pediría 25 monedas Y un tubo.
     expect(filas.find((f) => f.valor === 200)).toMatchObject({
-      cantidades: { sueltas: 0, cartuchos: 1, bolsas: 0 },
+      cantidades: { sueltas: 0, cartuchos: 1 },
       porTubo: 25,
     });
 
     // …y las demás salen a cero, listas para escribir a mano.
     expect(filas.find((f) => f.valor === 1)).toMatchObject({
-      cantidades: { sueltas: 0, cartuchos: 0, bolsas: 0 },
+      cantidades: { sueltas: 0, cartuchos: 0 },
       motivo: null,
     });
   });
@@ -68,39 +68,41 @@ describe("filas de la pantalla de cambio", () => {
 });
 
 describe("cantidades tecleadas a líneas de pedido", () => {
-  const CERO = { sueltas: 0, cartuchos: 0, bolsas: 0 };
-  const moneda = { valor: 100, porTubo: 25, porBolsa: 500, cantidades: CERO, motivo: null };
-  const billete = { valor: 1000, porTubo: 0, porBolsa: 0, cantidades: CERO, motivo: null };
+  const CERO = { sueltas: 0, cartuchos: 0 };
+  const moneda = { valor: 100, porTubo: 25, cantidades: CERO, motivo: null };
+  const billete = { valor: 1000, porTubo: 0, cantidades: CERO, motivo: null };
 
   it("los tubos se convierten a piezas sin perder que son tubos", () => {
     // 2 tubos de 1 € son 50 monedas: las dos cifras tienen que viajar.
     expect(lineasDeFila(moneda, { cartuchos: "2" })).toEqual([
-      { valor: 100, cantidad: 50, cartuchos: 2, bolsas: 0, motivo: undefined },
+      { valor: 100, cantidad: 50, cartuchos: 2, motivo: undefined },
     ]);
   });
 
-  it("una bolsa usa sus propias piezas", () => {
-    expect(lineasDeFila(moneda, { bolsas: "1" })).toEqual([
-      { valor: 100, cantidad: 500, cartuchos: 0, bolsas: 1, motivo: undefined },
-    ]);
-  });
-
-  it("los tres formatos a la vez salen en tres líneas, no fundidos", () => {
+  it("los dos formatos a la vez salen en dos líneas, no fundidos", () => {
     // Un asiento del libro mayor es de un solo formato: fundirlos perdería qué
     // precinto hay que romper.
-    const lineas = lineasDeFila(moneda, { sueltas: "8", cartuchos: "2", bolsas: "1" });
-    expect(lineas).toHaveLength(3);
-    expect(lineas.map((l) => l.cantidad)).toEqual([8, 50, 500]);
-    expect(importeDeFila(moneda, { sueltas: "8", cartuchos: "2", bolsas: "1" })).toBe(
-      (8 + 50 + 500) * 100
-    );
+    const lineas = lineasDeFila(moneda, { sueltas: "8", cartuchos: "2" });
+    expect(lineas).toHaveLength(2);
+    expect(lineas.map((l) => l.cantidad)).toEqual([8, 50]);
+    expect(importeDeFila(moneda, { sueltas: "8", cartuchos: "2" })).toBe((8 + 50) * 100);
   });
 
-  it("un billete solo admite sueltas: no tiene cartucho ni bolsa", () => {
+  it("el banco no sirve bolsas: lo que venía en bolsa en un pedido viejo sale como sueltas", () => {
+    // Un pedido de antes del cambio: 500 monedas de 1 € en una bolsa.
+    const [fila] = filasDeCambio(
+      [{ valor: 100, activa: true, piezasPorCartucho: 25 }],
+      [{ valor: 100, cantidad: 500, cartuchos: 0 }]
+    );
+    expect(fila.cantidades).toEqual({ sueltas: 500, cartuchos: 0 });
+    expect(Object.keys(fila.cantidades)).not.toContain("bolsas");
+  });
+
+  it("un billete solo admite sueltas: no tiene cartucho", () => {
     expect(lineasDeFila(billete, { sueltas: "3" })).toEqual([
-      { valor: 1000, cantidad: 3, cartuchos: 0, bolsas: 0, motivo: undefined },
+      { valor: 1000, cantidad: 3, cartuchos: 0, motivo: undefined },
     ]);
-    expect(lineasDeFila(billete, { cartuchos: "3", bolsas: "2" })).toEqual([]);
+    expect(lineasDeFila(billete, { cartuchos: "3" })).toEqual([]);
   });
 
   it("cero, vacío o basura no generan línea", () => {

@@ -6,12 +6,28 @@
  * composición, pieza a pieza, y de un vistazo.
  */
 
+import { useState } from "react";
 import { useCash } from "../contexts/CashContext";
 import { Aviso, Cabecera, Card } from "../components/ui";
 import { euros } from "../utils/money";
+import * as api from "../services/api";
+
+/** Lo que se está a punto de abrir: se confirma antes, porque no tiene vuelta. */
+type Apertura = {
+  valor: number;
+  etiqueta: string;
+  formato: "cartucho" | "bolsa";
+  piezas: number;
+  hay: number;
+};
 
 export default function StockCaja() {
-  const { jornada, denominaciones, refrescar } = useCash();
+  const { jornada, denominaciones, refrescar, puede } = useCash();
+  const [abriendo, setAbriendo] = useState<Apertura | null>(null);
+  const [cantidad, setCantidad] = useState("1");
+  const [ocupado, setOcupado] = useState(false);
+  const [error, setError] = useState("");
+  const [hecho, setHecho] = useState("");
 
   if (!jornada) {
     return <Aviso tono="aviso">No hay ninguna jornada abierta.</Aviso>;
@@ -27,6 +43,46 @@ export default function StockCaja() {
   const totalDe = (grupo: typeof denominaciones) =>
     grupo.reduce((a, d) => a + (porValor.get(d.valor) ?? 0) * d.valor, 0);
 
+  // Abrir no mueve dinero, pero es una operación de la jornada: mismo permiso
+  // que una entrada o salida, y solo con la jornada abierta.
+  const puedeAbrir = puede("cash.movement.create") && (jornada.sesion.estado === "OPEN" || jornada.sesion.estado === "REOPENED");
+
+  function pedirApertura(a: Apertura) {
+    setAbriendo(a);
+    setCantidad("1");
+    setError("");
+    setHecho("");
+  }
+
+  async function abrir() {
+    if (!abriendo || !jornada) return;
+    const n = Number(cantidad);
+    if (!Number.isInteger(n) || n <= 0 || n > abriendo.hay) {
+      setError(`Escribe cuántos abrir, de 1 a ${abriendo.hay}.`);
+      return;
+    }
+    setOcupado(true);
+    setError("");
+    try {
+      const r = await api.abrirEnvase(jornada.sesion.id, {
+        valor: abriendo.valor,
+        formato: abriendo.formato,
+        cantidad: n,
+      });
+      setHecho(
+        `${r.numero}: ${n} ${abriendo.formato}${n === 1 ? "" : "s"} de ${abriendo.etiqueta} ` +
+          `abierto${abriendo.formato === "bolsa" ? "a" : ""}${n === 1 ? "" : "s"}. ` +
+          `${r.piezas} monedas pasan a sueltas.`
+      );
+      setAbriendo(null);
+      await refrescar();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se ha podido abrir");
+    } finally {
+      setOcupado(false);
+    }
+  }
+
   return (
     <div className="space-y-3">
       <Cabecera titulo="Stock de caja" descripcion="Efectivo teórico ahora mismo, por denominación.">
@@ -37,6 +93,51 @@ export default function StockCaja() {
           ↺ Actualizar
         </button>
       </Cabecera>
+
+      {hecho && <Aviso tono="info">{hecho}</Aviso>}
+
+      {abriendo && (
+        <div className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-3">
+          <div className="text-sm font-bold text-amber-200">
+            Abrir {abriendo.formato === "cartucho" ? "cartuchos" : "bolsas"} de {abriendo.etiqueta}
+          </div>
+          <p className="mt-1 text-[12px] text-amber-100/80">
+            Cada {abriendo.formato} trae {abriendo.piezas} monedas, que pasan a sueltas. El dinero
+            de la caja no cambia. Un {abriendo.formato} abierto no se vuelve a cerrar y esta
+            apertura no se puede anular.
+          </p>
+          <div className="mt-2 flex flex-wrap items-end gap-2">
+            <label className="block">
+              <span className="mb-1 block text-[10px] font-semibold uppercase text-amber-200/80">
+                Cuántos (hay {abriendo.hay})
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={abriendo.hay}
+                value={cantidad}
+                onChange={(e) => setCantidad(e.target.value)}
+                className="w-20 rounded-lg border border-slate-600 bg-slate-900 px-2 py-1.5 text-right text-sm tabular-nums text-slate-100"
+              />
+            </label>
+            <button
+              onClick={() => void abrir()}
+              disabled={ocupado}
+              className="rounded-lg bg-amber-600 px-3 py-1.5 text-[12px] font-bold text-white hover:bg-amber-500 disabled:opacity-50"
+            >
+              {ocupado ? "Abriendo…" : "Abrir"}
+            </button>
+            <button
+              onClick={() => setAbriendo(null)}
+              disabled={ocupado}
+              className="rounded-lg bg-slate-700 px-3 py-1.5 text-[12px] font-medium text-slate-200 hover:bg-slate-600"
+            >
+              Cancelar
+            </button>
+          </div>
+          {error && <p className="mt-2 text-[12px] text-rose-300">{error}</p>}
+        </div>
+      )}
 
       <div className="grid gap-2 sm:grid-cols-3">
         <Card title="Total en caja" value={euros(jornada.totalStockCentimos)} accent="text-emerald-400" />
@@ -60,6 +161,7 @@ export default function StockCaja() {
           sueltas={sueltas}
           tubos={tubos}
           sacos={sacos}
+          onAbrir={puedeAbrir ? pedirApertura : undefined}
         />
       </div>
 
@@ -68,7 +170,8 @@ export default function StockCaja() {
         la jornada (fondo inicial + entradas − salidas). Por eso no puede quedarse desincronizado.
         Las monedas que aún están dentro de un cartucho o de una bolsa cuentan como dinero
         disponible —el precinto se puede abrir— pero se indican aparte, porque abrirlo no tiene
-        vuelta atrás.
+        vuelta atrás. Se abren solos cuando un cambio necesita sus monedas, o a mano con el botón
+        «Abrir» de cada moneda.
       </p>
     </div>
   );
@@ -81,18 +184,22 @@ function Grupo({
   sueltas,
   tubos,
   sacos,
+  onAbrir,
 }: {
   titulo: string;
   denominaciones: {
     valor: number;
     etiqueta: string;
     piezasPorCartucho: number | null;
+    piezasPorBolsa?: number | null;
     imagenUrl: string | null;
   }[];
   porValor: Map<number, number>;
   sueltas: Map<number, number>;
   tubos: Map<number, number>;
   sacos: Map<number, number>;
+  /** Sin él no hay botón: sin permiso o con la jornada cerrada. */
+  onAbrir?: (a: Apertura) => void;
 }) {
   return (
     <div className="rounded-lg border border-slate-700 bg-slate-800">
@@ -130,6 +237,40 @@ function Grupo({
               <span className="ml-auto text-sm tabular-nums text-slate-400">
                 {cantidad > 0 ? euros(cantidad * d.valor) : "—"}
               </span>
+              {onAbrir && cartuchos > 0 && d.piezasPorCartucho ? (
+                <button
+                  onClick={() =>
+                    onAbrir({
+                      valor: d.valor,
+                      etiqueta: d.etiqueta,
+                      formato: "cartucho",
+                      piezas: d.piezasPorCartucho!,
+                      hay: cartuchos,
+                    })
+                  }
+                  title={`Abrir un cartucho de ${d.etiqueta}`}
+                  className="shrink-0 rounded-md bg-amber-600/20 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-600/40"
+                >
+                  Abrir cartucho
+                </button>
+              ) : null}
+              {onAbrir && bolsas > 0 && d.piezasPorBolsa ? (
+                <button
+                  onClick={() =>
+                    onAbrir({
+                      valor: d.valor,
+                      etiqueta: d.etiqueta,
+                      formato: "bolsa",
+                      piezas: d.piezasPorBolsa!,
+                      hay: bolsas,
+                    })
+                  }
+                  title={`Abrir una bolsa de ${d.etiqueta}`}
+                  className="shrink-0 rounded-md bg-amber-600/20 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-600/40"
+                >
+                  Abrir bolsa
+                </button>
+              ) : null}
             </div>
           );
         })}

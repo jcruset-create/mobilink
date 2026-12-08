@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { limitesDelMes, medianocheEn } from "./meses.ts";
-import { pedirPorPartes } from "./partesDelMes.ts";
+import { combinarPartes, pedirPorPartes, type Parte } from "./partesDelMes.ts";
 
 const OCT = { year: 2026, month: 10 };
 const Z = "Europe/Madrid";
@@ -86,3 +86,40 @@ describe("pedirPorPartes", () => {
     expect(r.km).toBeNull();
   });
 });
+
+describe("odómetros imposibles al juntar partes (octubre de 2026)", () => {
+  const parte = (d1: number, d2: number, km: number, ini: number | null, fin: number | null): Parte => ({
+    desde: new Date(0), hasta: new Date(0), dias: [d1, d2],
+    resultado: { tipo: "ok", km, odometroInicial: ini, odometroFinal: fin, viajes: 1 },
+  });
+  const roto = (d: number): Parte => ({ desde: new Date(0), hasta: new Date(0), dias: [d, d], resultado: { tipo: "error", mensaje: "toString" } });
+
+  it("3428KMZ: un hueco rellenado con un odómetro disparatado ya no da 689.533 km", () => {
+    const r = combinarPartes([parte(1, 15, 2800, 491_405, 494_205), roto(16), parte(17, 31, 2700, 1_178_310, 1_181_010)]);
+    expect(r.km).toBeNull();
+    expect(r.motivo).toContain("no es coherente");
+  });
+
+  it("7668JDF: un odómetro que va hacia atrás entre partes no se da por bueno", () => {
+    const r = combinarPartes([parte(1, 15, 9000, 1_138_630, 1_147_630), parte(16, 31, 9000, 409_839, 418_839)]);
+    expect(r.km).toBeNull();
+  });
+
+  it("una parte con un odómetro raro dentro de sí misma se usa sin su odómetro, no tumba el mes", () => {
+    // El 10 trae un odómetro de otra cosa (de 500.200 a 2.144.621), pero sus km son normales.
+    const r = combinarPartes([parte(1, 9, 1800, 500_000, 501_800), parte(10, 10, 200, 500_200, 2_144_621), parte(11, 31, 4200, 502_000, 506_200)]);
+    expect(r).toMatchObject({ km: 6200, odometroInicial: 500_000, odometroFinal: 506_200 });
+  });
+
+  it("una parte con más km de los que caben en sus días tumba el mes", () => {
+    const r = combinarPartes([parte(1, 1, 24_000, null, null), parte(2, 31, 3000, 100_000, 103_000)]);
+    expect(r.km).toBeNull();
+    expect(r.motivo).toContain("imposible");
+  });
+
+  it("un mes normal sigue igual", () => {
+    expect(combinarPartes([parte(1, 15, 2800, 491_405, 494_205), roto(16), parte(17, 31, 2700, 494_500, 497_200)]))
+      .toMatchObject({ km: 5795, kmPorOdometro: 295, odometroInicial: 491_405, odometroFinal: 497_200 });
+  });
+});
+

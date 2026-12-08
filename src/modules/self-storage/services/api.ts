@@ -35,10 +35,13 @@ import type {
   OperadorCallCenter,
   Pagina,
   Dispositivo,
+  InfoPasarela,
+  VistaTelefonos,
   EventoAcceso,
   MiembroContrato,
   Puerta,
   ResultadoApertura,
+  IncidenciaAcceso,
   Ajustes,
   Bootstrap,
   CasoImpago,
@@ -311,12 +314,24 @@ export const editarDispositivo = (id: string, d: Record<string, unknown>) => ped
 export const probarDispositivo = (id: string) => pedir<{ ok: boolean; latencyMs: number; code: string | null; message: string | null }>(`/devices/${id}/test`, json({}));
 export const sincronizarDispositivo = (id: string) => pedir<Dispositivo>(`/devices/${id}/sync`, json({}));
 export const crearSalida = (deviceId: string, d: Record<string, unknown>) => pedir<Dispositivo>(`/devices/${deviceId}/outputs`, json(d));
+export const infoPasarela = () => pedir<InfoPasarela>("/access-gateway");
+export const telefonosDispositivo = (id: string) => pedir<VistaTelefonos>(`/devices/${id}/phones`);
+export const leerTelefonosRouter = (id: string) => pedir<VistaTelefonos>(`/devices/${id}/phones/read`, json({}));
+export const registrarTelefonoDispositivo = (id: string, d: { phone: string; kind: "protected" | "imported"; label?: string | null; shortVerified?: boolean; notes?: string | null }) =>
+  pedir<VistaTelefonos>(`/devices/${id}/phones`, json(d));
+export const importarTelefonosDispositivo = (id: string, d: { phones: string[]; kind: "protected" | "imported"; label?: string | null; shortVerified?: boolean }) =>
+  pedir<VistaTelefonos>(`/devices/${id}/phones/import`, json(d));
+export const bajaTelefonoDispositivo = (id: string, phoneId: string, d: { removeFromDevice: boolean; reason: string }) =>
+  pedir<VistaTelefonos>(`/devices/${id}/phones/${phoneId}/remove`, json(d));
 export const editarSalida = (id: string, d: Record<string, unknown>) => pedir<Dispositivo>(`/outputs/${id}`, json(d, "PATCH"));
 
 export const puertas = (centerId?: string | null) => pedir<Puerta[]>(`/doors${query({ centerId })}`);
 export const crearPuerta = (d: Record<string, unknown>) => pedir<Puerta>("/doors", json(d));
 export const editarPuerta = (id: string, d: Record<string, unknown>) => pedir<Puerta>(`/doors/${id}`, json(d, "PATCH"));
-export const abrirPuerta = (id: string, reason?: string) => pedir<ResultadoApertura>(`/doors/${id}/open`, json({ reason: reason || null }));
+/** `requestId`: el mismo para los reintentos de una misma pulsación; el servidor nunca manda dos órdenes con él. */
+export const abrirPuerta = (id: string, reason: string | undefined, requestId: string) =>
+  pedir<ResultadoApertura>(`/doors/${id}/open`, json({ reason: reason || null, requestId }));
+export const incidenciasAccesos = (f: { centerId?: string | null; dias?: number } = {}) => pedir<IncidenciaAcceso[]>(`/access-incidents${query(f)}`);
 
 export const eventosAcceso = (f: { doorId?: string; customerId?: string; contractId?: string; centerId?: string; decision?: string; method?: string; limit?: number }) =>
   pedir<EventoAcceso[]>(`/access-events${query(f)}`);
