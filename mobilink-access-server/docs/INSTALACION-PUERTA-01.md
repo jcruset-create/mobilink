@@ -28,7 +28,7 @@ Los pasos con ⛔ **necesitan tu autorización expresa** antes de ejecutarse: pu
 
 Ninguno de estos pasos toca OpenVPN, SSH ni UFW.
 
-**Qué es `<COMMIT>`:** el identificador completo (40 caracteres) del commit revisado que se instala. Es el último commit del PR #893, o el del merge cuando esté en `main`. Se apunta una vez y se usa en W2, U2 y U3.
+**Qué es `<COMMIT>`:** el identificador completo (40 caracteres) del commit revisado que se instala. Es un commit de `main` (el del merge del PR que se instala). Se apunta una vez y se usa en W2, U2 y U3.
 
 ---
 
@@ -49,7 +49,7 @@ ssh ubuntu@139.99.44.60
 Desde la carpeta del repositorio `mobilink` en Windows. Hace falta **Git 2.39 o posterior** (`git --version`).
 
 ```powershell
-git fetch origin claude/accesos-laboratorio
+git fetch origin main
 $C = "<COMMIT>"
 git log -1 --format="%H  %an  %ad  %s" $C
 $P = "$env:TEMP\pasarela-$($C.Substring(0,12)).tar.gz"
@@ -78,6 +78,7 @@ systemctl is-active openvpn-client@mobilink
 ip -4 -o addr show | grep -c 192.168.255.14
 getent hosts Teltonika209727BE89D0
 sudo openssl x509 -in /etc/mobilink/certs/rut241-puerta01.pem -noout -fingerprint -sha256 -enddate
+uname -m
 node -v 2>/dev/null || echo "sin node"
 sudo ufw status numbered
 ```
@@ -88,7 +89,8 @@ sudo ufw status numbered
 - `1`;
 - `192.168.255.6   Teltonika209727BE89D0`;
 - `sha256 Fingerprint=ED:F9:18:68:73:48:7B:5D:CF:40:9D:15:E0:C9:9C:0E:80:40:99:AA:BF:44:E4:7A:EC:4C:49:B3:BA:B0:3B:7F` y `notAfter=Apr  6 … 2036 GMT`;
-- `v22.x` o superior, o `sin node` (el instalador lo pone);
+- `x86_64` (con `aarch64`, el paso U2b descarga la versión `arm64`);
+- lo que sea, o `sin node`: **no** se usa el Node de Ubuntu (viene sin TypeScript); el oficial se instala en U2b;
 - las reglas de UFW. **Haz una captura**: al final se comprueba que siguen iguales.
 
 **Si falla:**
@@ -96,7 +98,7 @@ sudo ufw status numbered
 - la VPN no está `active`: **para**. Esta guía no la toca;
 - la huella no coincide: **para**. Puede que el router haya cambiado de certificado. Ver [CERTIFICADOS.md](CERTIFICADOS.md).
 
-✅ Las seis salidas coinciden.
+✅ Las siete salidas coinciden.
 
 ### U2 · Descargar el código fijado a `<COMMIT>`
 
@@ -137,14 +139,12 @@ Es una clave **nueva y exclusiva** para leer este repositorio. **No** es la clav
    cd /opt/mobilink-repo
    git config core.sshCommand "$SSHGIT"
    git sparse-checkout set mobilink-access-server
-   git fetch origin claude/accesos-laboratorio
+   git fetch origin main
    git checkout --detach <COMMIT>
    git log -1 --format='%H %s'
    exit
    ORIGEN=/opt/mobilink-repo/mobilink-access-server
    ```
-
-   Cuando el PR esté mergeado, se usa `git fetch origin main` y el commit de `main`.
 
 #### Opción B · Paquete copiado desde Windows (W2)
 
@@ -171,23 +171,49 @@ ORIGEN=/opt/mobilink-paquete/mobilink-access-server
 
 > No se guarda **ningún** token de GitHub en el VPS ni se pide en el chat. Si un día hay que quitar el acceso: GitHub → Deploy keys → Delete. Y en el VPS, `sudo rm /root/.ssh/mobilink_deploy_ro*`.
 
+### U2b · Node oficial (el de Ubuntu no ejecuta TypeScript)
+
+El paquete `nodejs` de Ubuntu 26.04 viene compilado **sin TypeScript** y la pasarela no arranca con él (`ERR_NO_TYPESCRIPT`). Se instala el Node oficial de nodejs.org en `/opt/nodejs`, verificado, sin tocar el de Ubuntu ni el `PATH`:
+
+```bash
+sudo bash "$ORIGEN/deployment/instalar-node.sh" v24.23.0
+```
+
+**Debe salir:**
+
+- `gpgv: Good signature from …` (alguien del equipo de publicación de Node) y `node-v24.23.0-linux-x64.tar.xz: OK`;
+- `Node v24.23.0 (/opt/nodejs/node-v24.23.0-linux-x64/bin/node) · TypeScript: sí`;
+- `El usuario mobilink-access puede ejecutarlo.` (solo si ya existe; en la primera instalación aún no);
+- `Ahora: v24.23.0`.
+
+**Si falla:**
+
+- «FIRMA NO VÁLIDA» o «EL SHA-256 NO COINCIDE»: **para**. No se ha instalado nada;
+- error de `curl` (403, 404): pega la línea.
+
+> Si lo instalaste a mano (pasos N1–N5) en `/opt/nodejs/actual`, este paso no hace falta: `/opt/nodejs/actual/bin/node -p 'process.features.typescript'` tiene que dar `strip`.
+
+✅ `/opt/nodejs/actual/bin/node -v` da `v24.23.0`.
+
 ### U3 · Instalar (sin arrancar)
 
 ```bash
-sudo COMMIT=<COMMIT> bash "$ORIGEN/deployment/instalar.sh"
+sudo NODE=/opt/nodejs/actual/bin/node COMMIT=<COMMIT> bash "$ORIGEN/deployment/instalar.sh"
 ```
 
 **Debe salir:**
 
 - `Ubuntu 26.04.1 LTS`;
 - `VPN: openvpn-client@mobilink activa` y la red `192.168.255.0/24`;
-- `Node v22.… · TypeScript nativo: true`. Ubuntu 26.04 trae Node 22.22, que lo incluye;
+- `Node v24.23.0 (/opt/nodejs/actual/bin/node) · TypeScript: sí`;
+- `pasarela.env: NODE=/opt/nodejs/actual/bin/node` (la primera vez);
 - `Copiada <fecha>-<12 primeros del commit>`;
 - `Instalado (sin arrancar)`.
 
 **Si falla:**
 
 - «Falta COMMIT» o «El código es el commit …, no el pedido»: el código no es `<COMMIT>`. Repite U2;
+- «no ejecuta TypeScript» o «No se instala nada: hace falta un Node que ejecute TypeScript»: falta U2b, o falta `NODE=` en la orden;
 - «AVISO: mobilink-access no puede leer …rut241-puerta01.pem»: el certificado es público. Dale lectura al grupo del servicio, sin tocar nada más:
 
   ```bash
@@ -211,7 +237,13 @@ En `nano`, sustituye **solo** los marcadores de `telefonosProtegidos`:
 "telefonosProtegidos": ["<TELEFONO_PROTEGIDO_1>", "<TELEFONO_PROTEGIDO_2>"],
 ```
 
-Pon los números administrativos que el router **ya tiene** en el grupo «Puerta». Míralos en la web del router (por la VPN): Services → Mobile Utilities → User groups → Puerta. Pon tantos como haya, en formato nacional (`6XXXXXXXX`), o `[]` si no hay ninguno.
+Pon los números administrativos que el router **ya tiene** en el grupo «Puerta». Míralos en la web del router (por la VPN): Services → Mobile Utilities → User groups → Puerta. Pon tantos como haya, **cada uno entre comillas**, en formato nacional (`"6XXXXXXXX"`), o `[]` si no hay ninguno. Por ejemplo (números inventados):
+
+```json
+"telefonosProtegidos": ["600000001", "20999"],
+```
+
+**Número corto corporativo.** El registro de Puerta 01 ya admite cortos de **5 cifras** (`"numerosCortos": {"cifras": [5]}`) y de ninguna otra longitud. Ponlo en la lista entre comillas, como en el ejemplo. Si el corto tuviera otra longitud, cambia el `5` por la suya; no añadas longitudes «por si acaso».
 
 El resto del registro ya está hecho para Puerta 01:
 
@@ -275,6 +307,9 @@ sudo mobilink-access diagnostico config
 - **Debe salir:** `Configuración OK.`. En simulación también avisa de que no se ha hablado con ningún router.
 - **Si falla:** el mensaje dice el campo exacto. Lo típico:
   - «marcador sin rellenar»: vuelve a U4;
+  - «telefonosProtegidos, entrada N está escrita como número, sin comillas»: en U4, pon esa entrada entre comillas;
+  - «telefonosProtegidos, entrada N (***XYZ): … no admite números cortos» o «… sólo admite números cortos de 5 cifras»: esa entrada es un corto y falta `numerosCortos` o tiene otra longitud (U4);
+  - «no ejecuta TypeScript»: falta `NODE=/opt/nodejs/actual/bin/node` en `/etc/mobilink-access/pasarela.env` (U2b y U3);
   - «PASARELA_SECRETOS tiene el valor de ejemplo»: vuelve a U5.1.
 - ✅ `Configuración OK.`
 

@@ -3,15 +3,20 @@
 # 26.04, acceso SSH con clave, UFW activo y la VPN de RMS funcionando como
 # openvpn-client@mobilink). Idempotente: se puede repetir.
 #
-#   sudo COMMIT=<sha> bash mobilink-access-server/deployment/instalar.sh [--con-caddy]
+#   sudo NODE=/opt/nodejs/actual/bin/node COMMIT=<sha> bash mobilink-access-server/deployment/instalar.sh [--con-caddy]
+#
+# NODE: el Node OFICIAL que ejecutará la pasarela (deployment/instalar-node.sh).
+# El de Ubuntu 26.04 NO vale: se compila sin TypeScript. Si no se da, se usa
+# la línea NODE= de /etc/mobilink-access/pasarela.env o el node del PATH, y
+# si ése no ejecuta TypeScript, el instalador SE PARA sin instalar nada.
 #
 # COMMIT: el commit revisado que se instala (ver actualizar.sh). Sin él, o si
 # el código no es ese commit, no se instala nada.
 #
 # Qué hace:
 #   1. comprueba el sistema y AVISA (no cambia) del estado de la VPN;
-#   2. instala lo mínimo que falte (curl, openssl, jq y Node >= 22.6 del
-#      repositorio de Ubuntu) SIN actualizar el resto del sistema;
+#   2. instala lo mínimo que falte (curl, openssl, jq) SIN actualizar el
+#      resto del sistema, y comprueba que el Node elegido ejecuta TypeScript;
 #   3. crea el usuario de servicio «mobilink-access» (sin shell ni sudo);
 #   4. crea /etc/mobilink-access (configuración y secretos, 0750/0640) y
 #      /var/lib/mobilink-access (datos), sin pisar lo que ya haya;
@@ -53,22 +58,27 @@ else
   echo "   AVISO: no hay ninguna interfaz en 192.168.255.0/24 (¿VPN caída o red distinta?)."
 fi
 
-echo "== 2. Paquetes mínimos (sin actualizar el sistema)"
+echo "== 2. Paquetes mínimos (sin actualizar el sistema) y Node"
 export DEBIAN_FRONTEND=noninteractive
-node_ok() { command -v node >/dev/null && node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=6)?0:1)'; }
 faltan=()
 for p in curl openssl jq ca-certificates; do dpkg -s "$p" >/dev/null 2>&1 || faltan+=("$p"); done
-if ! node_ok; then faltan+=(nodejs); fi
 if [[ ${#faltan[@]} -gt 0 ]]; then
   apt-get update
   apt-get -y install --no-upgrade "${faltan[@]}"
 fi
-if ! node_ok; then
-  echo "   El repositorio de Ubuntu no da Node >= 22.6 ($(node -v 2>/dev/null || echo 'sin node'))." >&2
-  echo "   Instala Node 22 LTS (docs/GUIA-VPS.md, «Node») y repite." >&2
+# El Node que usará la pasarela: NODE=… al llamar, o el de pasarela.env, o el del PATH.
+NODE_PASARELA="${NODE:-}"
+if [[ -z "$NODE_PASARELA" && -f /etc/mobilink-access/pasarela.env ]]; then
+  NODE_PASARELA="$(sed -n 's/^NODE=//p' /etc/mobilink-access/pasarela.env | tail -n 1)"
+fi
+NODE_PASARELA="${NODE_PASARELA:-$(command -v node || true)}"
+# Prueba de verdad (un .ts con un tipo). El paquete «nodejs» de Ubuntu 26.04 no la pasa.
+if [[ -z "$NODE_PASARELA" ]] || ! NODE="$NODE_PASARELA" sh "$ORIGEN/deployment/mobilink-node" --comprobar | sed 's/^/   /'; then
+  echo "   No se instala nada: hace falta un Node que ejecute TypeScript." >&2
+  echo "   1) sudo bash $ORIGEN/deployment/instalar-node.sh v24.23.0   (docs/GUIA-VPS.md, «1. Node»)" >&2
+  echo "   2) repite con: sudo NODE=/opt/nodejs/actual/bin/node COMMIT=$COMMIT bash $ORIGEN/deployment/instalar.sh" >&2
   exit 1
 fi
-echo "   Node $(node -v) · TypeScript nativo: $(node -p 'Boolean(process.features && process.features.typescript)')"
 
 echo "== 3. Usuario de servicio"
 id mobilink-access >/dev/null 2>&1 || useradd --system --home /var/lib/mobilink-access --shell /usr/sbin/nologin mobilink-access
@@ -78,6 +88,16 @@ echo "== 4. Configuración y datos"
 install -d -m 0750 -o root -g mobilink-access /etc/mobilink-access
 install -d -m 0750 -o mobilink-access -g mobilink-access /var/lib/mobilink-access
 [[ -f /etc/mobilink-access/pasarela.env ]] || install -m 0640 -o root -g mobilink-access "$ORIGEN/.env.example" /etc/mobilink-access/pasarela.env
+# Que el servicio y las herramientas usen el MISMO Node que se acaba de comprobar.
+if ! grep -q '^NODE=' /etc/mobilink-access/pasarela.env; then
+  printf '\n# Node que ejecuta la pasarela (comprobado por el instalador).\nNODE=%s\n' "$NODE_PASARELA" >> /etc/mobilink-access/pasarela.env
+  echo "   pasarela.env: NODE=$NODE_PASARELA"
+elif [[ "$(sed -n 's/^NODE=//p' /etc/mobilink-access/pasarela.env | tail -n 1)" != "$NODE_PASARELA" ]]; then
+  echo "   AVISO: pasarela.env ya tiene otro NODE=; no se cambia. El comprobado es $NODE_PASARELA." >&2
+fi
+if ! runuser -u mobilink-access -- "$NODE_PASARELA" -v >/dev/null 2>&1; then
+  echo "   AVISO: el usuario mobilink-access no puede ejecutar $NODE_PASARELA (permisos de la carpeta)." >&2
+fi
 [[ -f /etc/mobilink-access/secretos.env ]] || install -m 0640 -o root -g mobilink-access /dev/null /etc/mobilink-access/secretos.env
 [[ -f /etc/mobilink-access/dispositivos.json ]] || install -m 0640 -o root -g mobilink-access "$ORIGEN/deployment/dispositivos.ejemplo.json" /etc/mobilink-access/dispositivos.json
 # Los certificados de los routers (públicos) tienen que poder leerse con el usuario del servicio.

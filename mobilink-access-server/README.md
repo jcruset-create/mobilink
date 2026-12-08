@@ -44,12 +44,12 @@ El navegador nunca habla con la pasarela.
 
 ## Arrancar
 
-Requisito: Node 22.6 o superior. No tiene dependencias de ejecución (`npm install` no hace falta).
+Requisito: un Node 22.6 o superior **que ejecute TypeScript** (en el VPS, el oficial de nodejs.org: el paquete `nodejs` de Ubuntu 26.04 viene compilado sin TypeScript; ver [docs/GUIA-VPS.md](docs/GUIA-VPS.md), «1. Node»). No tiene dependencias de ejecución (`npm install` no hace falta).
 
 ```bash
 cp .env.example .env        # y edítalo
 set -a; . ./.env; set +a
-deployment/mobilink-node src/arrancar.ts      # añade --experimental-strip-types si hace falta
+deployment/mobilink-node src/arrancar.ts      # añade --experimental-strip-types si hace falta; NODE=… elige el Node
 ```
 
 En el VPS se instala como servicio: [docs/GUIA-VPS.md](docs/GUIA-VPS.md).

@@ -47,17 +47,32 @@ Si la VPN no está activa, **se arregla antes**. Esta guía no lo hace.
 
 ## 1. Node
 
-La pasarela necesita **Node 22.6 o superior** y no tiene dependencias: no hay `npm install` en el VPS.
+La pasarela necesita un Node que **ejecute TypeScript** (22.6 o superior, sin compilar) y no tiene dependencias: no hay `npm install` en el VPS.
 
-**VPS:**
+> **El paquete `nodejs` de Ubuntu 26.04 NO sirve.** Comprobado en `nodejs 22.22.1+dfsg+~cs22.19.15-1ubuntu1`: su `debian/rules` lo compila con `--without-amaro` («disables the ability to execute TypeScript files»). Con él la pasarela falla con `ERR_NO_TYPESCRIPT`, también con `--experimental-strip-types`. Ese Node se deja instalado tal cual: no se usa ni se toca.
+
+Se usa el **Node oficial de nodejs.org**, LTS (hoy, **v24.23.0**; la CI del repositorio prueba en Node 24). Va en `/opt/nodejs`, sin tocar el `PATH` ni `apt`, y la pasarela lo usa por la línea `NODE=` de `pasarela.env`.
+
+**VPS** (instalar o actualizar; comprueba la firma GPG de `SHASUMS256.txt` con las claves de [nodejs/release-keys](https://github.com/nodejs/release-keys) y el SHA-256 del paquete, prueba que ejecuta TypeScript y solo entonces cambia `/opt/nodejs/actual`):
 
 ```bash
-node -v 2>/dev/null || echo "sin node"
+sudo bash "$ORIGEN/deployment/instalar-node.sh" v24.23.0
+/opt/nodejs/actual/bin/node -v                          # v24.23.0
+/opt/nodejs/actual/bin/node -p 'process.features.typescript'   # strip
 ```
 
-El instalador (paso 3) instala `nodejs` del repositorio de Ubuntu si falta. Ubuntu 26.04 trae **Node 22.22**, que ya incluye TypeScript nativo (desde 22.18): no hace falta ningún repositorio externo.
+El instalador de la pasarela (paso 3) **se para sin instalar nada** si el Node que va a usar no ejecuta un fichero `.ts` de prueba, y deja `NODE=…` en `/etc/mobilink-access/pasarela.env`. El lanzador `deployment/mobilink-node` hace la misma comprobación cada vez que arranca y, si falla, dice qué hacer en lugar de un error de Node.
 
-Si dijera que la versión no llega, instala Node 22 LTS desde el repositorio oficial de NodeSource o con el paquete de la distribución que lo traiga, y repite el instalador. No hace falta nada más: el lanzador `deployment/mobilink-node` detecta si Node trae TypeScript nativo y, si no, añade `--experimental-strip-types`.
+**Actualizar Node** (parches de seguridad: este Node no se actualiza con `apt`). Mirar de vez en cuando [nodejs.org/en/blog/vulnerability](https://nodejs.org/en/blog/vulnerability) y, cuando haya una 24.x nueva:
+
+```bash
+sudo bash /opt/mobilink-access-server/actual/deployment/instalar-node.sh v24.X.Y
+sudo mobilink-access diagnostico config
+sudo systemctl restart mobilink-access-server     # sólo si estaba en marcha
+curl -s http://127.0.0.1:8787/health
+```
+
+La versión anterior se queda en `/opt/nodejs`. Para volver: `sudo ln -sfn /opt/nodejs/node-v24.23.0-linux-x64 /opt/nodejs/actual` y reiniciar el servicio.
 
 ## 2. Traer el código
 
@@ -86,13 +101,14 @@ En ninguna de las dos se usa un token personal de GitHub ni se pide en un chat.
 **VPS:**
 
 ```bash
-sudo COMMIT=<COMMIT> bash "$ORIGEN/deployment/instalar.sh"     # $ORIGEN: /opt/mobilink-repo/… o /opt/mobilink-paquete/…
+sudo NODE=/opt/nodejs/actual/bin/node COMMIT=<COMMIT> bash "$ORIGEN/deployment/instalar.sh"     # $ORIGEN: /opt/mobilink-repo/… o /opt/mobilink-paquete/…
 ```
 
 Es idempotente: se puede repetir sin miedo. Hace esto:
 
 - Comprueba Ubuntu, la VPN y la red `192.168.255.0/24`. Solo **avisa**; no cambia nada de eso.
-- Instala lo mínimo que falte: `curl`, `openssl`, `jq` y `nodejs`, con `--no-upgrade`.
+- Instala lo mínimo que falte: `curl`, `openssl` y `jq`, con `--no-upgrade`. **No** instala `nodejs` de Ubuntu (viene sin TypeScript).
+- Comprueba que el Node elegido (`NODE=`, o el de `pasarela.env`, o el del `PATH`) ejecuta un fichero `.ts` de prueba. Si no, **se para sin instalar nada** y dice qué hacer (paso 1). Deja `NODE=…` en `pasarela.env`.
 - Crea el usuario de servicio `mobilink-access`, sin shell y sin sudo.
 - Crea las carpetas:
   - `/etc/mobilink-access` (0750): `pasarela.env`, `secretos.env` (0640) y `dispositivos.json`;
@@ -178,7 +194,8 @@ Para Puerta 01 hay un registro hecho: `deployment/puerta-01.dispositivos.json`. 
 | `huellaSha256` | La del paso 5 |
 | `credenciales` | `RUT_REUS_PUERTA_01`, el nombre de la variable de `secretos.env` |
 | `grupo` | `{"config":"user_groups","seccion":"auto","nombre":"Puerta","campo":"tel"}`. Con `auto` busca la sección por nombre; no se da por hecho que sea siempre «1» |
-| `telefonosProtegidos` | Los teléfonos administrativos que ya tiene el router. **Se rellenan aquí, en el VPS; nunca en el repositorio** |
+| `telefonosProtegidos` | Los teléfonos administrativos que ya tiene el router, **entre comillas** (`"+34 6XX XXX XXX"`, `"20999"`). **Se rellenan aquí, en el VPS; nunca en el repositorio**. Se comprueban al arrancar con las mismas reglas que al escribir en el router; el error dice la entrada (1, 2…) y el motivo, sin enseñar el número entero |
+| `numerosCortos` | Solo si el grupo tiene un **número corto corporativo** (p. ej. una extensión de 5 cifras): `{"cifras": [5]}`. Sin este campo el dispositivo no admite ningún corto; con él, solo de esas longitudes (de 3 a 8), así un móvil al que le falta una cifra no pasa por «corto». Un corto nunca puede ser el acceso de un cliente: solo va como protegido o para quitar |
 | `redesPermitidas` | `["192.168.255.0/24"]` |
 | `etapa` | `laboratorio` mientras el equipo no esté conectado a la puerta. Es la **segunda llave** del laboratorio: con `laboratorio`, la pasarela solo acepta aperturas del personal (`admin`) y de la herramienta `mobilink-access`, diga lo que diga la base de datos de la app. Para producción hay que cambiarla aquí **y** en el panel |
 
@@ -225,7 +242,7 @@ bash /opt/mobilink-access-server/actual/deployment/cortafuegos.sh     # solo ens
 2. Instala Caddy:
 
    ```bash
-   sudo bash /opt/mobilink-repo/mobilink-access-server/deployment/instalar.sh --con-caddy
+   sudo NODE=/opt/nodejs/actual/bin/node COMMIT=<COMMIT> bash /opt/mobilink-repo/mobilink-access-server/deployment/instalar.sh --con-caddy
    ```
 
 3. Pon el ejemplo como Caddyfile con tu dominio:
