@@ -235,3 +235,45 @@ describe("Resultado incierto", () => {
     expect(llamadas).not.toContain("tc_resolver_incidencia_parcial");
   });
 });
+
+/*
+ * Fase 0 (PR-0b): lo que la cola necesita saber para no reparar dos veces
+ * cuando el proceso muere a mitad.
+ */
+describe("Intentos interrumpidos", () => {
+  it("avisa de la incidencia ANTES del RPC que la resuelve", async () => {
+    const orden: string[] = [];
+    const r = await ejecutarReparacion(PLAN, {
+      alCrearIncidencia: async (id) => { orden.push(`anotada:${id}`, ...llamadas); },
+    });
+    expect(r.estado).toBe("COMPLETED");
+    // Cuando se anota, la incidencia existe pero el RPC aún no se ha llamado.
+    expect(orden).toContain("anotada:inc-1");
+    expect(orden).toContain("insert:tc_incidencias");
+    expect(orden).not.toContain("tc_resolver_incidencia_parcial");
+    expect(llamadas).toContain("tc_resolver_incidencia_parcial");
+  });
+
+  it("si no se puede anotar la incidencia, se para sin resolverla", async () => {
+    const r = await ejecutarReparacion(PLAN, {
+      alCrearIncidencia: async () => { throw new Error("sin base"); },
+    });
+    expect(r.estado).toBe("MANUAL_REVIEW");
+    expect(llamadas).not.toContain("tc_resolver_incidencia_parcial");
+  });
+
+  it("en taller, tras un intento interrumpido NO se repite el RPC: va a una persona", async () => {
+    posiciones = posicionMontada("mon-1", "neu-1", "almacen");
+    const r = await ejecutarReparacion(PLAN, { intentoPrevioIncierto: true });
+    expect(r.estado).toBe("MANUAL_REVIEW");
+    expect(llamadas).not.toContain("tc_registrar_reparacion");
+  });
+
+  it("en sitio, tras un intento interrumpido con incidencia conocida, busca la evidencia y no repara otra vez", async () => {
+    operacionesPorIncidencia["inc-previa"] = "op-previa";
+    const r = await ejecutarReparacion({ ...PLAN, incidenciaId: "inc-previa" }, { intentoPrevioIncierto: true });
+    expect(r).toMatchObject({ estado: "COMPLETED", operacionTcId: "op-previa" });
+    expect(llamadas).not.toContain("tc_resolver_incidencia_parcial");
+    expect(llamadas).not.toContain("insert:tc_incidencias");
+  });
+});

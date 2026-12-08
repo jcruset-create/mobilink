@@ -68,4 +68,39 @@ export async function initTyreControlAssist(): Promise<void> {
     ALTER TABLE roadside_assistances
       ADD COLUMN IF NOT EXISTS "tcDotEntrante" TEXT;
   `);
+
+  await asegurarIndiceUnicoCola();
+}
+
+/**
+ * Idempotencia de la cola garantizada por la base: una sola operación no
+ * cancelada por (tipo, correlación) para los tipos de TyreControl, INCLUIDAS
+ * las completadas. Ver `outbox.ts`.
+ *
+ * Se crea CONCURRENTLY para no bloquear las escrituras del Integration Hub
+ * mientras se construye. Una creación concurrente interrumpida deja el índice
+ * INVÁLIDO, y `IF NOT EXISTS` ya no lo rehace: por eso se mira su validez y,
+ * si no vale, se borra y se vuelve a crear.
+ *
+ * Si ya hubiera duplicados (no debería: la cola nunca ha escrito en
+ * producción), la creación falla, se avisa en el log y el arranque sigue: la
+ * cola conserva las otras dos barreras (comprobación previa y cerrojo).
+ */
+export const INDICE_UNICO_COLA = "ihop_tc_correlacion_unica";
+
+export async function asegurarIndiceUnicoCola(): Promise<void> {
+  const estado = await db.query(
+    `SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+      WHERE c.relname = $1`, [INDICE_UNICO_COLA]);
+  if (estado.rows[0]?.indisvalid === true) return;
+  if (estado.rows.length) await db.query(`DROP INDEX CONCURRENTLY IF EXISTS ${INDICE_UNICO_COLA}`);
+  try {
+    await db.query(
+      `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ${INDICE_UNICO_COLA}
+         ON integration_operations (operation_type, correlation_id)
+         WHERE operation_type LIKE 'TC\\_%' AND status <> 'CANCELLED'`);
+  } catch (e: unknown) {
+    console.error(`[TyreControl] no se pudo crear ${INDICE_UNICO_COLA}:`, (e as Error)?.message);
+    await db.query(`DROP INDEX CONCURRENTLY IF EXISTS ${INDICE_UNICO_COLA}`).catch(() => {});
+  }
 }
