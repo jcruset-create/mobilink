@@ -23,6 +23,20 @@ describe("configuración de la pasarela", () => {
     expect(() => cargarConfig(env({ PASARELA_SECRETOS: "a".repeat(64) }))).toThrow(/trivial/);
   });
 
+  it("en modo real exige las redes de la VPN; valida la reutilización de conexiones", () => {
+    const sinRedes = JSON.parse(fs.readFileSync(registro, "utf8"));
+    delete sinRedes.dispositivos[0].redesPermitidas;
+    const f = path.join(os.tmpdir(), `registro-sin-redes-${process.pid}.json`);
+    fs.writeFileSync(f, JSON.stringify(sinRedes));
+    expect(() => cargarConfig(env({ PASARELA_MODO: "real", DISPOSITIVOS_FICHERO: f }))).toThrow(/PASARELA_REDES_PERMITIDAS/);
+    expect(cargarConfig(env({ PASARELA_MODO: "real", DISPOSITIVOS_FICHERO: f, PASARELA_REDES_PERMITIDAS: "192.168.255.0/24" })).redesPermitidas).toEqual(["192.168.255.0/24"]);
+    expect(() => cargarConfig(env({ PASARELA_REDES_PERMITIDAS: "todas" }))).toThrow(/CIDR/);
+    expect(cargarConfig(env({})).conexionLibreMs).toBe(4000);
+    expect(cargarConfig(env({ PASARELA_CONEXION_LIBRE_MS: "0" })).conexionLibreMs).toBe(0);
+    expect(() => cargarConfig(env({ PASARELA_CONEXION_LIBRE_MS: "-5" }))).toThrow(/CONEXION_LIBRE/);
+    fs.rmSync(f);
+  });
+
   it("las credenciales del router se leen al usarlas y con forma comprobada", () => {
     expect(() => credencialesDe("RUT_X", {})()).toThrow(/Falta la variable RUT_X/);
     expect(() => credencialesDe("RUT_X", { RUT_X: "admin:1234" })()).toThrow(/JSON/);

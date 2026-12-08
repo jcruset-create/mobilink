@@ -9,8 +9,13 @@
 
 accesos.ejemplo-mobilink.es {
 	encode gzip
+	# Nada de peticiones enormes: la pasarela acepta 64 KB como mucho.
+	request_body {
+		max_size 64KB
+	}
 
-	@api path /health /devices /devices/* /doors/* /operations/*
+	# Rutas de la API, con y sin el prefijo /api. Nada más se publica.
+	@api path /health /devices /devices/* /doors/* /operations /operations/* /api/health /api/devices /api/devices/* /api/doors/* /api/operations /api/operations/*
 	handle @api {
 		reverse_proxy 127.0.0.1:8787
 	}

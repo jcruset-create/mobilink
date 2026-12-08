@@ -11,6 +11,10 @@
  * Configuración (variables de entorno del servidor, en Render):
  *   ACCESS_GATEWAY_URL     https://accesos.<dominio>   (http sólo en 127.0.0.1, para pruebas)
  *   ACCESS_GATEWAY_SECRET  el mismo secreto que PASARELA_SECRETOS en el VPS
+ *   ACCESS_GATEWAY_CF_CLIENT_ID / ACCESS_GATEWAY_CF_CLIENT_SECRET
+ *                          (opcionales) token de servicio de Cloudflare Access,
+ *                          si la pasarela se publica con Cloudflare Tunnel. Es
+ *                          una capa MÁS: la firma HMAC se comprueba igual.
  *
  * Firma (igual que mobilink-access-server/src/security/firma.ts; una prueba
  * comprueba que coinciden):
@@ -33,7 +37,7 @@ const TIEMPO_MS = 15_000;
 /** Una apertura que no llegue a tiempo a la pasarela se descarta allí. */
 const CADUCIDAD_APERTURA_MS = 10_000;
 
-type Destino = { url: string; secreto: string };
+type Destino = { url: string; secreto: string; cf: { id: string; secreto: string } | null };
 
 function destino(): Destino {
   const url = (process.env.ACCESS_GATEWAY_URL ?? "").replace(/\/+$/, "");
@@ -48,7 +52,10 @@ function destino(): Destino {
   const local = u.hostname === "127.0.0.1" || u.hostname === "localhost";
   if (u.protocol !== "https:" && !local) throw new ErrorDispositivo("NOT_CONFIGURED", "La pasarela de accesos tiene que ir por https.");
   if (secreto.length < 32) throw new ErrorDispositivo("NOT_CONFIGURED", "ACCESS_GATEWAY_SECRET es demasiado corto.");
-  return { url, secreto };
+  const cfId = process.env.ACCESS_GATEWAY_CF_CLIENT_ID ?? "";
+  const cfSecreto = process.env.ACCESS_GATEWAY_CF_CLIENT_SECRET ?? "";
+  if (!!cfId !== !!cfSecreto) throw new ErrorDispositivo("NOT_CONFIGURED", "Falta ACCESS_GATEWAY_CF_CLIENT_ID o ACCESS_GATEWAY_CF_CLIENT_SECRET (van las dos o ninguna).");
+  return { url, secreto, cf: cfId ? { id: cfId, secreto: cfSecreto } : null };
 }
 
 export function firmaPasarela(secreto: string, ts: string, metodo: string, ruta: string, requestId: string, cuerpo: string): string {
@@ -57,6 +64,35 @@ export function firmaPasarela(secreto: string, ts: string, metodo: string, ruta:
 }
 
 type Respuesta = { status: number; j: Record<string, unknown> };
+
+/** Errores de red en los que la petición no llegó a salir (no hay conexión). */
+const SIN_CONECTAR = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+  // El certificado de la pasarela no se pudo verificar: se cortó antes de mandar nada.
+  "CERT_HAS_EXPIRED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+]);
+/**
+ * Respuestas de Cloudflare cuando NO llegó a conectar con el origen (521: el
+ * origen rechaza, 522/523: no se alcanza, 530: túnel sin conectar). En esos
+ * casos es seguro que la orden no salió hacia la pasarela.
+ */
+const PROXY_SIN_ORIGEN = new Set([521, 522, 523, 530]);
+
+export function sinConectar(e: unknown): boolean {
+  const causa = (e as { cause?: { code?: unknown; cause?: { code?: unknown } } })?.cause;
+  const codigo = causa?.code ?? causa?.cause?.code;
+  return typeof codigo === "string" && SIN_CONECTAR.has(codigo);
+}
 
 async function llamar(metodo: "GET" | "POST" | "DELETE", ruta: string, cuerpo?: unknown, idem?: string): Promise<Respuesta> {
   const d = destino();
@@ -71,15 +107,29 @@ async function llamar(metodo: "GET" | "POST" | "DELETE", ruta: string, cuerpo?: 
   };
   if (texto) cab["Content-Type"] = "application/json";
   if (idem) cab["Idempotency-Key"] = idem;
+  if (d.cf) {
+    cab["CF-Access-Client-Id"] = d.cf.id;
+    cab["CF-Access-Client-Secret"] = d.cf.secreto;
+  }
   let r: globalThis.Response;
   try {
-    r = await fetch(`${d.url}${ruta}`, { method: metodo, headers: cab, body: texto || undefined, signal: AbortSignal.timeout(TIEMPO_MS) });
+    // Sin seguir redirecciones: la firma y el token no se reenvían a otro sitio.
+    r = await fetch(`${d.url}${ruta}`, { method: metodo, headers: cab, body: texto || undefined, redirect: "manual", signal: AbortSignal.timeout(TIEMPO_MS) });
   } catch (e) {
+    // «OFFLINE» sólo si es seguro que la petición NO salió (no se pudo conectar).
+    // Cualquier otro corte (tiempo agotado, conexión cerrada a mitad) puede
+    // haber llegado: «TIMEOUT», resultado desconocido, y no se reintenta.
+    if (sinConectar(e)) throw new ErrorDispositivo("OFFLINE", "No se llega a la pasarela de accesos.");
     const tiempo = (e as Error).name === "TimeoutError";
-    throw new ErrorDispositivo(tiempo ? "TIMEOUT" : "OFFLINE", tiempo ? "La pasarela de accesos no contesta." : "No se llega a la pasarela de accesos.");
+    throw new ErrorDispositivo("TIMEOUT", tiempo ? "La pasarela de accesos no contesta." : "Se cortó la conexión con la pasarela: no se sabe si la orden llegó.");
   }
   const j = ((await r.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
   if (r.status === 401) throw new ErrorDispositivo("AUTH_FAILED", "La pasarela rechazó la firma del servidor (secreto o reloj).");
+  // Cloudflare Access corta ANTES de llegar a la pasarela (token de servicio
+  // ausente o malo): no salió ninguna orden.
+  if ((r.status === 302 || r.status === 403) && !("ok" in j) && !("estado" in j)) {
+    throw new ErrorDispositivo("AUTH_FAILED", "El acceso a la pasarela (Cloudflare Access) rechazó al servidor: revisa el token de servicio.");
+  }
   return { status: r.status, j };
 }
 
@@ -120,6 +170,13 @@ export class GatewayAdapter implements AccessDeviceAdapter {
       );
       const estado = String(j.estado ?? "");
       const base = { latencyMs: Date.now() - t0, httpStatus: status, message: typeof j.mensaje === "string" ? j.mensaje : undefined };
+      // Contestó algo que NO es la pasarela (un proxy delante, p. ej. Cloudflare).
+      if (typeof j.estado !== "string" && typeof j.ok !== "boolean") {
+        // El proxy no llegó a conectar con el origen: la orden no salió.
+        if (PROXY_SIN_ORIGEN.has(status)) return { ok: false, ...base, code: "OFFLINE", message: "No se llega a la pasarela de accesos." };
+        // Cualquier otra cosa (502, 504, 524…): puede haber llegado. Sin confirmar, y no se repite.
+        return { ok: false, ...base, code: "TIMEOUT", message: "Respuesta inesperada entre Mobilink y la pasarela: no se sabe si la orden llegó." };
+      }
       if (status === 200 && j.ok === true && estado === "impulso_confirmado") return { ok: true, ...base };
       // Se mandó y no se sabe si se ejecutó: NO se reintenta (la pasarela tampoco).
       if (estado === "desconocido") return { ok: false, ...base, code: "TIMEOUT" };

@@ -1298,15 +1298,24 @@ Confirmado:
 
 Transporte y credenciales:
 
-- Variable de entorno con el **nombre** guardado en el dispositivo
-  (`^[A-Z][A-Z0-9_]{2,80}$`), con JSON
+- **Conexión directa apagada por defecto.** `direct_http` y `vpn_http`
+  sólo funcionan con `SS_ACCESS_DIRECT_DEVICES=1` en el servidor; si no,
+  responden «no configurado» sin abrir ninguna conexión. La vía normal es la
+  pasarela del VPS (`gateway`).
+- Variable de entorno con el **nombre** guardado en el dispositivo. El nombre
+  tiene que empezar por `SS_RUT241_` o `SS_ACCESS_`
+  (`^SS_(RUT241|ACCESS)_[A-Z0-9_]{1,60}$`), para que quien gestiona
+  dispositivos no pueda apuntar a otro secreto del servidor
+  (`DATABASE_URL`, `ACCESS_GATEWAY_SECRET`…) y mandarlo a un router.
+  Contenido: JSON
   `{"username":"…","password":"…","ca":"-----BEGIN CERTIFICATE-----…"}`.
   El valor nunca llega a la base, al log ni al navegador.
 - `ca`: el certificado autofirmado del router se **fija** (pinning).
-- Por Internet sólo `https` con certificado verificado; `http` en claro o
-  `tlsInsecure` sólo se aceptan contra direcciones privadas (VPN/LAN).
-- `vpn_http` exige una dirección privada (10/8, 172.16/12, 192.168/16,
-  100.64/10 de CGNAT/Tailscale).
+- Siempre `https` con certificado verificado. **No hay forma de desactivar
+  la verificación** (el antiguo `tlsInsecure` se ha quitado). `http` en claro
+  sólo contra 127.0.0.1 (pruebas).
+- `vpn_http` exige además una dirección privada (10/8, 172.16/12,
+  192.168/16, 100.64/10 de CGNAT/Tailscale).
 
 ### Sincronización de teléfonos (`rut_whitelist`)
 
@@ -1781,8 +1790,9 @@ Adaptador comprobado contra el equipo real
 (`mobilink-access-server/src/adapters/teltonika/rut241.ts`):
 
 - **Apertura:** REST `change_state`, con `time` en **milisegundos**.
-- **Teléfonos:** JSON-RPC `uci` sobre `user_groups`, sección 1, grupo
-  «Puerta», campo `tel`, más `reload_config`.
+- **Teléfonos:** JSON-RPC `uci` sobre `user_groups`, grupo «Puerta», campo
+  `tel`, más `reload_config`. La sección se busca por el nombre del grupo
+  (`seccion: "auto"`); hoy es la «1», pero no se da por hecho.
 - **Formato de los números:** nacional sin `+34`, tal como los recibe la SIM
   de Orange.
 
@@ -1882,6 +1892,71 @@ Menú del panel, sección **Control de accesos**:
 - sus teléfonos que abren llamando (`GET /access/phones`);
 - sus últimas aperturas.
 
+### 29.3 Laboratorio y producción, aperturas sin duplicados e incidencias (migración 0019)
+
+**Etapa del dispositivo** (`self_storage_devices.stage`, `'lab'` por
+defecto):
+
+| | Laboratorio | Producción |
+|---|---|---|
+| Clientes, autorizados y temporales | No abren (`DEVICE_IN_LAB`); no ven la puerta en el portal | Según sus permisos |
+| Sus teléfonos en el router | No se mandan (la lista deseada los excluye) | Sí |
+| Sincronización automática | No escribe en el router (`aplicarSync` → `skipped`) | Sí |
+| Personal | Prueba, abre y sincroniza a mano | Igual |
+
+El cambio de etapa se audita (`device.stage_production` / `device.stage_lab`)
+y el panel pide confirmación para pasar a producción. La pasarela tiene su
+propia `etapa` en el registro del VPS, informativa.
+
+**Aperturas sin duplicados.** Cada pulsación lleva un `requestId` (uuid) que
+el navegador genera al pulsar y repite si reintenta por un fallo de red. Se
+guarda en `access_events.client_request_id` con índice único por empresa. Si
+llega otra vez:
+
+- devuelve el resultado de la primera, con `repeated: true`;
+- **nunca** manda una segunda orden;
+- si el mismo identificador viene de otro actor o para otra puerta, responde
+  409.
+
+**Resultado de una apertura.** `outcome` es lo que enseña el botón, y
+`activationConfirmed` es `true` sólo si el EQUIPO confirmó la activación de
+la salida:
+
+| `outcome` | Botón | Cuándo |
+|---|---|---|
+| — (`available`) | Disponible | Antes de pulsar, si puede abrir |
+| `pending` | Enviando solicitud | En curso (también la misma pulsación repetida mientras la primera sigue) |
+| `sent` | Orden enviada correctamente | El equipo confirmó |
+| `denied` | Acceso denegado | Sin permiso, fuera de horario, laboratorio, límite |
+| `suspended` | Acceso suspendido | Bloqueo (impago, seguridad, incidencia, manual, cliente) |
+| `offline` | Dispositivo desconectado | Equipo o pasarela sin conexión: no se mandó |
+| `error` | Error de comunicación | Rechazo del equipo, o sin respuesta (puede haber llegado o no; no se repite) |
+
+**Nunca se dice «Puerta abierta»:** sin sensor (din1) sólo se sabe que el
+equipo activó la salida. La pasarela responde `aperturaFisica: "sin_sensor"`
+y su `GET /doors/:clave/status` da `estadoPuerta: "desconocido"`.
+
+**Latencia:** `devices.last_latency_ms` guarda la última medida completa
+(servidor → pasarela → router → vuelta) de una prueba o apertura; el panel la
+enseña en verde, ámbar o rojo. Ver
+[`LATENCIA.md`](../../mobilink-access-server/docs/LATENCIA.md).
+
+**Incidencias** (`GET /access-incidents?centerId&dias`, `ss.access.view`;
+pestaña «Incidencias» del panel). Se calculan de lo que ya se guarda, sin
+inventar nada:
+
+- equipos desconectados;
+- sincronizaciones fallidas o en revisión manual;
+- teléfonos retirados que el router aún tiene;
+- números del router sin registrar;
+- aperturas fallidas o sin confirmar de los últimos días.
+
+Una apertura que detecta el equipo desconectado lo marca y avisa al personal
+(`staff.device_offline`) al momento, sin esperar al trabajo periódico.
+
 Pendiente:
 
-- **Pruebas reales:** cuando OVHcloud active el VPS.
+- **Pruebas reales en el VPS** (Singapur, ya preparado): necesitan
+  autorización para activar el hardware y para abrir el 443
+  ([GUIA-VPS.md](../../mobilink-access-server/docs/GUIA-VPS.md)).
+- **Sensor de puerta** y **registro de llamadas** del router.

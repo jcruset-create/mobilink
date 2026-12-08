@@ -139,7 +139,8 @@ export async function leerDelEquipo(actor: Actor, deviceId: string) {
 /** Tras un cambio en los registrados: recalcula y manda al router (en segundo plano). */
 async function recalcularYAplicar(empresaId: string, deviceId: string) {
   await enTx((c) => recalcularDeseado(c, empresaId, deviceId));
-  programarAplicacion([deviceId]);
+  // Lo ha pedido el personal sobre ESTE dispositivo: vale también en laboratorio.
+  programarAplicacion([deviceId], 250, true);
 }
 
 export async function registrarTelefono(actor: Actor, deviceId: string, d: z.infer<typeof telefonoDispositivo>) {

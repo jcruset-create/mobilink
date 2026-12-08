@@ -12,12 +12,36 @@
  * estar simulado allí). Los teléfonos protegidos, la importación desde el
  * router y las diferencias están en «Gestionar teléfonos».
  *
+ * Cada dispositivo lleva también su etapa LABORATORIO / PRODUCCIÓN. En
+ * laboratorio el equipo aún no está conectado a una puerta: sólo el personal
+ * puede activarlo (a mano) y los clientes no lo ven ni reciben sus teléfonos.
+ *
+ * Ninguna pantalla dice «Puerta abierta»: sin sensor sólo se sabe que el equipo
+ * confirmó la activación de la salida («Orden enviada correctamente»).
+ *
+ * La pestaña «Incidencias» reúne lo que necesita atención (equipos
+ * desconectados, sincronizaciones fallidas, teléfonos pendientes de retirar,
+ * aperturas que fallaron o quedaron sin confirmar).
+ *
  * Aquí no se decide quién puede entrar: eso es del servidor (evaluateAccess).
  */
 
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../services/api";
-import { CONNECTION_TYPES, DOOR_TYPES, type ConnectionType, type Dispositivo, type DoorType, type InfoPasarela, type Puerta, type Zona } from "../types";
+import {
+  CONNECTION_TYPES,
+  DOOR_TYPES,
+  ETIQUETA_OPEN_OUTCOME,
+  type ConnectionType,
+  type DeviceStage,
+  type Dispositivo,
+  type DoorType,
+  type IncidenciaAcceso,
+  type InfoPasarela,
+  type Puerta,
+  type Zona,
+} from "../types";
+import { nuevoIdPeticion } from "../services/idPeticion";
 import { AvisoIncidencia, ChipSync, TelefonosDispositivo, hayIncidencia } from "../components/TelefonosDispositivo";
 import {
   Aviso,
@@ -59,9 +83,27 @@ function ChipModo({ modo }: { modo: ReturnType<typeof modoDe> }) {
   return <Pill className="bg-slate-600/40 text-slate-300">Modo sin comprobar</Pill>;
 }
 
+/** Laboratorio: aún sin puerta física, sólo para el personal. Producción: en servicio para clientes. */
+function ChipEtapa({ etapa }: { etapa: DeviceStage | null | undefined }) {
+  if (!etapa) return null;
+  return etapa === "production" ? (
+    <Pill className="bg-emerald-500/20 font-black text-emerald-300">PRODUCCIÓN</Pill>
+  ) : (
+    <span title="Aún no conectado a una puerta: no abre para clientes">
+      <Pill className="bg-sky-500/20 font-black text-sky-300">LABORATORIO</Pill>
+    </span>
+  );
+}
+
+function Latencia({ ms }: { ms: number | null | undefined }) {
+  if (ms == null) return null;
+  const c = ms < 1500 ? "text-emerald-300" : ms < 4000 ? "text-amber-300" : "text-rose-300";
+  return <span className={`text-[11px] ${c}`}>{ms} ms</span>;
+}
+
 export default function Puertas() {
   const { centroId, puede, etqTipoPuerta, etqConexion } = useSelfStorage();
-  const [pestana, setPestana] = useState<"puertas" | "dispositivos">("puertas");
+  const [pestana, setPestana] = useState<"puertas" | "dispositivos" | "incidencias">("puertas");
   const [lista, setLista] = useState<Puerta[] | null>(null);
   const [disp, setDisp] = useState<Dispositivo[] | null>(null);
   const [zonas, setZonas] = useState<Zona[]>([]);
@@ -119,9 +161,9 @@ export default function Puertas() {
         )}
       </Cabecera>
       <div className="flex gap-1 text-[13px]">
-        {(["puertas", "dispositivos"] as const).map((p) => (
+        {(["puertas", "dispositivos", "incidencias"] as const).map((p) => (
           <button key={p} className={`rounded-lg px-3 py-1.5 ${pestana === p ? "bg-orange-600 text-white" : "bg-slate-800 text-slate-300"}`} onClick={() => setPestana(p)}>
-            {p === "puertas" ? "Puertas" : "Dispositivos y sincronización"}
+            {p === "puertas" ? "Puertas" : p === "dispositivos" ? "Dispositivos y sincronización" : "Incidencias"}
           </button>
         ))}
       </div>
@@ -143,9 +185,11 @@ export default function Puertas() {
               <th className={thCls}>Puerta</th>
               <th className={thCls}>Dispositivo · salida</th>
               <th className={thCls}>Conexión</th>
-              <th className={thCls}>Modo</th>
+              <th className={thCls}>Modo · etapa</th>
               <th className={thCls}>Última comunicación</th>
-              <th className={thCls}>Última apertura</th>
+              <th className={thCls} title="Última vez que el equipo confirmó la activación de la salida. Sin sensor, no confirma que la puerta se moviera.">
+                Última orden confirmada
+              </th>
               <th className={thCls}>Último error</th>
               <th className={thCls} />
             </tr>
@@ -179,8 +223,20 @@ export default function Puertas() {
                 </td>
                 <td className={tdCls}>
                   <ChipConexion estado={p.deviceStatus} />
+                  <div>
+                    <Latencia ms={p.lastLatencyMs} />
+                  </div>
                 </td>
-                <td className={tdCls}>{p.deviceId ? <ChipModo modo={modoDe(p.connectionType, pasarela)} /> : "—"}</td>
+                <td className={tdCls}>
+                  {p.deviceId ? (
+                    <div className="flex flex-wrap gap-1">
+                      <ChipModo modo={modoDe(p.connectionType, pasarela)} />
+                      <ChipEtapa etapa={p.deviceStage} />
+                    </div>
+                  ) : (
+                    "—"
+                  )}
+                </td>
                 <td className={tdCls}>{fechaHora(p.lastSeenAt)}</td>
                 <td className={tdCls}>{fechaHora(p.lastOpenedAt)}</td>
                 <td className={`${tdCls} max-w-[16rem] text-[11px] text-rose-300`}>
@@ -237,6 +293,8 @@ export default function Puertas() {
         </div>
       )}
 
+      {pestana === "incidencias" && <Incidencias centerId={centroId} />}
+
       {editPuerta && (
         <FormPuerta
           puerta={editPuerta === "nueva" ? null : editPuerta}
@@ -286,15 +344,29 @@ function AbrirPuerta({ p, modo, onCerrar, onHecho }: { p: Puerta; modo: ReturnTy
   const [motivo, setMotivo] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
+  // Uno por pulsación: si la red falla y se reintenta, va el MISMO y el servidor no manda una segunda orden.
+  const [idPeticion] = useState(nuevoIdPeticion);
   const abrir = async () => {
+    if (enviando) return;
     setEnviando(true);
+    setError(null);
     try {
-      const r = await api.abrirPuerta(p.id, motivo.trim());
-      // «Abierta» = el equipo confirmó el impulso; sin sensor no se sabe si la puerta se movió.
-      const sim = modo === "simulacion" ? " (SIMULACIÓN: no se ha movido ninguna puerta)" : "";
-      onHecho(r.opened ? `${p.name}: impulso confirmado por el equipo${sim}.` : `${p.name}: no se ha abierto${r.executionStatus === "timeout" ? " o no se sabe (el equipo no contestó; no se repite sola)" : ""} (${r.decision === "denied" ? etqMotivoAcceso(r.reason) : r.executionStatus}). ${r.message}`, r.opened);
+      const r = await api.abrirPuerta(p.id, motivo.trim(), idPeticion);
+      const sim = modo === "simulacion" ? " SIMULACIÓN: no se ha movido ninguna puerta." : "";
+      const lab = p.deviceStage === "lab" ? " Equipo en LABORATORIO: no está conectado a ninguna puerta." : "";
+      const repetida = r.repeated ? " (era la misma pulsación: no se ha mandado otra orden)" : "";
+      if (r.outcome === "sent")
+        onHecho(`${p.name}: orden enviada correctamente${repetida}. El equipo ha confirmado la activación de la salida; sin sensor no se sabe si la puerta se ha movido.${sim}${lab}`, true);
+      else
+        onHecho(
+          `${p.name}: ${ETIQUETA_OPEN_OUTCOME[r.outcome]}${r.decision === "denied" ? ` (${etqMotivoAcceso(r.reason)})` : ""}${repetida}. ${r.message}${
+            r.executionStatus === "timeout" ? " No se repite sola: comprueba el equipo antes de volver a pulsar." : ""
+          }`,
+          false
+        );
     } catch (e) {
-      setError(msgError(e));
+      // Error de red o del servidor: se puede reintentar con el mismo identificador.
+      setError(`${msgError(e)} Si vuelves a pulsar, se manda la MISMA solicitud: nunca se abrirá dos veces.`);
       setEnviando(false);
     }
   };
@@ -308,20 +380,107 @@ function AbrirPuerta({ p, modo, onCerrar, onHecho }: { p: Puerta; modo: ReturnTy
             Cancelar
           </button>
           <button className="rounded-xl bg-orange-600 px-4 py-2 text-sm font-black text-white hover:bg-orange-500 disabled:opacity-50" disabled={enviando} onClick={() => void abrir()}>
-            {enviando ? "Abriendo…" : "ABRIR PUERTA"}
+            {enviando ? "Enviando solicitud…" : error ? "REINTENTAR" : "ABRIR PUERTA"}
           </button>
         </div>
       }
     >
       <div className="space-y-3">
-        <ChipModo modo={modo} />
-        {modo === "real" && <Aviso tono="aviso">Esto abre la puerta FÍSICA de verdad.</Aviso>}
+        <div className="flex flex-wrap gap-1">
+          <ChipModo modo={modo} />
+          <ChipEtapa etapa={p.deviceStage} />
+        </div>
+        {modo === "real" && p.deviceStage !== "lab" && <Aviso tono="aviso">Esto activa la salida que abre la puerta FÍSICA.</Aviso>}
+        {modo === "real" && p.deviceStage === "lab" && (
+          <Aviso tono="info">Equipo REAL en LABORATORIO: se activa su salida, pero todavía no está conectado a ninguna puerta.</Aviso>
+        )}
         {modo === "simulacion" && <Aviso tono="info">Dispositivo en SIMULACIÓN: se registra la apertura, pero no se mueve ninguna puerta.</Aviso>}
         <TextField label="Motivo (opcional)" value={motivo} onChange={setMotivo} placeholder="Cliente sin batería, mantenimiento…" />
         <p className="text-[12px] text-slate-400">Apertura administrativa: queda registrada con tu nombre, la puerta, la hora, el motivo y el resultado del dispositivo.</p>
         {error && <ErrorBox>{error}</ErrorBox>}
       </div>
     </Modal>
+  );
+}
+
+const ETQ_INCIDENCIA: Record<IncidenciaAcceso["kind"], string> = {
+  device_offline: "Dispositivo desconectado",
+  sync_failed: "Sincronización fallida",
+  sync_manual_review: "Sincronización en revisión manual",
+  pending_removal: "Teléfono pendiente de retirar del equipo",
+  unknown_phones: "Teléfonos del equipo sin registrar",
+  open_failed: "Apertura fallida",
+  open_unconfirmed: "Apertura sin confirmar",
+};
+
+function Incidencias({ centerId }: { centerId: string }) {
+  const [dias, setDias] = useState(7);
+  const [lista, setLista] = useState<IncidenciaAcceso[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [vuelta, setVuelta] = useState(0);
+  useEffect(() => {
+    let vigente = true;
+    api.incidenciasAccesos({ centerId, dias }).then(
+      (l) => {
+        if (!vigente) return;
+        setLista(l);
+        setError(null);
+      },
+      (e) => vigente && setError(msgError(e))
+    );
+    return () => {
+      vigente = false;
+    };
+  }, [centerId, dias, vuelta]);
+  const tono = { high: "bg-rose-500/20 text-rose-300", medium: "bg-amber-500/20 text-amber-300", low: "bg-slate-600/40 text-slate-300" };
+  const nivel = { high: "Alta", medium: "Media", low: "Baja" };
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2 text-[12px] text-slate-400">
+        Aperturas de los últimos
+        <select className="rounded-lg bg-slate-800 px-2 py-1 text-slate-200" value={dias} onChange={(e) => setDias(Number(e.target.value))}>
+          {[1, 7, 30, 90].map((d) => (
+            <option key={d} value={d}>
+              {d} {d === 1 ? "día" : "días"}
+            </option>
+          ))}
+        </select>
+        · el estado de los equipos y las colas es el actual.
+        <button className={btnMini} onClick={() => setVuelta((v) => v + 1)}>
+          Actualizar
+        </button>
+      </div>
+      {error && <ErrorBox>{error}</ErrorBox>}
+      <TableWrap>
+        <thead>
+          <tr>
+            <th className={thCls}>Gravedad</th>
+            <th className={thCls}>Incidencia</th>
+            <th className={thCls}>Dispositivo · puerta</th>
+            <th className={thCls}>Detalle</th>
+            <th className={thCls}>Cuándo</th>
+          </tr>
+        </thead>
+        <tbody>
+          {!lista && !error && <EmptyRow cols={5} text="Cargando…" />}
+          {lista?.length === 0 && <EmptyRow cols={5} text="Nada que atender." />}
+          {lista?.map((i, n) => (
+            <tr key={`${i.kind}-${i.deviceId ?? ""}-${i.eventId ?? n}`} className="border-t border-slate-700 align-top">
+              <td className={tdCls}>
+                <Pill className={tono[i.severity]}>{nivel[i.severity]}</Pill>
+              </td>
+              <td className={`${tdCls} font-semibold`}>{ETQ_INCIDENCIA[i.kind]}</td>
+              <td className={tdCls}>
+                {i.deviceName ?? "—"}
+                {i.doorName && <div className="text-[11px] text-slate-400">{i.doorName}</div>}
+              </td>
+              <td className={`${tdCls} max-w-[28rem] text-[12px]`}>{i.detail}</td>
+              <td className={`${tdCls} text-[12px]`}>{fechaHora(i.at)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </TableWrap>
+    </div>
   );
 }
 
@@ -367,7 +526,7 @@ function TarjetaDispositivo({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <div className="flex items-center gap-2 text-lg font-black">
-            {d.name} <ChipModo modo={modoDe(d.connectionType, pasarela)} />
+            {d.name} <ChipModo modo={modoDe(d.connectionType, pasarela)} /> <ChipEtapa etapa={d.stage} />
           </div>
           <div className="text-[12px] text-slate-400">
             {d.manufacturer} {d.model} · {etqConexion(d.connectionType)}
@@ -383,6 +542,7 @@ function TarjetaDispositivo({
         </div>
         <div className="flex flex-wrap items-center gap-1 text-[11px]">
           <ChipConexion estado={d.status} />
+          <Latencia ms={d.lastLatencyMs} />
           {puedeProbar && (
             <button className={btnMini} onClick={onProbar}>
               Probar conexión
@@ -405,6 +565,12 @@ function TarjetaDispositivo({
           )}
         </div>
       </div>
+      {d.stage === "lab" && (
+        <Aviso tono="info">
+          En LABORATORIO: no abre para clientes, no recibe sus teléfonos y la sincronización automática no le escribe. El personal puede probarlo, abrirlo y sincronizarlo a
+          mano. Pásalo a producción (Editar) sólo cuando esté conectado a la puerta y probado.
+        </Aviso>
+      )}
       {d.lastError && (
         <div className="text-[12px] text-rose-300">
           Último error ({fechaHora(d.lastErrorAt)}): {d.lastError}
@@ -648,6 +814,7 @@ function FormDispositivo({ d, centerId, etqConexion, onCerrar, onHecho }: { d: D
     gatewayKey: d?.gatewayKey ?? "",
     gatewayDoorKey: "",
     phoneAccessMode: d?.phoneAccessMode ?? "rut_whitelist",
+    stage: (d?.stage ?? "lab") as DeviceStage,
     enabled: d?.enabled ?? true,
     driverOptions: JSON.stringify(d?.driverOptions ?? {}),
   });
@@ -663,6 +830,12 @@ function FormDispositivo({ d, centerId, etqConexion, onCerrar, onHecho }: { d: D
       return setError("Opciones del adapter: no es un JSON válido.");
     }
     const pasarela = f.connectionType === "gateway";
+    if (f.stage === "production" && (d?.stage ?? "lab") !== "production") {
+      const ok = window.confirm(
+        `¿Pasar «${f.name}» a PRODUCCIÓN?\n\nA partir de ahora abrirá para clientes, personas autorizadas y accesos temporales, y recibirá sus teléfonos. Hazlo sólo si el equipo ya está conectado a la puerta y probado. Queda auditado.`
+      );
+      if (!ok) return;
+    }
     const datos = {
       name: f.name,
       model: f.model,
@@ -675,6 +848,7 @@ function FormDispositivo({ d, centerId, etqConexion, onCerrar, onHecho }: { d: D
       credentialsSecretName: pasarela ? null : f.credentialsSecretName || null,
       gatewayKey: pasarela ? f.gatewayKey.trim() || null : null,
       phoneAccessMode: f.phoneAccessMode,
+      stage: f.stage,
       enabled: f.enabled,
       driverOptions,
     };
@@ -738,6 +912,10 @@ function FormDispositivo({ d, centerId, etqConexion, onCerrar, onHecho }: { d: D
           <option value="rut_whitelist">Lista de teléfonos en el RUT241</option>
           <option value="none">No abre por llamada</option>
         </SelectField>
+        <SelectField label="Etapa" value={f.stage} onChange={(v) => set("stage", v as DeviceStage)}>
+          <option value="lab">Laboratorio (sin puerta; sólo personal)</option>
+          <option value="production">Producción (abre para clientes)</option>
+        </SelectField>
         <CheckField label="Habilitado" checked={f.enabled} onChange={(v) => set("enabled", v)} />
       </div>
       {f.connectionType === "gateway" && (
@@ -762,6 +940,8 @@ function FormSalida({ o, gateway, onCerrar, onHecho }: { o: Dispositivo["outputs
   const [error, setError] = useState<string | null>(null);
   const guardar = async () => {
     setError(null);
+    const pulso = Number(f.pulseDurationMs);
+    if (!gateway && !(pulso >= 500 && pulso <= 10_000)) return setError("El pulso va de 500 a 10000 ms.");
     try {
       await api.editarSalida(o.id, {
         name: f.name,
@@ -793,7 +973,7 @@ function FormSalida({ o, gateway, onCerrar, onHecho }: { o: Dispositivo["outputs
         {gateway ? (
           <TextField label="Clave de la puerta en la pasarela" value={f.gatewayDoorKey} onChange={(v) => setF((x) => ({ ...x, gatewayDoorKey: v.toLowerCase() }))} placeholder="reus-principal" />
         ) : (
-          <TextField label="Pulso (ms)" value={f.pulseDurationMs} onChange={(v) => setF((x) => ({ ...x, pulseDurationMs: v }))} />
+          <TextField label="Pulso (ms, 500–10000)" value={f.pulseDurationMs} onChange={(v) => setF((x) => ({ ...x, pulseDurationMs: v.replace(/\D/g, "") }))} />
         )}
         <CheckField label="Habilitada" checked={f.enabled} onChange={(v) => setF((x) => ({ ...x, enabled: v }))} />
       </div>

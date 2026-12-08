@@ -5,7 +5,7 @@
  */
 
 import { sessionHeaders } from "../../sessionHeaders";
-import type { AccessMethod, AccessReason, ContractStage, ContractStatus, DoorType, ExecutionStatus, InvoiceStatus, PaymentMethod, PaymentStatus } from "../types/enums";
+import type { AccessMethod, AccessReason, ContractStage, ContractStatus, DoorType, ExecutionStatus, InvoiceStatus, OpenOutcome, PaymentMethod, PaymentStatus } from "../types/enums";
 
 const BASE = "/api/self-storage/portal";
 
@@ -148,16 +148,30 @@ export type PuertaPortal = {
   appEnabled: boolean;
   canOpen: boolean;
   reason: AccessReason;
+  /** Estado del botón antes de pulsar: disponible, o por qué no (denegado, suspendido, desconectado). */
+  buttonState: "available" | OpenOutcome;
   schedule: { timezone?: string; rules: { days: number[]; from: string; to: string }[] } | null;
   /** Abre llamando a este número (la SIM de la puerta) desde un teléfono autorizado. */
   phone: { number: string | null; allowedNow: boolean; reason: AccessReason } | null;
 };
 export type TelefonoAcceso = { phone: string; label: string | null };
-export type ResultadoAperturaPortal = { eventId: string; opened: boolean; decision: "granted" | "denied"; reason: AccessReason; executionStatus: ExecutionStatus; message: string };
+export type ResultadoAperturaPortal = {
+  eventId: string;
+  opened: boolean;
+  decision: "granted" | "denied";
+  reason: AccessReason;
+  executionStatus: ExecutionStatus;
+  /** Qué enseñar en el botón. «sent» = el EQUIPO confirmó la activación; no hay sensor de puerta. */
+  outcome: OpenOutcome;
+  activationConfirmed: boolean;
+  repeated?: boolean;
+  message: string;
+};
 export type EventoPortal = { id: string; requestedAt: string; doorName: string | null; method: AccessMethod; decision: "granted" | "denied"; reason: AccessReason; executionStatus: ExecutionStatus; actorName: string | null };
 
 export const puertas = () => pedir<PuertaPortal[]>("/access/doors");
-export const abrir = (doorId: string) => pedir<ResultadoAperturaPortal>("/access/open", post({ doorId }));
+/** `requestId`: uno por pulsación; un reintento de la MISMA pulsación lo repite y el servidor no manda otra orden. */
+export const abrir = (doorId: string, requestId: string) => pedir<ResultadoAperturaPortal>("/access/open", post({ doorId, requestId }));
 export const telefonosAcceso = () => pedir<TelefonoAcceso[]>("/access/phones");
 export const aperturas = () => pedir<EventoPortal[]>("/access/events");
 
@@ -178,7 +192,8 @@ async function pedirSinSesion<T>(ruta: string, body: unknown): Promise<T> {
   return cuerpo as T;
 }
 export const enlace = (token: string) => pedirSinSesion<EnlacePortal>("/access/temporary/doors", { token });
-export const abrirConEnlace = (token: string, doorId: string) => pedirSinSesion<ResultadoAperturaPortal>("/access/temporary/open", { token, doorId });
+export const abrirConEnlace = (token: string, doorId: string, requestId: string) =>
+  pedirSinSesion<ResultadoAperturaPortal>("/access/temporary/open", { token, doorId, requestId });
 
 /** PDF protegido (contrato o factura) en una pestaña nueva. */
 export async function abrirPdf(ruta: string): Promise<void> {

@@ -257,6 +257,7 @@ export const ACCESS_REASONS = [
   "DEVICE_NOT_CONFIGURED",
   "DEVICE_DISABLED",
   "DEVICE_OFFLINE",
+  "DEVICE_IN_LAB",
   "RATE_LIMITED",
 ] as const;
 export type AccessReason = (typeof ACCESS_REASONS)[number];
@@ -284,7 +285,38 @@ export const ETIQUETA_ACCESS_REASON: Record<AccessReason, string> = {
   DEVICE_NOT_CONFIGURED: "Puerta sin dispositivo",
   DEVICE_DISABLED: "Dispositivo deshabilitado",
   DEVICE_OFFLINE: "Dispositivo sin conexión",
+  DEVICE_IN_LAB: "Dispositivo en pruebas (laboratorio)",
   RATE_LIMITED: "Demasiados intentos",
+};
+
+/**
+ * Lo que puede enseñar el botón de una puerta tras pulsarlo. Nunca «puerta
+ * abierta»: sin un sensor sólo se sabe que el equipo activó la salida.
+ *   sent         orden enviada y activación confirmada por el equipo
+ *   pending      la misma pulsación sigue en curso (se está enviando)
+ *   denied       acceso denegado (permiso, horario, contrato…)
+ *   suspended    acceso suspendido (bloqueo administrativo, de seguridad o por impago)
+ *   offline      dispositivo desconectado: la orden no ha salido
+ *   error        error de comunicación: el equipo no la aceptó, o no se sabe
+ *                si llegó (no se reintenta sola)
+ */
+export const OPEN_OUTCOMES = ["sent", "pending", "denied", "suspended", "offline", "error"] as const;
+export type OpenOutcome = (typeof OPEN_OUTCOMES)[number];
+export const ETIQUETA_OPEN_OUTCOME: Record<OpenOutcome, string> = {
+  sent: "Orden enviada correctamente",
+  pending: "Enviando solicitud",
+  denied: "Acceso denegado",
+  suspended: "Acceso suspendido",
+  offline: "Dispositivo desconectado",
+  error: "Error de comunicación",
+};
+
+/** Etapa de un dispositivo: en LABORATORIO sólo lo usa el personal; en PRODUCCIÓN, los clientes. */
+export const DEVICE_STAGES = ["lab", "production"] as const;
+export type DeviceStage = (typeof DEVICE_STAGES)[number];
+export const ETIQUETA_DEVICE_STAGE: Record<DeviceStage, string> = {
+  lab: "Laboratorio",
+  production: "Producción",
 };
 
 export const EXECUTION_STATUSES = ["not_attempted", "pending", "succeeded", "failed", "timeout"] as const;

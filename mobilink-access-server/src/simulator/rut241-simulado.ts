@@ -14,7 +14,10 @@
  *   · la salida vuelve SOLA a 0 al cabo de `time` milisegundos;
  *   · `uci set` deja el cambio pendiente hasta `commit`; `revert` lo descarta;
  *     `reload_config` aplica lo guardado;
- *   · el grupo `user_groups` sección «1», nombre «Puerta», campo `tel`.
+ *   · el grupo `user_groups` sección «1» (configurable: otro router puede
+ *     tenerla con otro identificador), nombre «Puerta», campo `tel`, y otros
+ *     grupos al lado (`otrosGrupos`) que nunca se deben tocar;
+ *   · `uci get` sin sección devuelve todas las secciones de la config.
  *
  * Fallos inyectables (`fallos`): sin conexión, sin respuesta a la apertura,
  * login rechazado, set/commit/reload que fallan, lista vacía no admitida,
@@ -47,6 +50,10 @@ export type OpcionesSimulador = {
   contrasena: string;
   telefonos?: string[];
   nombreGrupo?: string;
+  /** Identificador de la sección del grupo (por defecto «1»). */
+  seccion?: string;
+  /** Otros grupos de `user_groups`, por sección: no se deben tocar nunca. */
+  otrosGrupos?: Record<string, { name: string; tel?: string[] }>;
   /** Duración de un token REST, en ms (299 s en el router). */
   duracionTokenMs?: number;
   /** Duración de una sesión ubus, en ms (300 s en el router). */
@@ -64,12 +71,17 @@ export class Rut241Simulado {
   salida = 0;
   aperturas = 0;
   recargas = 0;
+  /** set/delete sobre un grupo que NO es el de la puerta (debe quedarse en 0). */
+  escriturasAjenas = 0;
   llamadas: LlamadaRecibida[] = [];
   /** Lista guardada (lo que hay tras commit). */
   telefonos: string[] | undefined;
   /** Cambio escrito con set y aún sin commit. */
   private pendiente: { tel: string[] | undefined } | null = null;
   nombreGrupo: string;
+  readonly seccion: string;
+  /** Otros grupos (copias: las pruebas comprueban que siguen igual). */
+  otrosGrupos: Record<string, { name: string; tel?: string[] }>;
   private tokens = new Map<string, number>();
   private sesiones = new Map<string, number>();
   private temporizador: NodeJS.Timeout | null = null;
@@ -79,6 +91,8 @@ export class Rut241Simulado {
     this.opciones = o;
     this.telefonos = o.telefonos ? [...o.telefonos] : undefined;
     this.nombreGrupo = o.nombreGrupo ?? "Puerta";
+    this.seccion = o.seccion ?? "1";
+    this.otrosGrupos = structuredClone(o.otrosGrupos ?? {});
   }
 
   get puerto(): number {
@@ -200,14 +214,33 @@ export class Rut241Simulado {
 
   private ubus(objeto: string, accion: string, a: Record<string, unknown>): unknown[] {
     const esGrupo = a.config === "user_groups";
+    const esLaSuya = a.section === this.seccion;
+    const otro = typeof a.section === "string" ? this.otrosGrupos[a.section] : undefined;
+    const valoresDe = (seccion: string, name: string, tel: string[] | undefined) => {
+      const v: Record<string, unknown> = { ".type": "group", ".name": seccion, ".anonymous": false, name };
+      if (tel !== undefined) v.tel = [...tel];
+      return v;
+    };
     if (objeto === "uci" && accion === "get") {
-      if (!esGrupo || a.section !== "1") return [4];
-      const values: Record<string, unknown> = { ".type": "group", ".name": "1", name: this.nombreGrupo };
-      if (this.telefonos !== undefined) values.tel = [...this.telefonos];
-      return [0, { values }];
+      if (!esGrupo) return [4];
+      if (a.section === undefined) {
+        // Toda la config: { seccion: valores, … }
+        const values: Record<string, unknown> = {};
+        for (const [s, g] of Object.entries(this.otrosGrupos)) values[s] = valoresDe(s, g.name, g.tel);
+        values[this.seccion] = valoresDe(this.seccion, this.nombreGrupo, this.telefonos);
+        return [0, { values }];
+      }
+      if (otro) return [0, { values: valoresDe(String(a.section), otro.name, otro.tel) }];
+      if (!esLaSuya) return [4];
+      return [0, { values: valoresDe(this.seccion, this.nombreGrupo, this.telefonos) }];
     }
     if (objeto === "uci" && accion === "set") {
-      if (!esGrupo || a.section !== "1" || this.fallos.setFalla) return [2];
+      // Escribir en otro grupo se «permite» (como el router) y queda anotado: las pruebas lo vigilan.
+      if (esGrupo && otro && !this.fallos.setFalla) {
+        this.escriturasAjenas++;
+        return [0];
+      }
+      if (!esGrupo || !esLaSuya || this.fallos.setFalla) return [2];
       const tel = (a.values as { tel?: unknown } | undefined)?.tel;
       if (!Array.isArray(tel)) return [2];
       if (tel.length === 0 && this.fallos.listaVaciaNoAdmitida) return [2];
@@ -215,7 +248,11 @@ export class Rut241Simulado {
       return [0];
     }
     if (objeto === "uci" && accion === "delete") {
-      if (!esGrupo || a.section !== "1" || a.option !== "tel") return [2];
+      if (esGrupo && otro) {
+        this.escriturasAjenas++;
+        return [0];
+      }
+      if (!esGrupo || !esLaSuya || a.option !== "tel") return [2];
       this.pendiente = { tel: undefined };
       return [0];
     }

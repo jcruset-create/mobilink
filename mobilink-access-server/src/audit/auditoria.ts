@@ -64,4 +64,13 @@ export class Auditoria {
   buscar(id: string): Operacion | null {
     return this.recientes.get(id) ?? null;
   }
+
+  /** Las últimas operaciones en memoria, de la más nueva a la más antigua. */
+  ultimas(filtro: { limite?: number; tipo?: Operacion["tipo"]; dispositivo?: string; puerta?: string } = {}): Operacion[] {
+    const limite = Math.min(Math.max(filtro.limite ?? 50, 1), 200);
+    const todas = [...this.recientes.values()].reverse();
+    return todas
+      .filter((o) => (!filtro.tipo || o.tipo === filtro.tipo) && (!filtro.dispositivo || o.dispositivo === filtro.dispositivo) && (!filtro.puerta || o.puerta === filtro.puerta))
+      .slice(0, limite);
+  }
 }

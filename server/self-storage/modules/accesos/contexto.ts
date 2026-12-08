@@ -36,7 +36,8 @@ const SELECT_PUERTA = `
          d.access_schedule, d.device_output_id, ce.timezone,
          o.output_number, o.pulse_duration_ms, o.output_type, o.enabled AS output_enabled, o.gateway_door_key,
          v.id AS device_id, v.name AS device_name, v.manufacturer, v.model, v.connection_type, v.endpoint, v.gateway_key,
-         v.credentials_secret_name, v.driver_options, v.simulation, v.enabled AS device_enabled, v.status AS device_status
+         v.credentials_secret_name, v.driver_options, v.simulation, v.enabled AS device_enabled, v.status AS device_status,
+         v.stage AS device_stage
     FROM self_storage_doors d
     JOIN self_storage_centers ce ON ce.id = d.center_id
     LEFT JOIN self_storage_device_outputs o ON o.id = d.device_output_id
@@ -71,7 +72,14 @@ function aPuerta(r: Record<string, unknown>): PuertaCargada {
     schedule: (r.access_schedule as Horario) ?? null,
     timezone: (r.timezone as string) || "Europe/Madrid",
     salida: conSalida
-      ? { enabled: r.output_enabled as boolean, dispositivo: { enabled: r.device_enabled as boolean, status: r.device_status as "unknown" | "online" | "offline" } }
+      ? {
+          enabled: r.output_enabled as boolean,
+          dispositivo: {
+            enabled: r.device_enabled as boolean,
+            status: r.device_status as "unknown" | "online" | "offline",
+            stage: (r.device_stage as "lab" | "production") ?? "lab",
+          },
+        }
       : null,
     deviceId: (r.device_id as string) ?? null,
     deviceOutputId: (r.device_output_id as string) ?? null,

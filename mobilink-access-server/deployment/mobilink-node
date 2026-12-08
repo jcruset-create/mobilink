@@ -1,0 +1,10 @@
+#!/bin/sh
+# Lanza Node con TypeScript (tipos borrados, sin compilar) en cualquier
+# versión >= 22.6: en las que ya lo traen activado no hace falta la opción
+# experimental; en 22.6–22.x sí. Sin dependencias ni paquetes de terceros.
+set -eu
+NODE="${NODE:-$(command -v node || echo /usr/bin/node)}"
+if [ "$("$NODE" -p 'Boolean(process.features && process.features.typescript)' 2>/dev/null)" = "true" ]; then
+  exec "$NODE" --disable-warning=ExperimentalWarning "$@"
+fi
+exec "$NODE" --experimental-strip-types --disable-warning=ExperimentalWarning "$@"

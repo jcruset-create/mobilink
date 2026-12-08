@@ -13,6 +13,10 @@
  *            uci.get / uci.set / uci.commit (config user_groups, sección 1,
  *              grupo «Puerta», campo `tel`) y file.exec reload_config
  *
+ * La SECCIÓN del grupo no tiene por qué ser «1» en todos los routers: con
+ * `grupo.seccion: "auto"` se busca por el NOMBRE del grupo (tiene que haber
+ * exactamente uno) y se vuelve a comprobar el nombre en cada lectura.
+ *
  * Reglas:
  *   · la apertura es UNA orden con el impulso temporizado en el router; no hay
  *     segunda petición para apagar;
@@ -31,7 +35,16 @@
 import { ErrorTransporte, peticion, type DestinoTls, type Respuesta } from "./transporte.ts";
 import { calcularLista, canonico, cumplePlan, enmascarar, type ListaCalculada, type OpcionesFormato, type PlanTelefonos } from "./telefonos.ts";
 
-export type GrupoTelefonos = { config: string; seccion: string; nombre: string; campo: string };
+export type GrupoTelefonos = {
+  config: string;
+  /** Identificador de la sección uci, o «auto» para buscarla por el nombre del grupo. */
+  seccion: string;
+  nombre: string;
+  campo: string;
+};
+
+/** Identificador de sección uci aceptable (nombre o «cfgXXXXXX» anónima). */
+export const SECCION_VALIDA = /^[A-Za-z0-9_]{1,64}$/;
 
 export type ConfigRut241 = DestinoTls & {
   id: string;
@@ -57,7 +70,10 @@ export type EstadoApertura =
   /** Se mandó y no hubo respuesta: puede haberse ejecutado o no. NO se reintenta. */
   | "desconocido";
 
-export type ResultadoApertura = { estado: EstadoApertura; latenciaMs: number; codigo?: string; mensaje: string; valorSalida?: number | null };
+/** Dónde se va el tiempo de una apertura (para medir la latencia real). */
+export type TiemposApertura = { sesionMs: number; ordenMs: number | null; conexionReutilizada: boolean | null; sesionNueva: boolean };
+
+export type ResultadoApertura = { estado: EstadoApertura; latenciaMs: number; codigo?: string; mensaje: string; valorSalida?: number | null; tiempos?: TiemposApertura };
 
 export type ResultadoEstado = { online: boolean; latenciaMs: number; valorSalida: number | null; codigo?: string; mensaje?: string };
 
@@ -106,6 +122,8 @@ export async function enFila<T>(clave: string, f: () => Promise<T>): Promise<T> 
 export class Rut241 {
   private token: { valor: string; caduca: number } | null = null;
   private sesionUbus: { valor: string; caduca: number } | null = null;
+  /** Sección encontrada con «auto» (se olvida si deja de coincidir el nombre). */
+  private seccionHallada: string | null = null;
   readonly cfg: ConfigRut241;
   constructor(cfg: ConfigRut241) {
     this.cfg = cfg;
@@ -144,15 +162,16 @@ export class Rut241 {
     return `/api/io/${salida}`;
   }
 
-  async estado(): Promise<ResultadoEstado> {
+  async estado(salida = this.cfg.salida): Promise<ResultadoEstado> {
     const t0 = Date.now();
     try {
-      const r = await this.rest("GET", `${this.rutaSalida()}/status`);
+      const r = await this.rest("GET", `${this.rutaSalida(salida)}/status`);
       if (r.status >= 300) return { online: true, latenciaMs: Date.now() - t0, valorSalida: null, codigo: "HTTP", mensaje: `HTTP ${r.status} al consultar la salida` };
       return { online: true, latenciaMs: Date.now() - t0, valorSalida: valorDe(r.json) };
     } catch (e) {
       const f = describir(e);
-      return { online: f.codigo !== "SIN_CONEXION" && f.codigo !== "SIN_RESPUESTA" && f.codigo !== "CERTIFICADO", latenciaMs: Date.now() - t0, valorSalida: null, codigo: f.codigo, mensaje: f.mensaje };
+      // Cualquier fallo de transporte (sin conexión, sin respuesta, certificado, destino no permitido) = no conectado.
+      return { online: !(e instanceof ErrorTransporte), latenciaMs: Date.now() - t0, valorSalida: null, codigo: f.codigo, mensaje: f.mensaje };
     }
   }
 
@@ -172,20 +191,34 @@ export class Rut241 {
       return { estado: "error_comunicacion", latenciaMs: 0, codigo: "CONFIGURACION", mensaje: "Duración de impulso fuera de rango (500–10 000 ms)." };
     }
     const cuerpo = { data: { value: "1", time: String(pulsoMs) } };
-    const noSalio = (e: unknown): ResultadoApertura => ({ estado: "error_comunicacion", latenciaMs: Date.now() - t0, ...describir(e) });
+    const tiempos: TiemposApertura = { sesionMs: 0, ordenMs: null, conexionReutilizada: null, sesionNueva: false };
+    const noSalio = (e: unknown): ResultadoApertura => ({ estado: "error_comunicacion", latenciaMs: Date.now() - t0, tiempos, ...describir(e) });
     // La sesión va aparte: si falla, la orden de abrir no ha salido.
+    const sesion = async (forzar: boolean): Promise<string> => {
+      const ts = Date.now();
+      const hay = !forzar && this.token !== null && this.token.caduca > Date.now();
+      try {
+        return await this.loginRest(forzar);
+      } finally {
+        tiempos.sesionMs += Date.now() - ts;
+        if (!hay) tiempos.sesionNueva = true;
+      }
+    };
     let token: string;
     try {
-      token = await this.loginRest();
+      token = await sesion(false);
     } catch (e) {
       return noSalio(e);
     }
     const enviar = async (t: string): Promise<Respuesta | ResultadoApertura> => {
       try {
-        return await peticion(this.cfg, "POST", ruta, cuerpo, { Authorization: `Bearer ${t}` }, this.tiempo);
+        const r = await peticion(this.cfg, "POST", ruta, cuerpo, { Authorization: `Bearer ${t}` }, this.tiempo);
+        tiempos.ordenMs = r.duracionMs;
+        tiempos.conexionReutilizada = r.reutilizada;
+        return r;
       } catch (e) {
         // Mandada y sin respuesta: puede haberse abierto. No se repite.
-        if (e instanceof ErrorTransporte && e.enviada) return { estado: "desconocido", latenciaMs: Date.now() - t0, ...describir(e) };
+        if (e instanceof ErrorTransporte && e.enviada) return { estado: "desconocido", latenciaMs: Date.now() - t0, tiempos, ...describir(e) };
         return noSalio(e);
       }
     };
@@ -194,7 +227,7 @@ export class Rut241 {
     if (r.status === 401) {
       // Token caducado: el router la rechazó SIN ejecutarla. Una vez, con sesión nueva.
       try {
-        token = await this.loginRest(true);
+        token = await sesion(true);
       } catch (e) {
         return noSalio(e);
       }
@@ -204,13 +237,13 @@ export class Rut241 {
     const j = r.json as { success?: boolean } | null;
     const valor = valorDe(r.json);
     if (r.status < 300 && j?.success === true && valor === 1) {
-      return { estado: "impulso_confirmado", latenciaMs: Date.now() - t0, valorSalida: 1, mensaje: `Salida activada; el router la devuelve a reposo en ${pulsoMs} ms.` };
+      return { estado: "impulso_confirmado", latenciaMs: Date.now() - t0, valorSalida: 1, tiempos, mensaje: `Salida activada; el router la devuelve a reposo en ${pulsoMs} ms.` };
     }
     if (r.status < 300 && j?.success === true) {
       // Aceptada, pero sin confirmar el valor: no se afirma que se abriera.
-      return { estado: "desconocido", latenciaMs: Date.now() - t0, valorSalida: valor, codigo: "SIN_CONFIRMAR", mensaje: "El router aceptó la orden pero no confirmó la salida activada." };
+      return { estado: "desconocido", latenciaMs: Date.now() - t0, valorSalida: valor, tiempos, codigo: "SIN_CONFIRMAR", mensaje: "El router aceptó la orden pero no confirmó la salida activada." };
     }
-    return { estado: "rechazada", latenciaMs: Date.now() - t0, valorSalida: valor, codigo: `HTTP_${r.status}`, mensaje: `El router rechazó la orden (HTTP ${r.status}).` };
+    return { estado: "rechazada", latenciaMs: Date.now() - t0, valorSalida: valor, tiempos, codigo: `HTTP_${r.status}`, mensaje: `El router rechazó la orden (HTTP ${r.status}).` };
   }
 
   // ── JSON-RPC (ubus) ──────────────────────────────────────────────────────
@@ -254,22 +287,53 @@ export class Rut241 {
     return j.result;
   }
 
+  /**
+   * Sección del grupo. Fija si el registro la da; con «auto», la única sección
+   * de `config` cuyo `name` es el del grupo. Cero o varias: no se toca nada.
+   */
+  private async seccion(): Promise<string> {
+    const { config, seccion, nombre } = this.cfg.grupo;
+    if (seccion !== "auto") {
+      if (!SECCION_VALIDA.test(seccion)) throw new ErrorRouter("CONFIGURACION", "Sección uci no válida en el registro.");
+      return seccion;
+    }
+    if (this.seccionHallada) return this.seccionHallada;
+    const res = await this.ubus("uci", "get", { config });
+    if (res[0] !== 0) throw new ErrorRouter("UCI", `No se pudo leer ${config} (código ${String(res[0])}).`);
+    const todas = (res[1] as { values?: Record<string, unknown> } | undefined)?.values ?? {};
+    const coinciden = Object.entries(todas)
+      .filter(([, v]) => v !== null && typeof v === "object" && String((v as Record<string, unknown>).name ?? "") === nombre)
+      .map(([k, v]) => String((v as Record<string, unknown>)[".name"] ?? k));
+    if (coinciden.length === 0) throw new ErrorRouter("GRUPO_NO_COINCIDE", `No hay ningún grupo «${nombre}» en ${config}: no se toca nada.`);
+    if (coinciden.length > 1) throw new ErrorRouter("GRUPO_NO_COINCIDE", `Hay ${coinciden.length} grupos «${nombre}» en ${config}: indica la sección en el registro; no se toca nada.`);
+    const hallada = coinciden[0]!;
+    if (!SECCION_VALIDA.test(hallada)) throw new ErrorRouter("RESPUESTA_NO_VALIDA", "El router devolvió un identificador de sección no válido.");
+    this.seccionHallada = hallada;
+    return hallada;
+  }
+
   /** Lee el grupo y comprueba que es el de la puerta correcta antes de devolver nada. */
-  private async leerGrupo(): Promise<string[]> {
-    const { config, seccion, nombre, campo } = this.cfg.grupo;
+  private async leerGrupo(): Promise<{ seccion: string; tel: string[] }> {
+    const { config, nombre, campo } = this.cfg.grupo;
+    const seccion = await this.seccion();
     const res = await this.ubus("uci", "get", { config, section: seccion });
-    if (res[0] !== 0) throw new ErrorRouter("UCI", `No se pudo leer ${config}.${seccion} (código ${String(res[0])}).`);
+    if (res[0] !== 0) {
+      this.seccionHallada = null;
+      throw new ErrorRouter("UCI", `No se pudo leer ${config}.${seccion} (código ${String(res[0])}).`);
+    }
     const valores = (res[1] as { values?: Record<string, unknown> } | undefined)?.values ?? {};
     if (String(valores.name ?? "") !== nombre) {
+      // Con «auto», la próxima vez se vuelve a buscar (alguien reordenó los grupos).
+      this.seccionHallada = null;
       throw new ErrorRouter("GRUPO_NO_COINCIDE", `La sección ${config}.${seccion} no es el grupo «${nombre}»: no se toca nada.`);
     }
     const tel = valores[campo];
-    if (tel === undefined || tel === null || tel === "") return [];
-    return (Array.isArray(tel) ? tel : [tel]).map((n) => canonico(String(n)));
+    if (tel === undefined || tel === null || tel === "") return { seccion, tel: [] };
+    return { seccion, tel: (Array.isArray(tel) ? tel : [tel]).map((n) => canonico(String(n))) };
   }
 
   async telefonos(): Promise<string[]> {
-    return enFila(this.cfg.id, () => this.leerGrupo());
+    return enFila(this.cfg.id, async () => (await this.leerGrupo()).tel);
   }
 
   /**
@@ -279,12 +343,15 @@ export class Rut241 {
   async aplicarTelefonos(plan: PlanTelefonos): Promise<ResultadoTelefonos> {
     return enFila(this.cfg.id, async () => {
       const pasos: PasoTelefonos[] = [];
-      const { config, seccion, campo } = this.cfg.grupo;
+      const { config, campo } = this.cfg.grupo;
       let antes: string[] = [];
       let calculo: ListaCalculada | null = null;
       let guardado = false;
       try {
-        antes = await this.leerGrupo();
+        // Se escribe en la MISMA sección que se acaba de leer y comprobar.
+        const leido = await this.leerGrupo();
+        const seccion = leido.seccion;
+        antes = leido.tel;
         pasos.push({ paso: "leer", ok: true, detalle: `${antes.length} números` });
         calculo = calcularLista(antes, plan);
         if (!calculo.cambia) {
@@ -318,7 +385,7 @@ export class Rut241 {
           pasos.push({ paso: "reload", ok: aplicado, detalle: "segundo intento" });
         }
         // 4. Releer y comprobar.
-        const despues = await this.leerGrupo();
+        const despues = (await this.leerGrupo()).tel;
         const cumple = cumplePlan(despues, plan);
         pasos.push({ paso: "releer", ok: cumple.ok, detalle: cumple.ok ? `${despues.length} números` : `faltan ${cumple.faltan.map(enmascarar).join(",")} sobran ${cumple.sobran.map(enmascarar).join(",")}` });
         if (!aplicado) return { ok: false, estado: "parcial", antes, despues, calculo, pasos, codigo: "SIN_APLICAR", mensaje: "La lista se guardó pero el router no confirmó que la aplicara." };
