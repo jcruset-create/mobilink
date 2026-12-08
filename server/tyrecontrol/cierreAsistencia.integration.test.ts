@@ -177,13 +177,17 @@ describe.skipIf(!RUN)("Cierre de asistencia y TyreControl", () => {
   });
 
   /*
-   * Y encendido TAMPOCO. El interruptor deja la infraestructura preparada;
-   * activarlo por error no puede provocar escrituras que nadie ha aprobado.
+   * Y con las llaves encendidas el CIERRE tampoco llama a TyreControl: como
+   * mucho encola, y quien escribe es el worker de la cola, después. El técnico
+   * no espera nunca a TC. (Antes este caso decía «tampoco mueve nada
+   * todavía», de cuando el cierre ni siquiera encolaba.)
    */
-  it("con el flag ENCENDIDO tampoco mueve nada todavía", async () => {
+  it("con las llaves ENCENDIDAS el cierre no llama a TyreControl: solo encola", async () => {
     process.env.TYRE_CONTROL_WRITE_ENABLED = "true";
+    process.env.TYRE_CONTROL_REPAIR_SYNC_ENABLED = "true";
     await cierre.engancheCierreTyreControl(conNeumatico);
     expect(rpcLlamados).toEqual([]);
+    delete process.env.TYRE_CONTROL_REPAIR_SYNC_ENABLED;
   });
 
   it("una asistencia que no existe no revienta el cierre", async () => {

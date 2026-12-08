@@ -1,10 +1,13 @@
 /**
  * Qué pasa con TyreControl cuando una asistencia se da por finalizada.
  *
- * ── Hoy: nada que TC pueda notar ────────────────────────────────────────────
+ * ── Qué hace: resolver y, como mucho, encolar ──────────────────────────────
  *
- * Esta función NO llama a TyreControl. Resuelve el vehículo, monta el sobre que
- * en el futuro se enviaría y lo deja anotado. Ni un RPC, ni un movimiento.
+ * Esta función NO llama a TyreControl. Resuelve el vehículo (con la misma
+ * resolución que la ficha: `contextoVehiculo.ts`), monta el sobre y, si la
+ * asistencia lleva marca de reparación, la empresa viene del mapeo y está en
+ * el despliegue, ENCOLA la reparación. Quien escribe en TC es el worker de la
+ * cola (`outbox.ts`), después, y solo con las dos llaves encendidas.
  *
  * ── Por qué no llama, aunque pudiera ────────────────────────────────────────
  *
@@ -22,13 +25,14 @@
  *     el histórico técnico de un cliente.
  *
  * Así que se construye el sobre —que es lo que permite verificar la resolución
- * con casos reales— y se para ahí.
+ * con casos reales— y solo se encola lo que ya está decidido: la reparación de
+ * un neumático marcada por la oficina. El resto se queda en el sobre.
  */
 
 import db from "../db.ts";
 import { correlacionAsistencia } from "./operaciones.ts";
 import { escrituraHabilitada } from "./conector.ts";
-import { resolverVehiculoDeCliente } from "./vehiculos.ts";
+import { resolverEnContexto } from "./contextoVehiculo.ts";
 import {
   EXPLICACION, empresaEnAlcance, evaluarAptitud, sincronizacionReparacionActiva,
 } from "./reparacion.ts";
@@ -117,13 +121,23 @@ export async function alFinalizarAsistenciaParaTyreControl(
       return { ...base, resolucion: "SIN_MATRICULA", tcEmpresaId: null, tcVehicleId: null, origenEmpresa: null };
     }
 
-    const res = await resolverVehiculoDeCliente(a.plate, base.clienteId, a.tallerId ?? null);
+    // La MISMA resolución que la ficha (contextoVehiculo.ts): lo que la oficina
+    // ve es sobre lo que se escribe. El cierre es un proceso del sistema.
+    const res = await resolverEnContexto({
+      plate: a.plate, clienteId: base.clienteId, tenantId: a.tallerId ?? null, alcance: { tipo: "sistema" },
+    });
 
     if (res.estado === "FOUND") {
       return {
         ...base, resolucion: "FOUND",
         tcEmpresaId: res.vehiculo.empresaId, tcVehicleId: res.vehiculo.tcVehicleId,
         origenEmpresa: res.origenEmpresa,
+      };
+    }
+    if (res.estado === "SIN_MAPEO") {
+      return {
+        ...base, resolucion: "SIN_MAPEO", motivo: res.motivo,
+        tcEmpresaId: null, tcVehicleId: null, origenEmpresa: null,
       };
     }
     if (res.estado === "MAPPING_ERROR") {
