@@ -13,17 +13,20 @@ pg_get_triggerdef y pg_policies).
 
 Qué saca, en este orden: tipos, secuencias, tablas (columnas y NOT NULL),
 funciones, valores por defecto, propiedad de secuencias, restricciones,
-claves ajenas, índices, vistas, triggers, RLS y políticas.
+claves ajenas, índices, vistas, triggers, RLS, políticas, permisos y las
+políticas de storage.objects.
 
 Qué NO saca, a propósito:
   · DATOS: ni una fila.
-  · Permisos (GRANT): en un proyecto Supabase nuevo vienen de los privilegios
-    por defecto de `public`, como en producción.
+  · (Los permisos SÍ los saca desde el 8/12/2026, fase «permisos»: producción
+    no usa los privilegios por defecto de Supabase, y sin ellos staging sería
+    más permisivo que producción.)
   · Trabajos de pg_cron (esquema `cron`) ni la extensión pg_net: en staging no
     debe salir nada solo. Las funciones que llaman a `net.http_*` se crean
     igual (con check_function_bodies = off) pero fallan si se ejecutan.
   · Lo que pertenece a una extensión (postgis, pgcrypto…): se crea la extensión.
-  · Esquemas `auth`, `storage`, `vault`: los trae el proyecto Supabase.
+  · Esquemas `auth`, `storage`, `vault`: los trae el proyecto Supabase (de
+    `storage` solo se sacan las políticas de `objects`).
 
 El fichero NO se sube al repositorio (norma de scripts/staging/README.md): se
 queda en la máquina y se carga en el proyecto de PRUEBAS con
@@ -153,6 +156,56 @@ select 'rls' as fase, c.relname as nombre,
 from pg_class c join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public' and c.relkind in ('r','p') and c.relrowsecurity
 order by 2;"""),
+    ("permisos", f"""
+-- Permisos EXPLÍCITOS de producción para los roles de la API. Producción NO usa
+-- los privilegios por defecto (8/12/2026: 74 tablas sin SELECT para anon, 21
+-- sin SELECT para authenticated, 65 funciones que anon no puede ejecutar):
+-- se quitan los que pone Supabase al crear y se dan exactamente los de prod.
+with roles(rol) as (values ('anon'), ('authenticated'), ('service_role')),
+obj as (
+  select c.oid, 'rel' as k, c.relname as nombre,
+         case when c.relkind = 'S' then 'sequence' else 'table' end as clase,
+         format('public.%I', c.relname) as ref,
+         coalesce(c.relacl, acldefault(case when c.relkind = 'S' then 's' else 'r' end::"char", c.relowner)) as acl
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relkind in ('r','p','v','m','S') and {NO_EXT.format(oid='c.oid')}
+  union all
+  select p.oid, 'fn', p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', 'function',
+         format('public.%I(%s)', p.proname, pg_get_function_identity_arguments(p.oid)),
+         coalesce(p.proacl, acldefault('f', p.proowner))
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.prokind in ('f','p') and {NO_EXT.format(oid='p.oid')}
+),
+concedido as (
+  select o.oid, o.k, case when x.grantee = 0 then 'public' else r.rolname end as rol,
+         string_agg(distinct x.privilege_type, ', ') as privs
+    from obj o cross join lateral aclexplode(o.acl) x
+    left join pg_roles r on r.oid = x.grantee
+   where (x.grantee = 0 or r.rolname in (select rol from roles))
+     -- MAINTAIN (VACUUM/ANALYZE…) solo existe desde Postgres 17 y no cambia lo
+     -- que la API puede leer o escribir: fuera, para que entre en cualquier versión.
+     and x.privilege_type <> 'MAINTAIN'
+   group by 1, 2, 3
+)
+select 'permisos' as fase, o.nombre as nombre,
+  format('revoke all on %s %s from public, anon, authenticated, service_role;', o.clase, o.ref)
+  || coalesce((select string_agg(format(' grant %s on %s %s to %s;', c.privs, o.clase, o.ref, c.rol), '' order by c.rol)
+                 from concedido c where c.oid = o.oid and c.k = o.k), '') as ddl
+from obj o
+order by o.clase, o.nombre;"""),
+    ("storage", """
+-- Políticas de storage.objects (fotos de TyreControl, ToolControl, almacén…):
+-- sin ellas, la web y la APK no pueden subir ni leer ficheros con la sesión
+-- del usuario. Solo la definición; ni un fichero. Idempotentes.
+select 'storage' as fase, p.policyname as nombre,
+  format('create policy %I on storage.objects as %s for %s to %s%s%s',
+    p.policyname, p.permissive, p.cmd,
+    array_to_string(array(select quote_ident(r) from unnest(p.roles) r), ', '),
+    case when p.qual is not null then ' using (' || p.qual || ')' else '' end,
+    case when p.with_check is not null then ' with check (' || p.with_check || ')' else '' end) as ddl
+from pg_policies p
+where p.schemaname = 'storage' and p.tablename = 'objects'
+order by p.policyname;"""),
     ("politicas", """
 select 'politicas' as fase, p.tablename || '.' || p.policyname as nombre,
   format('create policy %I on public.%I as %s for %s to %s%s%s;', p.policyname, p.tablename, p.permissive, p.cmd,
@@ -175,8 +228,15 @@ def main() -> None:
         filas.extend(r)
     # Las claves ajenas van después de todas las demás restricciones.
     orden = ["tipos", "secuencias", "tablas", "funciones", "defectos", "propiedad",
-             "restricciones", "ajenas", "indices", "vistas", "triggers", "rls", "politicas"]
+             "restricciones", "ajenas", "indices", "vistas", "triggers", "rls", "politicas", "permisos", "storage"]
     filas.sort(key=lambda f: orden.index(f["fase"]))
+    # Las políticas de storage se envuelven aquí (no en la consulta, que es de
+    # solo lectura y no admite bloques): no se crean dos veces si ya existen.
+    for f in filas:
+        if f["fase"] == "storage":
+            nombre = f["nombre"].replace("'", "''")
+            f["ddl"] = ("do $b$ begin if not exists (select 1 from pg_policies where schemaname = 'storage' "
+                        f"and tablename = 'objects' and policyname = '{nombre}') then {f['ddl']}; end if; end $b$;")
     with salida.open("w") as f:
         f.write("-- Esquema `public` de producción, reconstruido por el catálogo (solo lectura).\n")
         f.write("-- SIN DATOS. NO se sube al repositorio. Se carga con scripts/staging/restaurar-esquema.sql.\n")

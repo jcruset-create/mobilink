@@ -80,8 +80,10 @@ users to sign up»**, para que nadie más pueda crearse una cuenta en staging.
 
 En Supabase, del proyecto **de pruebas**:
 
-- **Project Settings → API Keys**: la `anon` (pública) y la `service_role`
-  (secreta).
+- **Project Settings → API Keys**: la clave publicable (`sb_publishable_…`) y
+  la secreta (`sb_secret_…`). Las claves nuevas son compatibles: producción
+  usa ya esos dos formatos con el mismo código (comprobado el 8/12/2026); las
+  antiguas `anon`/`service_role` en formato JWT también valen.
 - **Project Settings → Data API**: la *Project URL* (`https://<ref>.supabase.co`).
 - **Connect → Connection string → Session pooler**: la URI, cambiando
   `[YOUR-PASSWORD]` por la contraseña de la base. Tiene que ser el **Session
@@ -92,14 +94,48 @@ variable*, cinco:
 
 | Variable | Valor |
 |---|---|
-| `DATABASE_URL` | la URI del Session pooler |
+| `DATABASE_URL` | la URI del Session pooler (**imprescindible**: sin ella el arranque se para en el primer paso) |
 | `SUPABASE_URL` | la Project URL |
 | `VITE_SUPABASE_URL` | la misma Project URL |
-| `SUPABASE_SERVICE_ROLE_KEY` | la `service_role` |
-| `VITE_SUPABASE_ANON_KEY` | la `anon` |
+| `SUPABASE_SERVICE_ROLE_KEY` | la secreta (`sb_secret_…`) |
+| `VITE_SUPABASE_ANON_KEY` | la publicable (`sb_publishable_…`) |
 
-**Save, rebuild, and deploy** (o *Save* y luego **Manual Deploy → Deploy
-latest commit**).
+`SUPABASE_ANON_KEY`, si la has puesto, sobra (el código no la lee) y no
+molesta.
+
+### 1.3 b Subir el esquema (fichero secreto)
+
+El primer arranque carga el esquema de producción —solo la estructura, sin
+una fila— desde un **fichero secreto** del servicio:
+
+1. Render → **mobilink-staging** → **Environment** → **Secret Files** →
+   *Add Secret File*.
+2. Nombre (exacto): `esquema-produccion.jsonl.gz.b64`.
+3. Contenido: el del fichero que te paso (o el que sale de los dos comandos
+   de §4 «regenerar el fichero secreto»). Si ya había uno con ese nombre,
+   sustitúyelo: el nuevo (8/12/2026) lleva además los **permisos exactos de
+   producción** (1.043 GRANT/REVOKE) y las **24 políticas de Storage**.
+4. *Save Changes*. **No despliegues todavía**: el despliegue va al final,
+   cuando estén los usuarios (§1.2) y lo autorices.
+
+Qué contiene, comprobado al restaurarlo sobre una base vacía que imita un
+proyecto Supabase nuevo: 8.146 de 8.146 sentencias, 0 fallos — 544 tablas,
+295 funciones, 108 disparadores, 345 tablas con RLS, 458 políticas, los
+permisos de anon/authenticated/service_role idénticos a producción y las
+políticas de `storage.objects`.
+
+### 1.3 c Ajustes de autenticación en Supabase
+
+- **Authentication → URL Configuration → Site URL**:
+  `https://mobilink-staging.onrender.com`.
+- **Redirect URLs**: añade `https://mobilink-staging.onrender.com/**`.
+- **Authentication → Sign In / Providers**: «Allow new users to sign up»
+  **desactivado** (§1.2).
+
+No hace falta nada en **Storage**: los 18 buckets (mismos nombres y
+configuración que producción, sin ficheros) los crea el arranque. Si el log
+dijera «no se han podido crear los buckets», créalos a mano en Storage → New
+bucket con los nombres de `scripts/staging/arranque-staging.mjs`.
 
 ### 1.4 Avisarme
 
