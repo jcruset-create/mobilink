@@ -88,19 +88,48 @@ export async function initTyreControlAssist(): Promise<void> {
  */
 export const INDICE_UNICO_COLA = "ihop_tc_correlacion_unica";
 
-export async function asegurarIndiceUnicoCola(): Promise<void> {
-  const estado = await db.query(
-    `SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-      WHERE c.relname = $1`, [INDICE_UNICO_COLA]);
-  if (estado.rows[0]?.indisvalid === true) return;
-  if (estado.rows.length) await db.query(`DROP INDEX CONCURRENTLY IF EXISTS ${INDICE_UNICO_COLA}`);
+/**
+ * Cuánto puede esperar la creación del índice a que terminen las transacciones
+ * abiertas. CONCURRENTLY no bloquea escrituras, pero sí ESPERA a las
+ * transacciones que ya estaban en marcha; una transacción olvidada podría
+ * retener el arranque. Con este límite, si no se consigue, se arranca igual
+ * (la cola conserva la comprobación previa y el cerrojo) y se vuelve a
+ * intentar en el siguiente arranque.
+ */
+function esperaIndiceMs(): number {
+  const v = Number(process.env.TC_INDICE_ESPERA_MS);
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : 15_000;
+}
+
+export type ResultadoIndice = "ya_estaba" | "creado" | "no_creado";
+
+export async function asegurarIndiceUnicoCola(): Promise<ResultadoIndice> {
+  const c = await db.connect();
   try {
-    await db.query(
-      `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ${INDICE_UNICO_COLA}
-         ON integration_operations (operation_type, correlation_id)
-         WHERE operation_type LIKE 'TC\\_%' AND status <> 'CANCELLED'`);
-  } catch (e: unknown) {
-    console.error(`[TyreControl] no se pudo crear ${INDICE_UNICO_COLA}:`, (e as Error)?.message);
-    await db.query(`DROP INDEX CONCURRENTLY IF EXISTS ${INDICE_UNICO_COLA}`).catch(() => {});
+    // Solo para ESTA conexión, que se devuelve al pool como estaba.
+    const espera = esperaIndiceMs();
+    await c.query(`SET lock_timeout = ${espera}`);
+    await c.query(`SET statement_timeout = ${espera * 4}`);
+    const estado = await c.query(
+      `SELECT i.indisvalid FROM pg_class k JOIN pg_index i ON i.indexrelid = k.oid
+        WHERE k.relname = $1`, [INDICE_UNICO_COLA]);
+    if (estado.rows[0]?.indisvalid === true) return "ya_estaba";
+    if (estado.rows.length) await c.query(`DROP INDEX CONCURRENTLY IF EXISTS ${INDICE_UNICO_COLA}`);
+    try {
+      await c.query(
+        `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ${INDICE_UNICO_COLA}
+           ON integration_operations (operation_type, correlation_id)
+           WHERE operation_type LIKE 'TC\\_%' AND status <> 'CANCELLED'`);
+      return "creado";
+    } catch (e: unknown) {
+      console.error(`[TyreControl] no se pudo crear ${INDICE_UNICO_COLA} (se reintentará en el próximo arranque):`,
+        (e as Error)?.message);
+      await c.query(`DROP INDEX CONCURRENTLY IF EXISTS ${INDICE_UNICO_COLA}`).catch(() => {});
+      return "no_creado";
+    }
+  } finally {
+    await c.query("RESET lock_timeout").catch(() => {});
+    await c.query("RESET statement_timeout").catch(() => {});
+    c.release();
   }
 }
