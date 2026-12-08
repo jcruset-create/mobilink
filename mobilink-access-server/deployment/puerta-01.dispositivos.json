@@ -1,5 +1,5 @@
 {
-  "_nota": "Registro de la pasarela para Mobilink Reus · Puerta 01 (RUT241 en LABORATORIO, sin puerta física conectada). Se copia a /etc/mobilink-access/dispositivos.json (root:mobilink-access 0640). SIN SECRETOS: «credenciales» es el NOMBRE de la variable que va en /etc/mobilink-access/secretos.env. «telefonosProtegidos» lleva MARCADORES: la pasarela NO arranca hasta que se sustituyen en el VPS por los números administrativos reales que ya tiene el router (o se deja la lista vacía []). Esos números no se suben al repositorio. «host» se resuelve por /etc/hosts a 192.168.255.6 y tiene que caer dentro de «redesPermitidas». «etapa: laboratorio»: la pasarela sólo acepta órdenes del personal (admin) y de la línea de órdenes del VPS; pasar a producción exige cambiarlo aquí Y en el panel de Mobilink, con autorización.",
+  "_nota": "Registro de la pasarela para Mobilink Reus · Puerta 01 (RUT241 en LABORATORIO, sin puerta física conectada). Se copia a /etc/mobilink-access/dispositivos.json (root:mobilink-access 0640). SIN SECRETOS: «credenciales» es el NOMBRE de la variable que va en /etc/mobilink-access/secretos.env. «telefonosProtegidos» lleva MARCADORES: la pasarela NO arranca hasta que se sustituyen en el VPS por los números administrativos reales que ya tiene el router (o se deja la lista vacía []). Esos números no se suben al repositorio. Van ENTRE COMILLAS, también el número corto corporativo de 5 cifras que tiene el grupo «Puerta» («numerosCortos» admite cortos de 5 cifras y de ninguna otra longitud). «host» se resuelve por /etc/hosts a 192.168.255.6 y tiene que caer dentro de «redesPermitidas». «etapa: laboratorio»: la pasarela sólo acepta órdenes del personal (admin) y de la línea de órdenes del VPS; pasar a producción exige cambiarlo aquí Y en el panel de Mobilink, con autorización.",
   "dispositivos": [
     {
       "clave": "reus-puerta-01",
@@ -26,6 +26,9 @@
         "<TELEFONO_PROTEGIDO_1>",
         "<TELEFONO_PROTEGIDO_2>"
       ],
+      "numerosCortos": {
+        "cifras": [5]
+      },
       "redesPermitidas": [
         "192.168.255.0/24"
       ],

@@ -40,7 +40,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Rut241 } from "../../mobilink-access-server/src/adapters/teltonika/rut241.ts";
-import { validarRegistro } from "../../mobilink-access-server/src/config/config.ts";
+import { opcionesFormato, validarRegistro } from "../../mobilink-access-server/src/config/config.ts";
 import { crearPasarela, type Pasarela } from "../../mobilink-access-server/src/servidor.ts";
 import { Rut241Simulado } from "../../mobilink-access-server/src/simulator/rut241-simulado.ts";
 import { certificadoDePrueba } from "../../mobilink-access-server/tests/certificados.ts";
@@ -143,6 +143,8 @@ async function arrancarPasarela() {
         listaVacia: "borrar_opcion",
         // En el VPS sólo está protegido el primero: el resto lo protege Mobilink al importarlos.
         telefonosProtegidos: ["600000001"],
+        // La centralita del router (20999) es un corto corporativo de 5 cifras.
+        numerosCortos: { cifras: [5] },
         // En la pasarela también: si no, sólo abre el personal (segunda llave del laboratorio).
         etapa: "produccion",
       },
@@ -152,7 +154,7 @@ async function arrancarPasarela() {
   const d = registro.dispositivos[0]!;
   const rut = new Rut241({
     id: d.clave, nombre: d.nombre, host: "127.0.0.1", puerto: router.puerto, certificadoPem: CERT.certificado, huellaSha256: CERT.huella,
-    salida: "dout1", grupo: d.grupo, formato: d.formato, listaVacia: d.listaVacia,
+    salida: "dout1", grupo: d.grupo, formato: opcionesFormato(d), listaVacia: d.listaVacia,
     credenciales: () => ({ usuario: "mobilink-api", contrasena: "contrasena-de-prueba" }),
   });
   pasarela = crearPasarela({ modo: "simulacion", host: "127.0.0.1", puerto: 0, secretos: [SECRETO_PASARELA], carpetaDatos: datosPasarela, registro, margenFirmaMs: 60_000, redesPermitidas: [], conexionLibreMs: 4_000 }, new Map([[d.clave, rut]]));
@@ -593,4 +595,22 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     const ajena = await api("/access-incidents", otra);
     expect(ajena.status === 403 || (ajena.status === 200 && ajena.body.length === 0)).toBe(true);
   }, 20_000);
+
+  it("14 · un corto de una longitud que el dispositivo no admite: la sincronización falla diciendo por qué, el router no cambia y el corto corporativo sigue", async () => {
+    await contratoActivo(ana.id);
+    await telefonoCliente(ana.id, TEL_ANA);
+    const v = (await ok(api(`/devices/${dispositivo.id}/phones`, admin, { method: "POST", body: { phone: "2012", kind: "protected", label: "Extensión", shortVerified: true } }), 201)) as { registered: { id: string; phone: string }[] };
+    await sincronizar();
+    const s = await sync();
+    expect(s.status).not.toBe("synced");
+    expect(String(s.error)).toMatch(/números cortos de 5 cifras/);
+    expect(router.telefonos).toEqual(ADMIN_ROUTER);
+    // Se corrige en Mobilink (baja del registro): vuelve a sincronizar y el corto de 5 cifras sigue en el router.
+    const ext = v.registered.find((r) => r.phone === "2012")!;
+    await ok(api(`/devices/${dispositivo.id}/phones/${ext.id}/remove`, admin, { method: "POST", body: { reason: "Longitud equivocada" } }));
+    await sincronizar();
+    expect(await sync()).toMatchObject({ status: "synced", pending_removals: [] });
+    expect(router.telefonos).toEqual([...ADMIN_ROUTER, "611222333"]);
+    expect(router.telefonos).toContain("20999");
+  });
 });

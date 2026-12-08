@@ -49,6 +49,7 @@ const registro = () =>
         formato: { formato: "es_nacional", extranjeros: "rechazar" },
         listaVacia: "borrar_opcion",
         telefonosProtegidos: ADMIN,
+        numerosCortos: { cifras: [5] },
         etapa: "produccion",
       },
     ],
@@ -105,7 +106,7 @@ describe("pasarela · firma", () => {
     const r = await fetch(`${base}/health`);
     const j = (await r.json()) as Record<string, unknown>;
     expect(r.status).toBe(200);
-    expect(j).toEqual({ modo: "simulacion", ok: true, version: "1.0.0" });
+    expect(j).toEqual({ modo: "simulacion", ok: true, version: "1.1.0" });
   });
 
   it("sin firma, con otra clave, con el reloj desfasado o repetida: 401", async () => {
@@ -208,6 +209,28 @@ describe("pasarela · teléfonos", () => {
     expect(sim.telefonos).toEqual(ADMIN);
     const mal = await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: ["30777"], quitar: [], protegidos: [] });
     expect(mal).toMatchObject({ status: 422, body: { codigo: "TELEFONO_NO_VALIDO" } });
+    expect(sim.telefonos).toEqual(ADMIN);
+  });
+
+  it("un corto de una longitud que el dispositivo no admite no llega al router, venga como venga", async () => {
+    for (const plan of [{ protegidos: ["3077"] }, { quitar: ["307770"] }, { asegurar: ["30777"] }]) {
+      const r = await llamar("POST", "/devices/reus-puerta-01/sync", plan);
+      expect(r, JSON.stringify(plan)).toMatchObject({ status: 422, body: { codigo: "TELEFONO_NO_VALIDO" } });
+    }
+    expect(sim.llamadas.filter((l) => l.operacion === "uci.set")).toHaveLength(0);
+    expect(sim.telefonos).toEqual(ADMIN);
+  });
+
+  it("el corto corporativo del registro del VPS no se quita aunque la app lo pida", async () => {
+    const r = await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: [], quitar: ["20999"], protegidos: [] });
+    expect(r.body).toMatchObject({ ok: true, protegidosRespetados: ["20999"], quitados: [] });
+    expect(sim.telefonos).toEqual(ADMIN);
+  });
+
+  it("una baja quita el número aunque alguien lo apuntara a mano en el router con +34", async () => {
+    sim.telefonos = [...ADMIN, "+34633333333"];
+    const r = await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: [], quitar: ["+34633333333"], protegidos: [] });
+    expect(r.body).toMatchObject({ ok: true, estado: "completado", quitados: ["+34633333333"] });
     expect(sim.telefonos).toEqual(ADMIN);
   });
 
@@ -324,14 +347,41 @@ describe("pasarela · registro de dispositivos", () => {
     expect(con((r) => (r.dispositivos[0].etapa = "pruebas"))).toThrow(/etapa/);
     expect(con((r) => (r.dispositivos[0].grupo.seccion = "auto"))).not.toThrow();
     expect(con((r) => (r.dispositivos[0].telefonosProtegidos = ["<TELEFONO_PROTEGIDO_1>"]))).toThrow(/marcador sin rellenar/);
-    expect(con((r) => (r.dispositivos[0].telefonosProtegidos = ["600 000 000", "+34600000001", "1234"]))).not.toThrow();
+    expect(con((r) => (r.dispositivos[0].telefonosProtegidos = ["600 000 000", "+34600000001", "12345"]))).not.toThrow();
+  });
+
+  it("números cortos corporativos en el registro: sólo con «numerosCortos», de esa longitud, y con un error que dice qué entrada falla", () => {
+    const base = JSON.parse(JSON.stringify(registro()));
+    const validar = (f: (d: Record<string, unknown>) => void) => {
+      const r = JSON.parse(JSON.stringify(base));
+      f(r.dispositivos[0]);
+      return () => validarRegistro(r);
+    };
+    // Sin declararlo, el dispositivo no admite ningún corto, y el mensaje no enseña el número entero.
+    const sinDeclarar = validar((d) => { delete d.numerosCortos; d.telefonosProtegidos = ["600000001", "12345"]; });
+    expect(sinDeclarar).toThrow(/entrada 2 \(\*\*\*345\): el número es un número corto y este dispositivo no admite números cortos/);
+    expect(sinDeclarar).not.toThrow(/12345/);
+    // Declarado de 5 cifras: el de 5 vale; uno de 4, o un móvil con una cifra de menos, no.
+    expect(validar((d) => (d.telefonosProtegidos = ["12345"]))).not.toThrow();
+    expect(validar((d) => (d.telefonosProtegidos = ["1234"]))).toThrow(/sólo admite números cortos de 5 cifras/);
+    expect(validar((d) => (d.telefonosProtegidos = ["61122233"]))).toThrow(/8 cifras/);
+    expect(validar((d) => (d.telefonosProtegidos = ["+34 545 773 317"]))).toThrow(/no es un teléfono español válido/);
+    // Escrito como número JSON (sin comillas): se dice exactamente eso.
+    expect(validar((d) => (d.telefonosProtegidos = ["600000001", 12345]))).toThrow(/entrada 2 está escrita como número, sin comillas/);
+    expect(validar((d) => (d.telefonosProtegidos = ["611-222-333"]))).toThrow(/sólo puede llevar cifras, espacios y un «\+» delante/);
+    // La declaración tiene que ser válida, y la forma antigua no se acepta en silencio.
+    for (const mala of [{ cifras: [] }, { cifras: [2] }, { cifras: [9] }, { cifras: [5, 5] }, { cifras: ["5"] }, [5], null]) {
+      expect(validar((d) => (d.numerosCortos = mala)), JSON.stringify(mala)).toThrow(/numerosCortos tiene que ser/);
+    }
+    expect(validar((d) => ((d.formato as Record<string, unknown>).permitirCortos = true))).toThrow(/ya no van en «formato»/);
+    expect(validar((d) => ((d.formato as Record<string, unknown>).extranjeros = "a_ver"))).toThrow(/extranjeros/);
   });
 
   it("el registro de Puerta 01 que se entrega es válido salvo sus marcadores, y va en laboratorio", () => {
     const fichero = path.join(import.meta.dirname, "../deployment/puerta-01.dispositivos.json");
     const r = JSON.parse(fs.readFileSync(fichero, "utf8"));
     const d = r.dispositivos[0];
-    expect(d).toMatchObject({ clave: "reus-puerta-01", host: "Teltonika209727BE89D0", certificado: "/etc/mobilink/certs/rut241-puerta01.pem", etapa: "laboratorio", grupo: { nombre: "Puerta", seccion: "auto" }, redesPermitidas: ["192.168.255.0/24"] });
+    expect(d).toMatchObject({ clave: "reus-puerta-01", host: "Teltonika209727BE89D0", certificado: "/etc/mobilink/certs/rut241-puerta01.pem", etapa: "laboratorio", grupo: { nombre: "Puerta", seccion: "auto" }, redesPermitidas: ["192.168.255.0/24"], numerosCortos: { cifras: [5] } });
     expect(d.huellaSha256).toBe("ED:F9:18:68:73:48:7B:5D:CF:40:9D:15:E0:C9:9C:0E:80:40:99:AA:BF:44:E4:7A:EC:4C:49:B3:BA:B0:3B:7F");
     expect(r.puertas[0]).toMatchObject({ clave: "reus-principal", dispositivo: "reus-puerta-01", salida: "dout1", impulsoMs: 2000 });
     // Con los marcadores tal cual, NO arranca (no se manda un marcador al router)…
@@ -340,6 +390,9 @@ describe("pasarela · registro de dispositivos", () => {
     expect(JSON.stringify(d.telefonosProtegidos)).not.toMatch(/\d{6,}/);
     // Rellenados en el VPS, es válido.
     d.telefonosProtegidos = [];
+    expect(() => validarRegistro(r)).not.toThrow();
+    // Con un móvil y el corto corporativo de 5 cifras (números de prueba), también.
+    d.telefonosProtegidos = ["+34 600 000 001", "20999"];
     expect(() => validarRegistro(r)).not.toThrow();
   });
 });

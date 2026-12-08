@@ -58,3 +58,11 @@ En **Gestionar teléfonos**:
 - **Calculados:** los de los contratos, autorizados y accesos temporales vigentes. Se añaden y se quitan solos (en producción).
 
 Dar de baja un número no lo quita del router salvo que se pida expresamente. Ni así se quita si un contrato o acceso vigente lo justifica.
+
+### Números cortos corporativos
+
+Un número corto (de 3 a 8 cifras, por ejemplo una extensión de centralita de 5 cifras) se registra como **protegido** marcando «Número corto verificado». Nunca es el acceso de un cliente.
+
+La pasarela solo admite los cortos que el registro del VPS declara para ese equipo (`numerosCortos`, por ejemplo `{"cifras": [5]}`). Si en Mobilink se registra un corto de otra longitud, la sincronización de ese dispositivo **se para** y el error lo dice («este dispositivo sólo admite números cortos de 5 cifras»). Hasta que se corrija no se aplica ningún cambio, tampoco las bajas, así que hay que corregirlo enseguida: darlo de baja en Mobilink si está mal escrito, o pedir que se declare esa longitud en el VPS si es correcto.
+
+Una baja quita el número aunque el router lo tenga apuntado de otra forma (con `+34`, con `0034` o sin prefijo). Un número protegido está protegido en cualquiera de sus formas.

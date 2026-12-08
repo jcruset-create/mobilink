@@ -19,7 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { SECCION_VALIDA, type ConfigRut241, type GrupoTelefonos } from "../adapters/teltonika/rut241.ts";
 import { redesValidas } from "../adapters/teltonika/transporte.ts";
-import type { OpcionesFormato } from "../adapters/teltonika/telefonos.ts";
+import { enmascarar, formatoEquipo, TelefonoNoValido, type FormatoTelefono, type OpcionesFormato, type PoliticaExtranjeros } from "../adapters/teltonika/telefonos.ts";
 
 export type Modo = "simulacion" | "real";
 
@@ -36,10 +36,16 @@ export type Dispositivo = {
   /** NOMBRE de la variable de entorno con {"usuario","contrasena"}. */
   credenciales: string;
   grupo: GrupoTelefonos;
-  formato: OpcionesFormato;
+  formato: { formato: FormatoTelefono; extranjeros?: PoliticaExtranjeros };
   listaVacia: "borrar_opcion" | "lista_vacia";
   /** Teléfonos que nunca se quitan (accesos administrativos). Datos de operación, no código. */
   telefonosProtegidos: string[];
+  /**
+   * Números cortos corporativos que admite este router (p. ej. una extensión
+   * de 5 cifras autorizada en el grupo): `{ "cifras": [5] }`. Sin esto, el
+   * dispositivo no admite ninguno. Con esto, sólo de esas longitudes.
+   */
+  numerosCortos?: { cifras: number[] };
   /**
    * Redes (CIDR) a las que tiene que resolver `host`. Si no se da, vale
    * `PASARELA_REDES_PERMITIDAS`. Evita que un /etc/hosts o un DNS cambiados
@@ -80,6 +86,49 @@ export class ErrorConfig extends Error {
 const CLAVE = /^[a-z0-9][a-z0-9-]{1,62}$/;
 const VARIABLE = /^[A-Z][A-Z0-9_]{2,80}$/;
 
+/** Opciones de formato del dispositivo, con sus números cortos. */
+export function opcionesFormato(d: Pick<Dispositivo, "formato" | "numerosCortos">): OpcionesFormato {
+  return {
+    formato: d.formato.formato,
+    ...(d.formato.extranjeros ? { extranjeros: d.formato.extranjeros } : {}),
+    cortos: d.numerosCortos?.cifras ?? [],
+  };
+}
+
+/** Los protegidos del registro, en el formato en que los tiene el router. */
+export function protegidosDelRegistro(d: Dispositivo): string[] {
+  return d.telefonosProtegidos.map((n) => formatoEquipo(n, opcionesFormato(d)));
+}
+
+/**
+ * Cada protegido se comprueba AL ARRANCAR, con las mismas reglas que se usan
+ * al escribir en el router: un error aquí sale en `diagnostico config`, no a
+ * mitad de una sincronización. Los mensajes dicen la posición y el motivo,
+ * pero no el número entero (va a registros).
+ */
+function validarProtegidos(d: Dispositivo, donde: string) {
+  const o = opcionesFormato(d);
+  (d.telefonosProtegidos as unknown[]).forEach((t, i) => {
+    const pos = `telefonosProtegidos, entrada ${i + 1}`;
+    if (typeof t === "number") {
+      throw new ErrorConfig(`${donde}: ${pos} está escrita como número, sin comillas. Escríbela entre comillas ("…"): sin ellas se pierden los ceros y el «+».`);
+    }
+    // Un marcador sin rellenar («<TELEFONO_PROTEGIDO_1>») no puede llegar nunca al router.
+    if (typeof t !== "string" || /[<>]|[A-Z_]{4,}/.test(t)) {
+      throw new ErrorConfig(`${donde}: ${pos} no es un número (¿un marcador sin rellenar?). Pon los números reales en el VPS o deja la lista vacía.`);
+    }
+    if (!/^\+?[0-9 ]{3,20}$/.test(t.trim())) {
+      throw new ErrorConfig(`${donde}: ${pos} (${enmascarar(t)}) sólo puede llevar cifras, espacios y un «+» delante.`);
+    }
+    try {
+      formatoEquipo(t, o);
+    } catch (e) {
+      if (!(e instanceof TelefonoNoValido)) throw e;
+      throw new ErrorConfig(`${donde}: ${pos} (${enmascarar(t)}): ${e.message.replaceAll(`«${t}»`, "el número")}`);
+    }
+  });
+}
+
 /** Valida el registro: mejor no arrancar que arrancar con una puerta mal apuntada. */
 export function validarRegistro(r: unknown): Registro {
   const reg = r as Partial<Registro> | null;
@@ -101,13 +150,17 @@ export function validarRegistro(r: unknown): Registro {
     if (!["es_nacional", "e164"].includes(d.formato?.formato)) throw new ErrorConfig(`${donde}: formato de teléfono no válido.`);
     if (d.etapa !== undefined && !["laboratorio", "produccion"].includes(d.etapa)) throw new ErrorConfig(`${donde}: etapa tiene que ser «laboratorio» o «produccion».`);
     if (!["borrar_opcion", "lista_vacia"].includes(d.listaVacia)) throw new ErrorConfig(`${donde}: listaVacia no válida.`);
-    if (!Array.isArray(d.telefonosProtegidos)) throw new ErrorConfig(`${donde}: telefonosProtegidos tiene que ser una lista (puede estar vacía).`);
-    for (const t of d.telefonosProtegidos) {
-      // Un marcador sin rellenar («<TELEFONO_PROTEGIDO_1>») no puede llegar nunca al router.
-      if (typeof t !== "string" || !/^\+?[0-9 ]{3,20}$/.test(t.trim())) {
-        throw new ErrorConfig(`${donde}: telefonosProtegidos tiene una entrada que no es un número (¿un marcador sin rellenar?). Pon los números reales en el VPS o deja la lista vacía.`);
+    const f = d.formato as unknown as Record<string, unknown>;
+    if ("permitirCortos" in f || "cortos" in f) throw new ErrorConfig(`${donde}: los números cortos ya no van en «formato»: decláralos en «numerosCortos» (p. ej. {"cifras": [5]}).`);
+    if (f.extranjeros !== undefined && !["rechazar", "e164"].includes(String(f.extranjeros))) throw new ErrorConfig(`${donde}: formato.extranjeros tiene que ser «rechazar» o «e164».`);
+    if (d.numerosCortos !== undefined) {
+      const c = (d.numerosCortos as { cifras?: unknown } | null)?.cifras;
+      if (!Array.isArray(c) || !c.length || c.length > 6 || new Set(c).size !== c.length || !c.every((n) => Number.isInteger(n) && n >= 3 && n <= 8)) {
+        throw new ErrorConfig(`${donde}: numerosCortos tiene que ser {"cifras": [5]}: longitudes entre 3 y 8, sin repetir.`);
       }
     }
+    if (!Array.isArray(d.telefonosProtegidos)) throw new ErrorConfig(`${donde}: telefonosProtegidos tiene que ser una lista (puede estar vacía).`);
+    validarProtegidos(d, donde);
   }
   const puertas = new Set<string>();
   for (const p of reg.puertas) {
@@ -191,7 +244,7 @@ export function configAdaptador(
     certificadoPem: extra.certificadoPem ?? fs.readFileSync(d.certificado, "utf8"),
     huellaSha256: d.huellaSha256,
     grupo: d.grupo,
-    formato: d.formato,
+    formato: opcionesFormato(d),
     listaVacia: d.listaVacia,
     credenciales: credencialesDe(d.credenciales, env),
   };

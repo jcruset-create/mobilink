@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aE164, calcularLista, cumplePlan, enmascarar, formatoEquipo, TelefonoNoValido } from "../src/adapters/teltonika/telefonos.ts";
+import { aE164, calcularLista, claveComparacion, cumplePlan, enmascarar, formatoEquipo, TelefonoNoValido } from "../src/adapters/teltonika/telefonos.ts";
 
 const ES = { formato: "es_nacional" as const };
 
@@ -11,9 +11,22 @@ describe("teléfonos · formato del RUT241 con Orange (sin +34)", () => {
     expect(formatoEquipo("977000111", ES)).toBe("977000111");
   });
 
-  it("número corto de centralita: sólo si un administrador lo ha verificado", () => {
-    expect(() => formatoEquipo("20999", ES)).toThrow(TelefonoNoValido);
-    expect(formatoEquipo("20999", { ...ES, permitirCortos: true })).toBe("20999");
+  it("número corto corporativo: sólo si el dispositivo admite esa longitud", () => {
+    expect(() => formatoEquipo("20999", ES)).toThrow(/no admite números cortos/);
+    expect(formatoEquipo("20999", { ...ES, cortos: [5] })).toBe("20999");
+    expect(formatoEquipo(" 20 999 ", { ...ES, cortos: [5] })).toBe("20999");
+    expect(formatoEquipo("20999", { formato: "e164", cortos: [5] })).toBe("20999");
+    expect(() => formatoEquipo("2099", { ...ES, cortos: [5] })).toThrow(/sólo admite números cortos de 5 cifras/);
+    expect(formatoEquipo("2099", { ...ES, cortos: [4, 5] })).toBe("2099");
+  });
+
+  it("admitir cortos de 5 cifras no debilita los nacionales: con una cifra de más o de menos, no pasa", () => {
+    const C = { ...ES, cortos: [5] };
+    for (const malo of ["61122233", "6112223", "6112223334", "+34 61122233", "+34 12345", "512345678", "0034 12345"]) {
+      expect(() => formatoEquipo(malo, C), malo).toThrow(TelefonoNoValido);
+    }
+    expect(formatoEquipo("+34 611 222 333", C)).toBe("611222333");
+    expect(formatoEquipo("977000111", C)).toBe("977000111");
   });
 
   it("no recorta a ciegas los números de otros países", () => {
@@ -72,6 +85,37 @@ describe("teléfonos · lista final del grupo", () => {
     const r = calcularLista(["611111111"], { asegurar: ["611111111"], quitar: ["611111111"], protegidos: [] });
     expect(r.final).toEqual(["611111111"]);
     expect(r.cambia).toBe(false);
+  });
+
+  it("una baja quita el NÚMERO aunque el equipo lo tenga escrito de otra forma (+34…, 0034…)", () => {
+    const plan = { asegurar: [], quitar: ["611111111", "622222222"], protegidos: ["600000001"] };
+    const r = calcularLista(["600000001", "+34611111111", "0034 622 222 222"], plan);
+    expect(r.final).toEqual(["600000001"]);
+    expect(r.quitados).toEqual(["+34611111111", "0034622222222"]);
+    expect(r.desconocidos).toEqual([]);
+    // Y la comprobación posterior no da por bueno un router que aún lo tiene con +34.
+    expect(cumplePlan(["600000001", "+34611111111"], plan)).toMatchObject({ ok: false, sobran: ["+34611111111"] });
+    expect(cumplePlan(["600000001"], plan).ok).toBe(true);
+  });
+
+  it("un protegido está protegido en cualquiera de sus formas; el corto corporativo, también", () => {
+    const r = calcularLista(["+34600000001", "20999", "611111111"], { asegurar: [], quitar: ["+34 600 000 001", "20999", "611111111"], protegidos: ["600000001", "20999"] });
+    expect(r.quitados).toEqual(["611111111"]);
+    expect(r.final).toContain("+34600000001");
+    expect(r.final).toContain("20999");
+    expect(r.protegidosRespetados).toEqual(["+34600000001", "20999"]);
+  });
+
+  it("un corto que no está protegido sólo sale si se pide quitar ESE número", () => {
+    expect(calcularLista(["600000001", "20999"], { asegurar: ["611111111"], quitar: [], protegidos: ["600000001"] })).toMatchObject({ quitados: [], desconocidos: ["20999"] });
+    expect(calcularLista(["600000001", "20999"], { asegurar: [], quitar: ["2099", "209990"], protegidos: ["600000001"] }).final).toEqual(["600000001", "20999"]);
+    expect(calcularLista(["600000001", "20999"], { asegurar: [], quitar: ["20999"], protegidos: ["600000001"] }).final).toEqual(["600000001"]);
+  });
+
+  it("claveComparacion: el mismo número, se escriba como se escriba", () => {
+    expect(new Set(["611222333", "+34611222333", "0034 611 222 333", "+34 611-222-333"].map(claveComparacion)).size).toBe(1);
+    expect(claveComparacion("20999")).toBe("20999");
+    expect(claveComparacion("no es un número")).toBe("noesunnúmero");
   });
 
   it("sin cambios no hay nada que escribir", () => {
