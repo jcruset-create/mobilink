@@ -46,22 +46,32 @@ producción, no crear proyectos. **Ninguna clave se escribe en el chat.**
    - una contraseña de base fuerte, guardada en tu gestor de contraseñas.
 4. Espera a que diga *Project is ready* (1–2 minutos).
 
-### 1.2 Supabase: los tres usuarios de prueba
+### 1.2 Supabase: los cinco usuarios de prueba
 
-**Authentication → Users → Add user → Create new user**, tres veces, con
+**Authentication → Users → Add user → Create new user**, cinco veces, con
 «Auto Confirm User» marcado:
 
-| Correo (exacto) | Usuario para entrar | Qué es |
-|---|---|---|
-| `admin.staging@usuarios.sea` | `admin.staging` | Superadministrador **solo de staging** |
-| `operador.assist@usuarios.sea` | `operador.assist` | Supervisor del panel, con taller fijo «PRUEBAS Taller Norte» |
-| `operador.central@usuarios.sea` | `operador.central` | Operador de Central, solo «PRUEBAS Central A» |
+| Correo (exacto) | Usuario para entrar | Perfil | Qué es |
+|---|---|---|---|
+| `admin.staging@usuarios.sea` | `admin.staging` | Administración | Superadministrador **solo de staging** (y superadmin de TyreControl) |
+| `oficina.staging@usuarios.sea` | `oficina.staging` | **Oficina** | Admin del panel de Assist (ve todos los talleres) y administrador de TyreControl de MOBILINK TEST. No es superadmin |
+| `operador.assist@usuarios.sea` | `operador.assist` | **Taller** | Supervisor del panel con taller fijo «PRUEBAS Taller Norte»: solo ve lo suyo |
+| `operador.central@usuarios.sea` | `operador.central` | **Central** | Operador de Central, solo «PRUEBAS Central A» |
+| `tecnico.tc@usuarios.sea` | `PRUEBAS Técnico TC` (en la tablet) | **Técnico TyreControl** | Operario de la APK de TyreControl, solo MOBILINK TEST |
 
-**La contraseña** es la que elijas **seguida de `#SEA`**. Por ejemplo, si
+Los técnicos de **Assist** (APK) no son usuarios de Supabase: entran con su
+nombre y su código de operario (§7).
+
+**La contraseña** de los cuatro primeros es la que elijas **seguida de `#SEA`**. Por ejemplo, si
 quieres entrar con `Prueba-2026`, en Supabase escribes `Prueba-2026#SEA`. El
 acceso de Mobilink añade ese sufijo por su cuenta (`claveInterna`), así que
 en la pantalla de acceso se escribe **sin** él. Usa contraseñas distintas de
 las de producción.
+
+**`tecnico.tc` es distinto**: en la tablet de TyreControl se entra con un
+**PIN**. Si el PIN tiene menos de 6 cifras, en Supabase la contraseña es el
+PIN **seguido de `#TC`** (PIN `4321` → `4321#TC`); con 6 o más, el PIN tal
+cual (`server/tyrecontrol/pinApk.ts`).
 
 Recomendado: **Authentication → Sign In / Providers → desactiva «Allow new
 users to sign up»**, para que nadie más pueda crearse una cuenta en staging.
@@ -296,7 +306,44 @@ alternativas son:
   - Los enlaces salen con `DRIVER_URL_PUBLICA=https://mobilink-staging.onrender.com`.
   - Envío real **apagado** (`DRIVER_ENVIO_REAL` sin definir).
 
+- **TyreControl · MOBILINK TEST** (`semilla-tyrecontrol-staging.sql`):
+  - empresa «MOBILINK TEST» con su base «MOBILINK TEST · Base Pruebas»;
+  - tipos «Tractora 4x2» (2 + 4 gemelas) y «Semirremolque 3 ejes» (2 + 2 + 2);
+  - tractoras `1111TST` y `2222TST`, semirremolques `R1111TST` y
+    `R2222TST`, con un neumático montado en cada posición (24 en total,
+    Continental y Michelin, uno por debajo de 5 mm para ver avisos);
+  - `3333TST` existe en MOBILINK TEST **y** en la flota sintética: sirve para
+    probar la matrícula ambigua;
+  - `9999TST` **no** existe en TyreControl: vehículo no registrado;
+  - cliente de facturación de Assist «MOBILINK TEST» **mapeado** a la
+    empresa (en los dos talleres y sin taller);
+  - asistencias de MOBILINK TEST en el taller Norte: `1111TST` con el
+    remolque `R1111TST` (en el punto), `2222TST` (asignada), `9999TST`
+    (pendiente, no registrado) y una finalizada **que no es de neumáticos**;
+  - una asistencia de `3333TST` con un cliente sin mapeo (ambigua).
+- **Escritura en TyreControl apagada**: ni `TYRE_CONTROL_*` ni
+  `TC_SERVICE_USER_*` están definidas en staging. Se encienden solo cuando
+  toque probar la sincronización, con autorización.
+
 ## 8. Guía para probar desde el iPhone y el Android
+
+**Qué funciona hoy desde el móvil y qué no**:
+
+| Qué | Android | iPhone | Ordenador |
+|---|---|---|---|
+| Panel (Assist, Central, TyreControl web), en el navegador | Sí (Chrome) | Sí (Safari) | Sí |
+| Portal del conductor (Mobilink Driver) | Sí | Sí | Sí |
+| **APK de Assist, Taller, Lite y TyreControl** | **No todavía** | **No todavía** | — |
+
+Las apps nativas tienen la dirección de **producción** fija en el código
+(`flutter_app/lib/config.dart`, `tyrecontrol_app/lib/config.dart`…). Una APK
+instalada desde la tienda o desde TestFlight habla siempre con producción,
+**nunca** con staging. Para probarlas contra staging hace falta una
+compilación de pruebas (propuesta en el informe de Fase 0: dirección
+configurable al compilar, igual a producción por defecto, y una APK Android
+de pruebas instalable aparte). **No uses las apps nativas para las pruebas de
+staging hasta que exista esa compilación.**
+
 
 Los 26 casos están en `docs/mobilink-driver-piloto.md` §4. Aquí, los flujos
 que quieres hacer tú, en staging.
@@ -369,3 +416,33 @@ por superada hasta que la hayas hecho tú.**
   tras una semana sin uso.
 - **Borrar**: borrar el servicio en Render y el proyecto en Supabase.
   Producción no se ve afectada en ningún caso.
+
+## 10. TyreControl + Assist en staging (Fase 0)
+
+La rama `staging` lleva, además de lo anterior, la Fase 0 de la integración:
+#894 (ya en producción), #895 (cola robusta) y #897 (aislamiento). Todo en el
+navegador; la escritura en TyreControl sigue apagada.
+
+**Ficha TC en la asistencia** (como `oficina.staging`):
+
+1. Asistencias → abrir la de `1111TST` (MOBILINK TEST): sale la tarjeta
+   🛞 TyreControl con la tractora, 6 ruedas montadas y la profundidad mínima.
+2. La de `9999TST`: no sale tarjeta (no está en TyreControl).
+3. La de `3333TST` (cliente sin mapeo): como oficina, «Esa matrícula está en
+   2 empresas de TyreControl».
+
+**Aislamiento** (como `operador.assist`, taller fijo Norte):
+
+1. La de `1111TST`: ve la ficha (su cliente está mapeado).
+2. La de `3333TST`: «El cliente no tiene asignada una empresa de
+   TyreControl», **nunca** vehículos de otra empresa.
+3. Una asistencia del taller Sur (`0000PRC`): no la ve.
+
+**Mapeo** (como `oficina.staging`): Asistencias → Clientes → «MOBILINK TEST»
+→ TyreControl: aparece mapeado a «MOBILINK TEST».
+
+**TyreControl web** (como `oficina.staging` o `admin.staging`): TyreControl →
+Vehículos → `1111TST`, `R1111TST`: plano con las ruedas montadas.
+
+**Seguimiento público**: el enlace de seguimiento de la asistencia de
+`1111TST` no muestra ningún dato de TyreControl.

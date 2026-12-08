@@ -14,7 +14,8 @@
  *      restaurar-esquema.mjs, que además marca la base como de pruebas.
  *   4. Siembra los datos ficticios (idempotente): el catálogo de TyreControl
  *      (semilla-staging.sql) y los de Assist, Central y los usuarios
- *      (semilla-mobilink-staging.sql).
+ *      (semilla-mobilink-staging.sql) y la empresa MOBILINK TEST de TyreControl
+ *      (semilla-tyrecontrol-staging.sql).
  * Si algo falla, el servicio NO arranca: mejor caído que a medias.
  */
 
@@ -68,7 +69,7 @@ const db2 = new pg.Client({ connectionString: url, ssl });
 await db2.connect();
 const marca = (await db2.query(`select coalesce(current_setting('mobilink.entorno', true), '') as m`)).rows[0].m;
 if (marca !== "pruebas") parar("La base no está marcada como de pruebas: no se siembra ni se arranca.");
-for (const f of ["semilla-staging.sql", "semilla-mobilink-staging.sql"]) {
+for (const f of ["semilla-staging.sql", "semilla-mobilink-staging.sql", "semilla-tyrecontrol-staging.sql"]) {
   // Sin las líneas de psql (\set …): aquí se ejecuta con el driver.
   const sql = readFileSync(path.join(AQUI, f), "utf8").split("\n").filter((l) => !l.startsWith("\\")).join("\n");
   try {
