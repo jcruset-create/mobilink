@@ -46,7 +46,8 @@ type Vehiculo = {
 };
 
 type Estado = {
-  estado: "FOUND" | "NOT_FOUND" | "AMBIGUOUS" | "ERROR";
+  estado: "FOUND" | "NOT_FOUND" | "AMBIGUOUS" | "MAPPING_ERROR" | "SIN_MAPEO" | "ERROR";
+  motivo?: string;
   vehiculo?: Vehiculo;
   ejes?: { eje: number; ruedas: number | null; medida: string | null }[];
   posiciones?: Posicion[];
@@ -72,11 +73,17 @@ function tonoProfundidad(mm: number | null): string {
   return "text-emerald-300";
 }
 
-export default function TyreControlVehiculo({ plate, modo = "resumen", assistanceId, editable = false }: {
+export default function TyreControlVehiculo({ plate, modo = "resumen", assistanceId, otfId, editable = false }: {
   plate: string | null | undefined;
   modo?: "resumen" | "completo";
-  /** Si se pasa, se puede marcar qué rueda se reparó. Solo back-office. */
+  /**
+   * Contexto de la consulta: la asistencia o la OTF de la que es la matrícula.
+   * El servidor saca de ahí el cliente y su empresa de TyreControl; sin uno de
+   * los dos no se consulta nada. Con `assistanceId` y `editable`, además, se
+   * puede marcar qué rueda se reparó (solo back-office).
+   */
   assistanceId?: number;
+  otfId?: number;
   editable?: boolean;
 }) {
   const [estado, setEstado] = useState<Estado | null>(null);
@@ -89,7 +96,10 @@ export default function TyreControlVehiculo({ plate, modo = "resumen", assistanc
    * efecto encadena renders, y además no hace falta — si no hay matrícula que
    * consultar, el componente sencillamente no pinta.
    */
-  const consultable = limpia.length >= 4;
+  const contexto = assistanceId != null
+    ? `asistenciaId=${encodeURIComponent(String(assistanceId))}`
+    : otfId != null ? `otfId=${encodeURIComponent(String(otfId))}` : null;
+  const consultable = limpia.length >= 4 && contexto != null;
 
   useEffect(() => {
     if (!consultable) return;
@@ -99,7 +109,7 @@ export default function TyreControlVehiculo({ plate, modo = "resumen", assistanc
     const t = setTimeout(() => {
       if (!vivo) return;
       setCargando(true);
-      fetch(`${API_BASE}/api/tyrecontrol/vehicle-state?plate=${encodeURIComponent(limpia)}`,
+      fetch(`${API_BASE}/api/tyrecontrol/vehicle-state?${contexto}&plate=${encodeURIComponent(limpia)}`,
             { headers: getAdminHeaders() })
         .then((r) => r.json())
         .then((d) => { if (vivo) setEstado(d); })
@@ -108,7 +118,7 @@ export default function TyreControlVehiculo({ plate, modo = "resumen", assistanc
     }, 500);
 
     return () => { vivo = false; clearTimeout(t); };
-  }, [limpia, consultable]);
+  }, [limpia, consultable, contexto]);
 
   if (!consultable) return null;
   if (!estado && !cargando) return null;
@@ -119,6 +129,20 @@ export default function TyreControlVehiculo({ plate, modo = "resumen", assistanc
    * gente aprende a ignorar, y con él ignora también los que sí importan.
    */
   if (estado?.estado === "NOT_FOUND") return null;
+
+  /*
+   * El cliente no tiene empresa de TyreControl asignada y a este usuario no se
+   * le busca por coincidencia en otras empresas. Solo se avisa en la ficha de
+   * oficina, que es donde se puede arreglar (Clientes de facturación).
+   */
+  if (estado?.estado === "SIN_MAPEO" || estado?.estado === "MAPPING_ERROR") {
+    if (!editable) return null;
+    return (
+      <div className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-400">
+        🛞 {estado.motivo ?? "El cliente no tiene asignada una empresa de TyreControl."}
+      </div>
+    );
+  }
 
   if (estado?.estado === "ERROR") {
     return (

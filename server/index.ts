@@ -47,6 +47,8 @@ import {
   ErrorNeumaticos, limpiarNeumaticos, resumenPosiciones, textoNeumaticos, type NeumaticosTrabajo,
 } from "./otf/neumaticosTc.ts";
 import { catalogoTc, montarTrabajoEnTc, planoTc, vehiculoParaOtf } from "./otf/neumaticosTcServicio.ts";
+import { alcanceDePanel, clienteDeOtf, resolverEnContexto } from "./tyrecontrol/contextoVehiculo.ts";
+import { sinDatosTyreControl } from "./tyrecontrol/publico.ts";
 import { sustitucionPorFoto } from "./otf/matriculaFoto.ts";
 import { decodificarPolyline, reducirPuntos, type Punto } from "./rutaMapa.ts";
 import { enlaceCaducado, fasesParaInforme, hitosDeOtf, textoCorreoSalida, ventanaDeOtf } from "./otf/seguimiento.ts";
@@ -181,7 +183,6 @@ import { startLecturasAparato } from "./tyrecontrol/lecturasAparato/worker.ts";
 import { initMapeoEmpresas } from "./tyrecontrol/empresas.ts";
 import { initTyreControlAssist } from "./tyrecontrol/schema.ts";
 import { cicloReparaciones } from "./tyrecontrol/outbox.ts";
-import { resolverVehiculo as resolverVehiculoTc } from "./tyrecontrol/vehiculos.ts";
 import { estadoDeVehiculo as estadoVehiculoTc } from "./tyrecontrol/estadoVehiculo.ts";
 import {
   initCorreo,
@@ -7180,7 +7181,8 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
       return res.status(404).json({ error: "Seguimiento no encontrado" });
     }
 
-    let assistance = normalizeRoadsideAssistanceRow(assistanceResult.rows[0]);
+    // Página pública: nada de TyreControl, ni por descuido (server/tyrecontrol/publico.ts).
+    let assistance = sinDatosTyreControl(normalizeRoadsideAssistanceRow(assistanceResult.rows[0]));
 
     // Recalcular ETA en tiempo real si la furgoneta está en camino
     let etaWarning: string | null = null;
@@ -7381,7 +7383,8 @@ app.get("/api/roadside-report/:token", async (req, res) => {
       return res.status(404).json({ error: "Informe no encontrado" });
     }
 
-    const assistance = normalizeRoadsideAssistanceRow(assistanceResult.rows[0]);
+    // Página pública: nada de TyreControl, ni por descuido (server/tyrecontrol/publico.ts).
+    const assistance = sinDatosTyreControl(normalizeRoadsideAssistanceRow(assistanceResult.rows[0]));
 
     const [eventsResult, filesResult] = await Promise.all([
       db.query(
@@ -20764,9 +20767,19 @@ app.get("/api/otf-tyrecontrol-info", requireSupervisorRole, async (req, res) => 
   try {
     const plate = String(req.query.plate ?? "").trim();
     if (!plate) return res.status(400).json({ error: "plate requerida" });
+    // Nunca una matrícula suelta: la consulta cuelga de una OTF, de la que sale
+    // el cliente (ver server/tyrecontrol/contextoVehiculo.ts).
+    const otf = await clienteDeOtf(Number(req.query.otfId));
+    const alcance = alcanceDePanel(await getAssistPanelUser(req).catch(() => null));
+    if (!otf.existe || alcance.tipo === "ninguno") {
+      return res.status(422).json({ error: "Indica la OTF (otfId) de la que es la matrícula" });
+    }
 
-    const r = await resolverVehiculoTc(plate);
+    const r = await resolverEnContexto({ plate, clienteId: otf.clienteId, alcance });
     if (r.estado === "NOT_FOUND") return res.json({ found: false, estado: "NOT_FOUND" });
+    if (r.estado === "SIN_MAPEO" || r.estado === "MAPPING_ERROR") {
+      return res.json({ found: false, estado: r.estado, motivo: r.motivo });
+    }
     if (r.estado === "AMBIGUOUS") {
       // Antes se cogía el primero en silencio. Ahora se dice, porque pueden ser
       // vehículos de empresas distintas con la misma matrícula.
@@ -20929,7 +20942,9 @@ app.put("/api/otf/:id", requireSupervisorRole, async (req, res) => {
 // ¿Está la matrícula en TyreControl para el cliente de la OTF? Con su plano.
 app.get("/api/otf/:id/tc-vehiculo", requireSupervisorRole, async (req, res) => {
   try {
-    res.json(await vehiculoParaOtf(Number(req.params.id), req.query.plate));
+    const alcance = alcanceDePanel(await getAssistPanelUser(req).catch(() => null));
+    if (alcance.tipo === "ninguno") return res.status(404).json({ error: "OTF no encontrada" });
+    res.json(await vehiculoParaOtf(Number(req.params.id), req.query.plate, alcance));
   } catch (e: any) {
     console.error("GET /api/otf/:id/tc-vehiculo error:", e?.message);
     res.status(502).json({ error: "No se ha podido consultar TyreControl" });
@@ -24559,7 +24574,8 @@ app.use("/api/tyrecontrol/kilometraje-actual", createKilometrajeActualRouter());
 app.use("/api/tyrecontrol/km-ficha", createKmFichaRouter());
 app.use("/api/tyrecontrol/parte-proveedor", createParteProveedorRouter());
 app.use("/api/tyrecontrol/parte-flotas", createParteFlotasRouter());
-app.use("/api/tyrecontrol", createTyreControlRouter(requireSupervisorRole));
+// El usuario del panel decide el alcance en TC (taller fijo o admin): ver contextoVehiculo.ts.
+app.use("/api/tyrecontrol", createTyreControlRouter(requireSupervisorRole, getAssistPanelUser));
 mountCorreo(app, requireSupervisorRole);
 app.use("/api/excepciones", createExcepcionesRouter(requireSupervisorRole));
 

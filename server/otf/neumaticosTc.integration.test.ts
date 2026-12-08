@@ -4,9 +4,19 @@
  * montaje no se intenta y queda dicho por qué.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { limpiarNeumaticos } from "./neumaticosTc.ts";
+
+/** Cualquier llamada a TyreControl queda apuntada: las guardas deben impedirlas. */
+const llamadasTc: string[] = [];
+vi.mock("../tyrecontrol/sesion.ts", () => ({
+  clienteTyreControl: async () => {
+    llamadasTc.push("cliente");
+    return { rpc: async () => ({ data: null, error: { message: "no debería llamarse" } }) };
+  },
+  olvidarSesionTc: () => {},
+}));
 
 const CORRE = process.env.RUN_DB_TESTS === "1" && Boolean(process.env.DATABASE_URL);
 const describeSiHayBase = CORRE ? describe : describe.skip;
@@ -44,6 +54,45 @@ describeSiHayBase("cambio de neumáticos de una OTF", () => {
 
   afterAll(async () => {
     await db.query(`DELETE FROM otf WHERE id = $1`, [otf]);
+    await db.query(`DELETE FROM integration_mappings WHERE system = 'tyrecontrol' AND mobilink_id = $1`,
+      [String(CLIENTE)]).catch(() => {});
+  });
+
+  afterEach(() => {
+    delete process.env.TYRE_CONTROL_WRITE_ENABLED;
+    delete process.env.TYRE_CONTROL_OTF_MOUNT_ENABLED;
+    llamadasTc.length = 0;
+  });
+
+  /*
+   * Fase 0 · PR-0c. Escribir en TyreControl exige que la empresa venga del
+   * MAPEO del cliente de la OTF, nunca de una coincidencia de matrícula.
+   */
+  const CLIENTE = 800_000_000 + (ahora % 1_000_000);
+
+  it("con la escritura encendida, un cliente sin empresa de TC asignada no escribe nada", async () => {
+    process.env.TYRE_CONTROL_WRITE_ENABLED = "true";
+    process.env.TYRE_CONTROL_OTF_MOUNT_ENABLED = "true";
+    const r = await montar(await trabajo("finalizado"));
+    expect(r).toMatchObject({ estado: "error" });
+    expect(r.motivo).toContain("no tiene asignada una empresa");
+    expect(llamadasTc).toEqual([]);
+  });
+
+  it("con la escritura encendida, un vehículo de otra empresa que la mapeada no escribe nada", async () => {
+    await db.query(`UPDATE otf SET "clientId" = $2 WHERE id = $1`, [otf, CLIENTE]);
+    await db.query(
+      `INSERT INTO integration_mappings
+         (tenant_id, entity_type, system, external_code, mobilink_id, metadata, created_at_ms, updated_at_ms)
+       VALUES ('assist','customer','tyrecontrol','emp-del-cliente',$1,'{}'::jsonb,1,1)
+       ON CONFLICT DO NOTHING`, [String(CLIENTE)]);
+    process.env.TYRE_CONTROL_WRITE_ENABLED = "true";
+    process.env.TYRE_CONTROL_OTF_MOUNT_ENABLED = "true";
+    // El trabajo trae tcEmpresaId "emp", encontrada por coincidencia: no es la del cliente.
+    const r = await montar(await trabajo("finalizado"));
+    expect(r).toMatchObject({ estado: "error" });
+    expect(r.motivo).toContain("no es de la empresa");
+    expect(llamadasTc).toEqual([]);
   });
 
   it("finalizado y con la escritura apagada: no se monta y se dice por qué", async () => {
