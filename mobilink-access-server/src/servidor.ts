@@ -36,7 +36,7 @@ import { VerificadorFirma } from "./security/firma.ts";
 import { Idempotencia, LimitePorPuerta } from "./security/limites.ts";
 import { registrar } from "./registro.ts";
 
-export const VERSION = "1.1.0";
+export const VERSION = "1.2.0";
 
 export type Pasarela = { servidor: http.Server; auditoria: Auditoria; limite: LimitePorPuerta };
 
@@ -64,9 +64,11 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
     fichero: path.join(cfg.carpetaDatos, "idempotencia.jsonl"),
     // Sólo las aperturas (sus respuestas no llevan teléfonos); los teléfonos se aplican por plan y releyendo.
     persistir: (clave) => /^POST \/doors\/[a-z0-9-]+\/open /.test(clave),
-    interrumpida: () => ({
+    // El modo es el de cuando EMPEZÓ la orden (guardado con ella), no el de ahora.
+    interrumpida: (_clave, meta) => ({
       status: 504,
       cuerpo: {
+        ...(meta?.modo === "real" || meta?.modo === "simulacion" ? { modo: meta.modo } : {}),
         ok: false,
         estado: "desconocido",
         codigo: "INTERRUMPIDA",
@@ -76,6 +78,10 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
     }),
     ahora: ahora(),
   });
+  if (idem.lineasIlegibles > 0) {
+    // Un corte a mitad de escribir deja una línea rota: se ignora (no se inventa nada) y se avisa.
+    registrar("aviso", "idempotencia.jsonl tenía líneas ilegibles; se han ignorado", { lineas: idem.lineasIlegibles });
+  }
   const limite = new LimitePorPuerta();
   const puertas = new Map<string, Puerta>(cfg.registro.puertas.map((p) => [p.clave, p]));
   const fichas = new Map(cfg.registro.dispositivos.map((d) => [d.clave, d]));
@@ -94,7 +100,9 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
   async function idempotente(c: Contexto, f: () => Promise<Respuesta>): Promise<Respuesta> {
     if (!c.idemKey || !/^[A-Za-z0-9_-]{8,100}$/.test(c.idemKey)) return err(400, "SIN_IDEMPOTENCIA", "Falta la cabecera Idempotency-Key.");
     const clave = `${c.metodo} ${c.ruta} ${c.idemKey}`;
-    const hay = idem.empezar(clave, ahora());
+    // La misma clave para OTRA orden (otra puerta u otra ruta): se rechaza, no se ejecuta.
+    if (idem.usadaEnOtra(clave, c.idemKey)) return err(422, "CLAVE_REUTILIZADA", "Esa Idempotency-Key ya se usó para otra orden.");
+    const hay = idem.empezar(clave, ahora(), { modo: cfg.modo });
     if (hay?.estado === "en_curso") return err(409, "EN_CURSO", "Esa orden ya se está ejecutando.");
     if (hay?.estado === "hecho") return { status: hay.resultado.status, cuerpo: { ...(hay.resultado.cuerpo as object), repetida: true } };
     try {

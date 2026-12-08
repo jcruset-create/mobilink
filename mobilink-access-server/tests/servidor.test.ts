@@ -21,6 +21,7 @@ import { Rut241 } from "../src/adapters/teltonika/rut241.ts";
 import { validarRegistro, type Config } from "../src/config/config.ts";
 import { cabecerasFirmadas } from "../src/security/firma.ts";
 import { crearPasarela, type Pasarela } from "../src/servidor.ts";
+import { sanear, verificarCadena } from "../src/audit/auditoria.ts";
 import { Rut241Simulado } from "../src/simulator/rut241-simulado.ts";
 import { certificadoDePrueba } from "./certificados.ts";
 
@@ -106,7 +107,7 @@ describe("pasarela · firma", () => {
     const r = await fetch(`${base}/health`);
     const j = (await r.json()) as Record<string, unknown>;
     expect(r.status).toBe(200);
-    expect(j).toEqual({ modo: "simulacion", ok: true, version: "1.1.0" });
+    expect(j).toEqual({ modo: "simulacion", ok: true, version: "1.2.0" });
   });
 
   it("sin firma, con otra clave, con el reloj desfasado o repetida: 401", async () => {
@@ -403,10 +404,10 @@ describe("pasarela · registro de dispositivos", () => {
  * datos, como hace systemd al reiniciar el servicio.
  */
 describe("pasarela · reinicios, simultáneas y laboratorio", () => {
-  const otraPasarela = async (carpeta: string, etapa: "laboratorio" | "produccion" = "produccion") => {
+  const otraPasarela = async (carpeta: string, etapa: "laboratorio" | "produccion" = "produccion", modo: "simulacion" | "real" = "simulacion") => {
     const reg = registro();
     reg.dispositivos[0]!.etapa = etapa;
-    const cfg: Config = { modo: "simulacion", host: "127.0.0.1", puerto: 0, secretos: [SECRETO], carpetaDatos: carpeta, registro: reg, margenFirmaMs: 60_000, redesPermitidas: [], conexionLibreMs: 4_000 };
+    const cfg: Config = { modo, host: "127.0.0.1", puerto: 0, secretos: [SECRETO], carpetaDatos: carpeta, registro: reg, margenFirmaMs: 60_000, redesPermitidas: [], conexionLibreMs: 4_000 };
     const d = reg.dispositivos[0]!;
     const rut = new Rut241({
       id: d.clave,
@@ -504,6 +505,114 @@ describe("pasarela · reinicios, simultáneas y laboratorio", () => {
     expect(sim.aperturas).toBe(1);
     await p.parar();
     fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
+  it("INC-07 · una orden SIMULADA nunca se reutiliza como REAL: tras reiniciar en real, la misma clave devuelve el resultado simulado, sin otra orden", async () => {
+    const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), "pasarela-modo-"));
+    const ruta = "/doors/reus-principal/open";
+    const idem = randomUUID();
+    const a = await otraPasarela(carpeta, "produccion", "simulacion");
+    const c1 = abrirCuerpo();
+    expect((await pedir(a.url, ruta, c1, firmadas(ruta, c1, idem))).body).toMatchObject({ ok: true, modo: "simulacion" });
+    await a.parar();
+    const b = await otraPasarela(carpeta, "produccion", "real");
+    const c2 = abrirCuerpo();
+    const r = await pedir(b.url, ruta, c2, firmadas(ruta, c2, idem));
+    // El modo ORIGINAL (histórico), marcado como repetida; el router no recibe nada nuevo.
+    expect(r.body).toMatchObject({ ok: true, repetida: true, modo: "simulacion" });
+    expect(sim.aperturas).toBe(1);
+    // Una clave nueva en la pasarela real sí dice «real».
+    const c3 = abrirCuerpo();
+    expect((await pedir(b.url, ruta, c3, firmadas(ruta, c3, randomUUID()))).body).toMatchObject({ modo: "real" });
+    await b.parar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
+  it("INC-07 · una orden interrumpida conserva el modo con el que EMPEZÓ, aunque la pasarela vuelva en otro modo", async () => {
+    const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), "pasarela-medias-modo-"));
+    const idem = randomUUID();
+    fs.writeFileSync(path.join(carpeta, "idempotencia.jsonl"), `${JSON.stringify({ k: `POST /doors/reus-principal/open ${idem}`, e: "en_curso", en: Date.now() - 2_000, m: { modo: "simulacion" } })}\n`);
+    const p = await otraPasarela(carpeta, "produccion", "real");
+    const ruta = "/doors/reus-principal/open";
+    const cuerpo = abrirCuerpo();
+    const r = await pedir(p.url, ruta, cuerpo, firmadas(ruta, cuerpo, idem));
+    expect(r.status).toBe(504);
+    expect(r.body).toMatchObject({ estado: "desconocido", codigo: "INTERRUMPIDA", modo: "simulacion" });
+    expect(sim.aperturas).toBe(0);
+    await p.parar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
+  it("INC-07 · la misma Idempotency-Key para OTRA orden se rechaza (422) y no se ejecuta", async () => {
+    pasarela.limite.reiniciar();
+    const idem = randomUUID();
+    expect((await llamar("POST", "/doors/reus-principal/open", abrirCuerpo(), { idem })).body).toMatchObject({ ok: true });
+    const otra = await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: ["+34655555555"] }, { idem });
+    expect(otra.status).toBe(422);
+    expect(otra.body).toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    expect(sim.telefonos).not.toContain("655555555");
+    pasarela.limite.reiniciar();
+  });
+
+  it("INC-12 · idempotencia.jsonl con líneas dañadas: se ignoran, se conservan las buenas y la orden hecha no se repite", async () => {
+    const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), "pasarela-danada-"));
+    const ruta = "/doors/reus-principal/open";
+    const idem = randomUUID();
+    const a = await otraPasarela(carpeta);
+    const c1 = abrirCuerpo();
+    expect((await pedir(a.url, ruta, c1, firmadas(ruta, c1, idem))).body).toMatchObject({ ok: true });
+    await a.parar();
+    // Un corte de luz a mitad de escribir: basura y una línea cortada al final.
+    fs.appendFileSync(path.join(carpeta, "idempotencia.jsonl"), 'no es json\n{"k":"POST /doors/reus-principal/open x","e":"hec');
+    const b = await otraPasarela(carpeta);
+    const c2 = abrirCuerpo();
+    expect((await pedir(b.url, ruta, c2, firmadas(ruta, c2, idem))).body).toMatchObject({ ok: true, repetida: true });
+    expect(sim.aperturas).toBe(1);
+    await b.parar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
+  it("INC-12 · el registro de operaciones va encadenado: borrar o cambiar una línea se detecta", async () => {
+    const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), "pasarela-cadena-"));
+    const ruta = "/doors/reus-principal/open";
+    const a = await otraPasarela(carpeta);
+    for (let i = 0; i < 3; i++) {
+      const c = abrirCuerpo();
+      await pedir(a.url, ruta, c, firmadas(ruta, c, randomUUID()));
+    }
+    await a.parar();
+    const f = fs.readdirSync(carpeta).find((x) => x.startsWith("operaciones-"))!;
+    const fichero = path.join(carpeta, f);
+    const bien = verificarCadena(fichero);
+    expect(bien).toMatchObject({ lineas: 3, ilegibles: 0, rota: null });
+    const lineas = fs.readFileSync(fichero, "utf8").split("\n").filter(Boolean);
+    fs.writeFileSync(fichero, `${[lineas[0], lineas[2]].join("\n")}\n`);
+    expect(verificarCadena(fichero).rota).toBe(2);
+    fs.writeFileSync(fichero, `${[lineas[0], lineas[1]!.replace("apertura", "aperturA"), lineas[2]].join("\n")}\n`);
+    expect(verificarCadena(fichero).rota).toBe(2);
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
+  it("INC-12 · sanear tapa secretos por el NOMBRE del campo (también cabeceras) y teléfonos dentro de los textos", () => {
+    const x = sanear({
+      authorization: "Bearer abc",
+      "cf-access-client-secret": "s3cr3t",
+      cookie: "a=b",
+      "x-mobilink-signature": "v1=deadbeef",
+      apiKey: "k",
+      mensaje: "El router rechazó +34 611 222 333 y 600000001",
+      operacion: "eaf10a51-c028-485e-a1a2-0bf6b5f5561c",
+      recibidaEn: "2026-12-08T10:00:00.000Z",
+    }) as Record<string, string>;
+    expect(x.authorization).toBe("***");
+    expect(x["cf-access-client-secret"]).toBe("***");
+    expect(x.cookie).toBe("***");
+    expect(x["x-mobilink-signature"]).toBe("***");
+    expect(x.apiKey).toBe("***");
+    expect(x.mensaje).not.toMatch(/611 ?222|600000/);
+    expect(x.mensaje).toContain("***333");
+    expect(x.operacion).toBe("eaf10a51-c028-485e-a1a2-0bf6b5f5561c");
+    expect(x.recibidaEn).toBe("2026-12-08T10:00:00.000Z");
   });
 
   it("los ficheros de seguridad de la carpeta de datos no guardan secretos ni teléfonos", async () => {

@@ -27,6 +27,8 @@ import { enTx, pool } from "../../shared/db.ts";
 import { ESTADOS_CON_PERMISOS, puertasDelContrato, telefonosDeseados, type CandidatoTelefono } from "../../domain/accesos.ts";
 import { adapterDe, type DispositivoAcceso, type EstadoDispositivo } from "../../integrations/access-devices/index.ts";
 import { cargarActor, dispositivoDeFila, puertasDeCentro, puertasDeDispositivo, type Quien } from "./contexto.ts";
+import { anotarIncidencia, resolverIncidencias } from "./incidencias.ts";
+import type { Diagnostico } from "../../integrations/access-devices/types.ts";
 import type { ContractStatus } from "../../../../src/modules/self-storage/types/enums.ts";
 
 // ── Permisos ────────────────────────────────────────────────────────────────
@@ -213,6 +215,42 @@ export async function telefonosRegistrados(c: Ejecutor, deviceId: string): Promi
   return { protegidos: rows.filter((r) => r.kind === "protected").map((r) => r.phone), importados: rows.filter((r) => r.kind === "imported").map((r) => r.phone) };
 }
 
+/**
+ * Bajas que se aplican sin que nadie confirme el plan. Con más (o si la
+ * lista de Mobilink quedaría vacía), la sincronización se para en «revisión
+ * manual» SIN tocar el router y espera a que una persona vea la vista previa
+ * y confirme ese plan concreto (INC-06).
+ */
+export const MAX_BAJAS_SIN_CONFIRMAR = 5;
+
+export type PlanApp = { deseados: string[]; quitar: string[]; registrados: string[]; protegidos: string[]; importados: string[]; anteriores: string[]; pedidos: string[] };
+
+/** El plan que se mandaría al router. La MISMA función para la vista previa y para escribir. */
+export function calcularPlanApp(s: { desired_state?: unknown; actual_state?: unknown; pending_removals?: unknown }, reg: { protegidos: string[]; importados: string[] }): PlanApp {
+  const deseados: string[] = Array.isArray(s.desired_state) ? (s.desired_state as string[]) : [];
+  const anteriores: string[] = Array.isArray(s.actual_state) ? (s.actual_state as string[]) : [];
+  const pedidos: string[] = Array.isArray(s.pending_removals) ? (s.pending_removals as string[]) : [];
+  const registrados = [...reg.protegidos, ...reg.importados];
+  // Quitar: lo que Mobilink puso y ya no corresponde, y lo que una persona pidió retirar.
+  // Nunca un protegido ni un importado (esos sólo los quita una persona dándolos de baja).
+  const quitar = [...new Set([...anteriores, ...pedidos])].filter((n) => !deseados.includes(n) && !registrados.includes(n)).sort();
+  return { deseados: [...deseados].sort(), quitar, registrados: [...registrados].sort(), protegidos: reg.protegidos, importados: reg.importados, anteriores, pedidos };
+}
+
+/** Huella del plan: lo que una persona confirma es ESTE plan, no «lo que haya cuando llegue». */
+export function huellaPlan(p: Pick<PlanApp, "deseados" | "quitar" | "registrados">): string {
+  return createHash("sha256").update(JSON.stringify({ e: p.deseados, q: p.quitar, p: p.registrados })).digest("hex").slice(0, 32);
+}
+
+/** ¿Es un plan destructivo que exige confirmación? (bajas masivas o vaciar la lista de Mobilink). */
+export function planSensible(p: PlanApp): { sensible: boolean; motivos: string[] } {
+  const motivos: string[] = [];
+  if (p.quitar.length >= MAX_BAJAS_SIN_CONFIRMAR) motivos.push("BAJAS_MASIVAS");
+  const deMobilink = p.anteriores.filter((n) => !p.registrados.includes(n));
+  if (p.deseados.length === 0 && deMobilink.length >= 2 && p.quitar.length >= deMobilink.length) motivos.push("LISTA_VACIA");
+  return { sensible: motivos.length > 0, motivos };
+}
+
 const SELECT_SYNC = `
   SELECT s.desired_state, s.desired_hash, s.actual_state, s.actual_hash, s.status, s.attempts, s.pending_removals,
          v.id AS device_id, v.empresa_id, v.name AS device_name, v.manufacturer, v.model, v.connection_type, v.endpoint, v.gateway_key,
@@ -228,7 +266,7 @@ const SELECT_SYNC = `
  * puso antes y ya no corresponden, y los protegidos e importados no se tocan.
  * Lo que el router tenga sin registrar se conserva y se enseña en el panel.
  */
-export async function aplicarSync(deviceId: string, o: { manual?: boolean } = {}): Promise<"synced" | "failed" | "skipped" | "manual_review"> {
+export async function aplicarSync(deviceId: string, o: { manual?: boolean; planConfirmado?: string | null } = {}): Promise<"synced" | "failed" | "skipped" | "manual_review"> {
   // En LABORATORIO sólo escribe en el router una acción del personal, nunca la cola automática.
   if (!o.manual) {
     const { rows: etapa } = await pool.query(`SELECT stage FROM self_storage_devices WHERE id = $1`, [deviceId]);
@@ -258,12 +296,19 @@ export async function aplicarSync(deviceId: string, o: { manual?: boolean } = {}
   }
   const dispositivo: DispositivoAcceso = dispositivoDeFila(s);
   const adapter = adapterDe(dispositivo);
-  const deseados: string[] = s.desired_state ?? [];
-  const anteriores: string[] = Array.isArray(s.actual_state) ? s.actual_state : [];
   const reg = await telefonosRegistrados(pool, deviceId);
-  const registrados = [...reg.protegidos, ...reg.importados];
-  // Quitar: lo que Mobilink puso y ya no corresponde, y lo que una persona pidió retirar.
-  const quitar = [...new Set([...anteriores, ...pedidos])].filter((n) => !deseados.includes(n) && !registrados.includes(n));
+  const plan = calcularPlanApp(s, reg);
+  const { deseados, quitar, registrados } = plan;
+  // Bajas masivas o vaciar la lista: no se escribe nada sin que una persona confirme ESTE plan.
+  const sens = planSensible(plan);
+  if (sens.sensible && o.planConfirmado !== huellaPlan(plan)) {
+    await pool.query(
+      `UPDATE self_storage_device_syncs SET status = 'manual_review', next_attempt_at = NULL, error = $2, updated_at = now() WHERE device_id = $1`,
+      [deviceId, `${sens.motivos[0]}: el plan quitaría ${quitar.length} teléfono(s); no se ha tocado el router. Revisa la vista previa y confírmalo.`]
+    );
+    await anotarIncidencia({ deviceId, kind: "sync_manual_review", severity: "high", detail: `${sens.motivos.join(", ")}: ${quitar.length} baja(s) esperando confirmación`, code: sens.motivos[0] });
+    return "manual_review";
+  }
 
   let ok = false;
   let aplicados: string[] = deseados;
@@ -306,6 +351,7 @@ export async function aplicarSync(deviceId: string, o: { manual?: boolean } = {}
       [deviceId, JSON.stringify(aplicados), h, enEquipo ? JSON.stringify(enEquipo) : null, JSON.stringify(desconocidos), operacion, pedidos]
     );
     await registrarComunicacion(deviceId, true, null);
+    await resolverIncidencias(deviceId, ["sync_failed", "sync_manual_review"]);
     return "synced";
   }
   const intentos = Number(s.attempts) + 1;
@@ -321,6 +367,14 @@ export async function aplicarSync(deviceId: string, o: { manual?: boolean } = {}
     [deviceId, intentos, espera, detalle.slice(0, 500), aRevision ? "manual_review" : "failed", JSON.stringify(quitar), enEquipo ? JSON.stringify(enEquipo) : null, operacion]
   );
   if (/^(OFFLINE|TIMEOUT)/.test(detalle)) await registrarComunicacion(deviceId, false, detalle);
+  await anotarIncidencia({
+    deviceId,
+    kind: aRevision ? "sync_manual_review" : "sync_failed",
+    severity: aRevision ? "high" : "medium",
+    detail: detalle,
+    code: /^([A-Z_]{3,40}):/.exec(detalle)?.[1] ?? null,
+    correlationId: operacion,
+  });
   return aRevision ? "manual_review" : "failed";
 }
 
@@ -333,18 +387,45 @@ export async function reintentarSync(deviceId: string): Promise<void> {
   );
 }
 
-/** Último contacto con el dispositivo: online/offline y último error. Devuelve el estado que tenía antes. */
-export async function registrarComunicacion(deviceId: string, ok: boolean, error: string | null, firmware?: string | null, latenciaMs?: number | null): Promise<string | null> {
+/**
+ * Último contacto con el dispositivo: online/offline y último error. Devuelve el estado que tenía antes.
+ *
+ * `last_error` es HISTÓRICO: no se borra al recuperarse (el panel lo enseña
+ * como «último error, resuelto» si `last_seen_at` es posterior). Lo ACTUAL es
+ * `status` y la incidencia abierta, que se resuelve aquí al volver (INC-04).
+ */
+export async function registrarComunicacion(
+  deviceId: string,
+  ok: boolean,
+  error: string | null,
+  firmware?: string | null,
+  latenciaMs?: number | null,
+  diagnostico?: Diagnostico | null
+): Promise<string | null> {
   const latencia = ok && typeof latenciaMs === "number" && Number.isFinite(latenciaMs) ? Math.min(Math.max(Math.round(latenciaMs), 0), 600_000) : null;
   const { rows } = await pool.query(
     ok
       ? `UPDATE self_storage_devices v SET status = 'online', last_seen_at = now(), firmware = coalesce($2, v.firmware),
                 last_latency_ms = coalesce($3, v.last_latency_ms)
-           FROM (SELECT id, status AS antes FROM self_storage_devices WHERE id = $1) a WHERE v.id = a.id RETURNING a.antes`
+           FROM (SELECT id, status AS antes FROM self_storage_devices WHERE id = $1) a WHERE v.id = a.id RETURNING a.antes, v.stage`
       : `UPDATE self_storage_devices v SET status = 'offline', last_error = $2, last_error_at = now()
-           FROM (SELECT id, status AS antes FROM self_storage_devices WHERE id = $1) a WHERE v.id = a.id RETURNING a.antes`,
+           FROM (SELECT id, status AS antes FROM self_storage_devices WHERE id = $1) a WHERE v.id = a.id RETURNING a.antes, v.stage`,
     ok ? [deviceId, firmware ?? null, latencia] : [deviceId, (error ?? "sin respuesta").slice(0, 500)]
   );
+  if (rows[0]) {
+    if (ok) await resolverIncidencias(deviceId, ["device_offline"]);
+    else {
+      const texto = (error ?? "sin respuesta").slice(0, 500);
+      await anotarIncidencia({
+        deviceId,
+        kind: "device_offline",
+        severity: rows[0].stage === "production" ? "high" : "low",
+        detail: texto,
+        code: diagnostico?.codigo ?? (/^([A-Z_]{3,30}):/.exec(texto)?.[1] ?? null),
+        diagnosis: diagnostico ?? null,
+      });
+    }
+  }
   return rows[0]?.antes ?? null;
 }
 
@@ -354,7 +435,10 @@ export async function registrarComunicacion(deviceId: string, ok: boolean, error
  * temporales y los horarios cambian con la hora) y aplicación de lo
  * pendiente o fallido cuyo reintento ya toca.
  */
-export async function trabajoAccesos(): Promise<{ dispositivos: number; aplicados: number; fallidos: number; desconectados: number }> {
+export async function trabajoAccesos(): Promise<{ dispositivos: number; aplicados: number; fallidos: number; desconectados: number; interrumpidas: number }> {
+  // Órdenes de apertura que un reinicio dejó «pendientes»: se cierran como interrumpidas (nunca se reenvían).
+  const { recuperarInterrumpidas } = await import("./apertura.ts");
+  const interrumpidas = await recuperarInterrumpidas();
   const { rows } = await pool.query(
     `SELECT v.id, v.empresa_id, v.name AS device_name, v.id AS device_id, v.manufacturer, v.model, v.connection_type, v.endpoint, v.gateway_key,
             v.credentials_secret_name, v.driver_options, v.simulation, v.stage, ce.name AS center_name
@@ -366,7 +450,7 @@ export async function trabajoAccesos(): Promise<{ dispositivos: number; aplicado
   for (const v of rows) {
     const d = dispositivoDeFila(v);
     const estado: EstadoDispositivo = await adapterDe(d).getStatus(d).catch(() => ({ online: false, latencyMs: 0, code: "ERROR" as const, message: "error" }));
-    const antes = await registrarComunicacion(v.id, estado.online, estado.online ? null : `${estado.code ?? "OFFLINE"}: ${estado.message ?? ""}`, estado.firmware ?? null, estado.latencyMs);
+    const antes = await registrarComunicacion(v.id, estado.online, estado.online ? null : `${estado.code ?? "OFFLINE"}: ${estado.message ?? ""}`, estado.firmware ?? null, estado.latencyMs, estado.diagnosis ?? null);
     if (!estado.online && antes === "online") {
       desconectados++;
       await avisarDesconexion(v.empresa_id, v.id, v.device_name, v.center_name, `${estado.code ?? "OFFLINE"}: ${estado.message ?? ""}`);
@@ -378,7 +462,7 @@ export async function trabajoAccesos(): Promise<{ dispositivos: number; aplicado
     if (r === "synced") aplicados++;
     if (r === "failed" || r === "manual_review") fallidos++;
   }
-  return { dispositivos: rows.length, aplicados, fallidos, desconectados };
+  return { dispositivos: rows.length, aplicados, fallidos, desconectados, interrumpidas };
 }
 
 /**
@@ -386,8 +470,8 @@ export async function trabajoAccesos(): Promise<{ dispositivos: number; aplicado
  * marca desconectado y, si estaba conectado, se avisa al personal igual que
  * desde el trabajo `accesos`.
  */
-export async function marcarSinConexion(deviceId: string, error: string): Promise<void> {
-  const antes = await registrarComunicacion(deviceId, false, error);
+export async function marcarSinConexion(deviceId: string, error: string, diagnostico: Diagnostico | null = null): Promise<void> {
+  const antes = await registrarComunicacion(deviceId, false, error, null, null, diagnostico);
   if (antes !== "online") return;
   const { rows } = await pool.query(
     `SELECT v.empresa_id, v.name, ce.name AS center_name FROM self_storage_devices v JOIN self_storage_centers ce ON ce.id = v.center_id WHERE v.id = $1`,

@@ -80,6 +80,30 @@ if [[ -z "$NODE_PASARELA" ]] || ! NODE="$NODE_PASARELA" sh "$ORIGEN/deployment/m
   exit 1
 fi
 
+echo "== 2b. Comprobaciones previas (no se cambia nada si alguna falla)"
+previas=()
+# Puerto local: si el servicio NO está en marcha y alguien ya escucha en él, la pasarela no podría arrancar.
+PUERTO_LOCAL="$( (set -a; . /etc/mobilink-access/pasarela.env 2>/dev/null; echo "${PASARELA_PUERTO:-8787}") )"
+if ! systemctl is-active --quiet mobilink-access-server 2>/dev/null && command -v ss >/dev/null && ss -ltnH "sport = :$PUERTO_LOCAL" 2>/dev/null | grep -q .; then
+  previas+=("el puerto local $PUERTO_LOCAL ya está ocupado por otro proceso (ss -ltnp 'sport = :$PUERTO_LOCAL')")
+fi
+# Ficheros de configuración que ya existan: formato y permisos (los secretos no pueden ser legibles por todos).
+if [[ -f /etc/mobilink-access/dispositivos.json ]] && ! jq empty /etc/mobilink-access/dispositivos.json 2>/dev/null; then
+  previas+=("/etc/mobilink-access/dispositivos.json no es JSON válido")
+fi
+for f in /etc/mobilink-access/secretos.env /etc/mobilink-access/pasarela.env; do
+  if [[ -f "$f" ]] && [[ "$(stat -c '%a' "$f")" =~ [1-7]$ ]]; then
+    previas+=("$f es legible por cualquier usuario (sudo chmod 0640 $f)")
+  fi
+done
+for p in systemctl runuser install jq curl; do command -v "$p" >/dev/null || previas+=("falta la orden «$p»"); done
+if [[ ${#previas[@]} -gt 0 ]]; then
+  for x in "${previas[@]}"; do echo "   NO: $x" >&2; done
+  echo "   No se ha instalado nada. Corrige lo anterior y repite." >&2
+  exit 1
+fi
+echo "   puerto $PUERTO_LOCAL libre (o en uso por la propia pasarela), formato y permisos correctos"
+
 echo "== 3. Usuario de servicio"
 id mobilink-access >/dev/null 2>&1 || useradd --system --home /var/lib/mobilink-access --shell /usr/sbin/nologin mobilink-access
 echo "   mobilink-access ($(id mobilink-access))"
@@ -142,5 +166,6 @@ echo "Instalado (sin arrancar). Siguientes pasos (docs/GUIA-VPS.md):"
 echo "  1. Secretos:  /etc/mobilink-access/pasarela.env  y  secretos.env"
 echo "  2. Registro:  /etc/mobilink-access/dispositivos.json (huella: mobilink-access fijar-certificado huella <pem>)"
 echo "  3. Comprobar: sudo mobilink-access diagnostico config  y  diagnostico tls <dispositivo>"
-echo "  4. Arrancar:  sudo systemctl start mobilink-access-server && journalctl -u mobilink-access-server -f"
+echo "  4. Arrancar:  sudo systemctl start mobilink-access-server && sudo mobilink-access listo"
+echo "               («active» en systemd sólo es ARRANCADO; LISTO es cuando /health contesta)"
 echo "  5. Publicar la API (Caddy y puerto 443): necesita autorización; ver deployment/cortafuegos.sh"

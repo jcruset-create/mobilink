@@ -85,30 +85,36 @@ Con **Caddy** (alternativa):
   - [ ] vuelve a 0 sola a los 2 s;
   - [ ] la operación aparece en `GET /operations`.
 - [ ] **Desde el panel de Mobilink** (personal), «Abrir puerta»:
-  - [ ] dice «Orden enviada correctamente» y que el equipo está en LABORATORIO, **nunca** «Puerta abierta»;
+  - [ ] dice «[REAL] Orden de apertura confirmada por el dispositivo. Impulso confirmado. Apertura física no verificada» y que el equipo está en LABORATORIO, **nunca** «Puerta abierta»;
+  - [ ] si la pasarela estaba en simulación, el mensaje dice [SIMULACIÓN] y «no se ha generado ningún impulso eléctrico real», **aunque la página se cargara con la pasarela en real** (y al revés);
   - [ ] queda en el historial con el usuario y el motivo.
-- [ ] **Doble clic** en «Abrir puerta»: el router recibe una sola orden (`GET /operations?tipo=apertura`).
+- [ ] **Doble clic** en «Abrir puerta»: el router recibe una sola orden (`GET /operations?tipo=apertura`). Lo comprueba **otra persona**, en el navegador real (las pruebas automáticas cubren la guarda, no el navegador).
+- [ ] Dos personas pulsan «Abrir» a la vez desde dos navegadores: una orden; la otra ve «Otra orden en curso en la puerta».
 - [ ] La misma orden con la misma clave (`llamar … --idem <clave>` dos veces) da un solo impulso, y la segunda respuesta dice `"repetida":true`.
 - [ ] Una orden de «cliente» a la pasarela en laboratorio da `423 EN_LABORATORIO` ([PRUEBAS-LABORATORIO.md](PRUEBAS-LABORATORIO.md), prueba 6).
 - [ ] **Sin VPN** (pide autorización antes de parar `openvpn-client@mobilink`; o espera una caída real):
   - [ ] el panel dice «Dispositivo desconectado» o «Error de comunicación», no «orden enviada»;
+  - [ ] «Probar conexión» señala la capa **VPN / router**, no la pasarela;
+- [ ] **Pasarela parada** (`systemctl stop mobilink-access-server`, con autorización): «Probar conexión» dice capa **Pasarela** («no es el router»); la tarjeta enseña el último registro conocido marcado como antiguo, **no** «no está en su registro». Al arrancarla, `sudo mobilink-access listo` dice LISTO y la incidencia queda resuelta en el historial.
   - [ ] aparece en «Incidencias».
 - [ ] **Router reiniciado:** la siguiente orden funciona sin tocar nada (renovación de sesión).
 
 ### Teléfonos (con un número de prueba propio, nunca de clientes)
 
-- [ ] Alta desde «Gestionar teléfonos» y «Sincronizar» a mano: aparece en el router.
+- [ ] Alta desde «Gestionar teléfonos»: en laboratorio **no** se escribe nada en el router hasta confirmar.
+- [ ] «Sincronizar (ver plan)»: la vista previa enseña exactamente el número a añadir, ninguno a quitar, y los protegidos y desconocidos se quedan. Confirmar: aparece en el router.
 - [ ] Baja: desaparece del router y los protegidos siguen.
 - [ ] La sincronización automática **no** escribe en el router mientras está en laboratorio.
 
 ## Escalón 3 · Producción (puerta conectada)
 
+- [ ] `sudo mobilink-access diagnostico registro` da OK en todos los ficheros (cadena del registro de operaciones intacta).
 - [ ] Relé y cerradura conectados por un instalador. La activación de `dout1` acciona la cerradura.
 - [ ] Repetidas en la puerta real las pruebas del escalón 2: panel, doble clic, sin VPN, router reiniciado.
 - [ ] En el VPS, `"etapa": "produccion"` en `/etc/mobilink-access/dispositivos.json`, `sudo mobilink-access diagnostico config` y `sudo systemctl restart mobilink-access-server`.
 - [ ] En el panel, Editar → Etapa → **Producción**. Pide confirmación y queda auditado (`device.stage_production`).
 - [ ] **Portal** con un cliente de prueba:
-  - [ ] el botón pasa por «Enviando solicitud» → «Orden enviada correctamente»;
+  - [ ] el botón pasa por «Enviando solicitud» → «Orden de apertura confirmada por el dispositivo» (apertura física no verificada);
   - [ ] fuera de horario dice «Acceso denegado»;
   - [ ] con el contrato bloqueado dice «Acceso suspendido»;
   - [ ] sin VPN dice «Dispositivo desconectado».
@@ -118,6 +124,6 @@ Con **Caddy** (alternativa):
 
 ## Pendiente conocido
 
-- **Sensor de puerta (din1).** Sin él, «Orden enviada correctamente» solo dice que el equipo activó la salida, no que la puerta se abriera. Nada en Mobilink dice «Puerta abierta».
+- **Sensor de puerta (din1).** Sin él, «Orden de apertura confirmada por el dispositivo» solo dice que el equipo activó la salida, no que la puerta se abriera. Nada en Mobilink dice «Puerta abierta».
 - **Registro de las llamadas que abren.** El router no las manda todavía, así que no se ven en el historial de Mobilink.
 - **Identificación por llamada.** Se basa solo en el número que llama, que puede falsificarse. Es aceptable para un trastero con más capas (cámara, cerradura del box), pero hay que saberlo.
