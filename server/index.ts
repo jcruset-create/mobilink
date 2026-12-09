@@ -24430,6 +24430,7 @@ if (driverEncendido()) {
     getAssistPanelUser,
     // DRIVER_URL_PUBLICA solo en un entorno de pruebas (ver driver/activacion.ts).
     baseUrl: (req) => urlPublicaDriver() ?? getPublicAppBaseUrl(req),
+    distDir: path.join(__dirname, "../dist"),
   });
 }
 
