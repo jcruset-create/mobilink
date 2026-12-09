@@ -762,6 +762,45 @@ export async function limpiarHuerfanos(ahoraMs = Date.now(), diasGracia = 7): Pr
   return borradas;
 }
 
+/**
+ * Para la lista de asistencias del panel: qué expedientes tienen al conductor
+ * con algo pendiente.
+ *
+ *   · «respondida»: hay una respuesta sin incorporar. `atMs` es la última vez
+ *     que el conductor mandó algo (la respuesta o lo que añadió después).
+ *   · «esperando»: se le mandó un enlace que sigue vivo y no ha contestado.
+ *
+ * Si hay las dos cosas, manda «respondida»: es lo que pide trabajo. Los
+ * expedientes sin nada de eso no salen.
+ */
+export type EstadoConductor = { id: number; estado: "respondida" | "esperando"; atMs: number | null };
+
+export async function resumenConductor(sistema: SistemaDriver, ambito: Ambito, ahoraMs = Date.now()): Promise<EstadoConductor[]> {
+  const params: unknown[] = [sistema, ahoraMs];
+  let filtro = "";
+  if (tenantDeAmbito(ambito) != null) { params.push(tenantDeAmbito(ambito)); filtro = ` AND s."tenantId" = $3`; }
+  const r = await db.query(
+    `SELECT s."expedienteId" AS id,
+            bool_or(s.estado = 'respondida') AS respondida,
+            MAX(CASE WHEN s.estado = 'respondida' THEN GREATEST(
+                  COALESCE(s."respondidaAtMs", 0),
+                  COALESCE((SELECT MAX((c->>'atMs')::bigint) FROM jsonb_array_elements(COALESCE(r.complementos, '[]'::jsonb)) c), 0))
+                END) AS "respondidaAtMs",
+            bool_or(s.estado IN ('pendiente', 'abierta') AND s."revocadaAtMs" IS NULL AND s."expiraAtMs" > $2) AS esperando
+       FROM driver_solicitudes s
+       LEFT JOIN driver_respuestas r ON r."solicitudId" = s.id
+      WHERE s.sistema = $1${filtro}
+      GROUP BY s."expedienteId"`,
+    params,
+  );
+  const out: EstadoConductor[] = [];
+  for (const x of r.rows) {
+    if (x.respondida) out.push({ id: Number(x.id), estado: "respondida", atMs: x.respondidaAtMs == null ? null : Number(x.respondidaAtMs) });
+    else if (x.esperando) out.push({ id: Number(x.id), estado: "esperando", atMs: null });
+  }
+  return out;
+}
+
 /** Para el panel de Assist/Central: cuántas respuestas esperan revisión en una lista de expedientes. */
 export async function pendientesDeRevisar(sistema: SistemaDriver, ambito: Ambito): Promise<number[]> {
   const params: unknown[] = [sistema];

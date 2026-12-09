@@ -209,6 +209,42 @@ describe.skipIf(!RUN)("Mobilink Driver · completar después lo que faltó", () 
     expect((await api("/pub/complemento", { method: "POST", token, idem: "clave-complemento-5", body: { datos: { matricula: "5555BBB" } } })).status).toBe(409);
   });
 
+  it("resumen para la lista: «respondida» hasta incorporar; «esperando» con el enlace vivo", async () => {
+    const resumen = async () => {
+      const r = await api("/assist/resumen");
+      expect(r.status).toBe(200);
+      return (r.body.expedientes as { id: number; estado: string; atMs: number | null }[]).find((x) => x.id === ast);
+    };
+    // Limpio de solicitudes vivas de otras pruebas en esta asistencia.
+    await db.query(`UPDATE driver_solicitudes SET estado = 'incorporada' WHERE sistema = 'assist' AND "expedienteId" = $1`, [ast]);
+    expect(await resumen()).toBeUndefined();
+
+    const a = await crear(["ubicacion", "matricula"]);
+    expect((await resumen())?.estado).toBe("esperando");
+
+    await api("/pub/respuesta", { method: "POST", token: a.token, idem: "clave-respuesta-res", body: { datos: { ubicacion: UBI } } });
+    const r1 = await resumen();
+    expect(r1?.estado).toBe("respondida");
+    expect(r1?.atMs).toBeGreaterThan(0);
+
+    // Lo que añade después mueve la hora.
+    await new Promise((ok) => setTimeout(ok, 5));
+    await api("/pub/complemento", { method: "POST", token: a.token, idem: "clave-complemento-res", body: { datos: { matricula: "1234ABC" } } });
+    expect((await resumen())!.atMs!).toBeGreaterThan(r1!.atMs!);
+
+    // Al incorporar, deja de salir.
+    const rev = await api(`/assist/solicitudes/${a.sid}/revision`);
+    const dec = rev.body.filas.map((x: { campo: string; tieneColumna: boolean; actual: string }) =>
+      ({ campo: x.campo, accion: "descartar" }));
+    expect((await api(`/assist/solicitudes/${a.sid}/incorporar`, { method: "POST", body: { decisiones: dec, version: rev.body.respuesta.version } })).status).toBe(200);
+    expect(await resumen()).toBeUndefined();
+
+    // Caducada o revocada: ya no se espera.
+    const b = await crear(["ubicacion"]);
+    await db.query(`UPDATE driver_solicitudes SET "expiraAtMs" = $2 WHERE id = $1`, [b.sid, Date.now() - 1000]);
+    expect(await resumen()).toBeUndefined();
+  });
+
   it("antes de contestar no se puede «completar»", async () => {
     const { token } = await crear(["ubicacion", "matricula"]);
     const r = await api("/pub/complemento", { method: "POST", token, idem: "clave-complemento-6", body: { datos: { matricula: "1234ABC" } } });
