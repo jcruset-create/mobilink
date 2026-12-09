@@ -2,6 +2,7 @@ import { Router, type Request } from "express";
 import { exigirPermiso } from "../../auth/permissions.ts";
 import { actorDe, esUuid, idDe, ruta, validar } from "../../http.ts";
 import {
+  aclaracionApertura,
   aperturaAdmin,
   bajaTelefonoDispositivo,
   importacionTelefonos,
@@ -23,7 +24,7 @@ import {
 } from "../../schemas.ts";
 import { baseApp } from "../../shared/urls.ts";
 import * as servicio from "./service.ts";
-import { abrirPuerta } from "./apertura.ts";
+import { abrirPuerta, aclararOrdenIncierta } from "./apertura.ts";
 import { historialIncidencias } from "./incidencias.ts";
 import * as telefonos from "./telefonos.ts";
 import { infoPasarela } from "../../integrations/access-devices/gateway.ts";
@@ -110,6 +111,16 @@ export function routerAccesos(): Router {
         clientRequestId: d.requestId ?? null,
       })
     );
+  }));
+
+  /**
+   * Aclarar a mano una orden con resultado incierto (el personal ha comprobado
+   * la puerta). No manda nada al equipo; desbloquea nuevas órdenes a esa puerta.
+   */
+  r.post("/access-events/:id/clear-uncertain", exigirPermiso("ss.access.open"), ruta(async (req, res) => {
+    const actor = actorDe(req);
+    const d = validar(aclaracionApertura, req.body ?? {});
+    res.json(await aclararOrdenIncierta(actor.empresaId, { userId: actor.userId, nombre: actor.nombre, ip: req.ip ?? null }, idDe(req, "id", "La orden de apertura"), d.note));
   }));
 
   // ── Eventos ──

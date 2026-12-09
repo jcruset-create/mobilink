@@ -1057,6 +1057,10 @@ export type IncidenciaAcceso = {
   doorName: string | null;
   eventId: string | null;
   detail: string;
+  /** Orden incierta sin aclarar: la puerta no admite nuevas órdenes hasta aclararla. */
+  blocksDoor?: boolean;
+  /** Cómo se aclaró (por el equipo o por el personal), si se aclaró. */
+  resolution?: { state: "executed" | "not_executed" | "checked_by_staff"; at: string; note: string | null } | null;
 };
 
 export type MiembroContrato = {

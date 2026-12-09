@@ -44,6 +44,8 @@ import { opcionesFormato, validarRegistro } from "../../mobilink-access-server/s
 import { crearPasarela, type Pasarela } from "../../mobilink-access-server/src/servidor.ts";
 import { Rut241Simulado } from "../../mobilink-access-server/src/simulator/rut241-simulado.ts";
 import { certificadoDePrueba } from "../../mobilink-access-server/tests/certificados.ts";
+import { GatewayAdapter, resultadoDeOperacion } from "./integrations/access-devices/gateway.ts";
+import { fijarAdapter } from "./integrations/access-devices/index.ts";
 
 const RUN = process.env.RUN_DB_TESTS === "1" && !!process.env.DATABASE_URL;
 const SECRETO_PASARELA = "9d3f6a1c8e2b7d4f0a5c9e1b3d7f2a6c8e0b4d9f";
@@ -214,11 +216,13 @@ async function limpiar() {
     ["self_storage_invoices", "self_storage_invoices_guard"],
     ["self_storage_invoice_items", "self_storage_invoice_items_guard"],
     ["self_storage_access_events", "self_storage_access_events_guard"],
+    ["self_storage_access_event_resolutions", "self_storage_access_event_resolutions_guard"],
   ]) {
     await db.query(`ALTER TABLE ${t} DISABLE TRIGGER ${trg}`);
   }
   for (const sql of [
     `DELETE FROM self_storage_access_incidents WHERE empresa_id = $1`,
+    `DELETE FROM self_storage_access_event_resolutions WHERE empresa_id = $1`,
     `DELETE FROM self_storage_access_events WHERE empresa_id = $1`,
     `DELETE FROM self_storage_access_permissions WHERE empresa_id = $1`,
     `DELETE FROM self_storage_temporary_access_doors WHERE temporary_access_id IN (SELECT id FROM self_storage_temporary_accesses WHERE empresa_id = $1)`,
@@ -249,6 +253,7 @@ async function limpiar() {
     ["self_storage_invoices", "self_storage_invoices_guard"],
     ["self_storage_invoice_items", "self_storage_invoice_items_guard"],
     ["self_storage_access_events", "self_storage_access_events_guard"],
+    ["self_storage_access_event_resolutions", "self_storage_access_event_resolutions_guard"],
   ]) {
     await db.query(`ALTER TABLE ${t} ENABLE TRIGGER ${trg}`);
   }
@@ -577,6 +582,9 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     expect(sinConfirmar.message).toMatch(/puede haber llegado o no/);
     // Una sola orden: lo que no se sabe si llegó no se repite solo.
     expect(router.llamadas.filter((l) => l.operacion === "rest.change_state")).toHaveLength(2);
+    // Mientras no se aclare, la puerta no admite otra orden (INC-07 bis); el personal la aclara.
+    expect(await ok(abrir(AUTH_ANA, puerta.id))).toMatchObject({ decision: "denied", reason: "PREVIOUS_UNCERTAIN" });
+    await ok(api(`/access-events/${sinConfirmar.eventId}/clear-uncertain`, admin, { method: "POST", body: { note: "Comprobada: cerrada" } }));
 
     router.fallos = { sinConexion: true };
     pasarela.limite.reiniciar();
@@ -894,6 +902,10 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     expect(cliente.opened).toBe(false);
     expect(cliente).not.toHaveProperty("diagnosis");
     expect(JSON.stringify(cliente)).not.toMatch(/vpn_rms|cloudflare|capa/i);
+    // Si quedó incierta, el personal la aclara antes de volver a probar (INC-07 bis).
+    if (cliente.executionStatus === "timeout") {
+      await ok(api(`/access-events/${cliente.eventId}/clear-uncertain`, admin, { method: "POST", body: { note: "Comprobada: cerrada" } }));
+    }
     pasarela.limite.reiniciar();
     const personal = await ok(api(`/doors/${puerta.id}/open`, admin, { method: "POST", body: { reason: "Prueba de laboratorio" } }));
     expect(personal.diagnosis).toMatchObject({ capa: expect.any(String) });
@@ -901,5 +913,83 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     const d = (await ok(api("/devices", admin)))[0];
     expect(d.status).toBe("offline");
   });
-});
 
+  it("26 · INC-07 bis · tras una orden INCIERTA, otra pulsación no manda nada hasta aclararla; el personal la aclara y vuelve a abrir", async () => {
+    await contratoActivo(ana.id);
+    router.fallos.aperturaSinRespuesta = true;
+    const incierta = await ok(abrir(AUTH_ANA, puerta.id));
+    expect(incierta).toMatchObject({ executionStatus: "timeout", activationConfirmed: false });
+    const ordenes = () => router.llamadas.filter((l) => l.operacion === "rest.change_state").length;
+    const antes = ordenes();
+    // El router ya contestaría, pero la orden anterior sigue sin saberse: se consulta (sólo lectura) y se deniega.
+    router.fallos = {};
+    pasarela.limite.reiniciar();
+    const otra = await ok(abrir(AUTH_ANA, puerta.id));
+    expect(otra).toMatchObject({ decision: "denied", reason: "PREVIOUS_UNCERTAIN", activationConfirmed: false, executionStatus: "not_attempted" });
+    expect(otra.message).toMatch(/no tiene resultado confirmado/);
+    expect(ordenes()).toBe(antes);
+    // Tampoco el personal abre a ciegas.
+    const personal = await ok(api(`/doors/${puerta.id}/open`, admin, { method: "POST", body: { reason: "Prueba" } }));
+    expect(personal).toMatchObject({ decision: "denied", reason: "PREVIOUS_UNCERTAIN" });
+    expect(ordenes()).toBe(antes);
+    // El panel la enseña como la que bloquea la puerta.
+    const inc = (await ok(api("/access-incidents", admin))).find((i: { kind: string; eventId: string }) => i.kind === "open_unconfirmed" && i.eventId === incierta.eventId);
+    expect(inc).toMatchObject({ blocksDoor: true, resolution: null, severity: "high" });
+    // Aclararla: mantenimiento no puede; sin nota, no; con nota, sí, y no se manda nada al equipo.
+    expect((await api(`/access-events/${incierta.eventId}/clear-uncertain`, mant, { method: "POST", body: { note: "Puerta cerrada" } })).status).toBe(403);
+    expect((await api(`/access-events/${incierta.eventId}/clear-uncertain`, admin, { method: "POST", body: { note: "ok" } })).status).toBe(422);
+    await ok(api(`/access-events/${incierta.eventId}/clear-uncertain`, admin, { method: "POST", body: { note: "Comprobada en persona: cerrada" } }));
+    expect(ordenes()).toBe(antes);
+    expect((await api(`/access-events/${incierta.eventId}/clear-uncertain`, admin, { method: "POST", body: { note: "Otra vez la misma" } })).status).toBe(409);
+    const aclarada = (await ok(api("/access-incidents", admin))).find((i: { eventId: string }) => i.eventId === incierta.eventId);
+    expect(aclarada).toMatchObject({ blocksDoor: false, resolution: { state: "checked_by_staff", note: "Comprobada en persona: cerrada" } });
+    const { rows: aud } = await db.query(`SELECT action FROM self_storage_audit_logs WHERE empresa_id = $1 AND action = 'door.uncertain_open_cleared'`, [EMPRESA]);
+    expect(aud).toHaveLength(1);
+    // Ahora sí: UNA orden nueva.
+    pasarela.limite.reiniciar();
+    expect(await ok(abrir(AUTH_ANA, puerta.id))).toMatchObject({ outcome: "sent" });
+    expect(ordenes()).toBe(antes + 1);
+    // La aclaración no se puede cambiar ni borrar.
+    await expect(db.query(`DELETE FROM self_storage_access_event_resolutions WHERE event_id = $1`, [incierta.eventId])).rejects.toThrow(/sólo inserción/);
+    // Una orden que NO es incierta no se «aclara».
+    const { rows: ev } = await db.query(`SELECT id FROM self_storage_access_events WHERE empresa_id = $1 AND execution_status = 'succeeded' LIMIT 1`, [EMPRESA]);
+    expect((await api(`/access-events/${ev[0].id}/clear-uncertain`, admin, { method: "POST", body: { note: "No hace falta" } })).status).toBe(409);
+  }, 30_000);
+
+  it("27 · INC-07 bis · si la PASARELA sabe qué pasó con la orden incierta (consulta de sólo lectura), se aclara sola", async () => {
+    await contratoActivo(ana.id);
+    router.fallos.aperturaSinRespuesta = true;
+    const incierta = await ok(abrir(AUTH_ANA, puerta.id));
+    expect(incierta.executionStatus).toBe("timeout");
+    router.fallos = {};
+    pasarela.limite.reiniciar();
+    // La pasarela de verdad la tiene como «desconocido»: sigue incierta.
+    const real = new GatewayAdapter();
+    const d = { connectionType: "gateway", gatewayKey: "reus-puerta-01" } as never;
+    expect(await real.consultarApertura(d, { doorKey: "reus-principal", idempotencyKey: incierta.eventId })).toMatchObject({ resultado: "incierta" });
+    expect(await real.consultarApertura(d, { doorKey: "reus-principal", idempotencyKey: "00000000-0000-4000-a000-000000000000" })).toMatchObject({ resultado: "no_encontrada" });
+    // Si la pasarela dice que el impulso SÍ se confirmó, queda aclarada y se puede volver a abrir.
+    class Confirma extends GatewayAdapter {
+      override async consultarApertura() {
+        return { resultado: "ejecutada" as const, operationId: "op-confirmada", codigo: null };
+      }
+    }
+    fijarAdapter((x) => (x.connectionType === "gateway" ? new Confirma() : null));
+    try {
+      const antes = router.llamadas.filter((l) => l.operacion === "rest.change_state").length;
+      expect(await ok(abrir(AUTH_ANA, puerta.id))).toMatchObject({ outcome: "sent" });
+      expect(router.llamadas.filter((l) => l.operacion === "rest.change_state").length).toBe(antes + 1);
+    } finally {
+      fijarAdapter(null);
+    }
+    const { rows } = await db.query(`SELECT state, resolved_by, operation_id FROM self_storage_access_event_resolutions WHERE event_id = $1`, [incierta.eventId]);
+    expect(rows[0]).toEqual({ state: "executed", resolved_by: "device", operation_id: "op-confirmada" });
+    // Qué estados de la pasarela aclaran y cuáles no.
+    expect(resultadoDeOperacion("impulso_confirmado", null)).toBe("ejecutada");
+    expect(resultadoDeOperacion("error_comunicacion", "VPN")).toBe("no_ejecutada");
+    expect(resultadoDeOperacion("rechazada", "HTTP_403")).toBe("no_ejecutada");
+    expect(resultadoDeOperacion("rechazada", "HTTP_500")).toBe("incierta");
+    expect(resultadoDeOperacion("desconocido", "SIN_CONFIRMAR")).toBe("incierta");
+    expect(resultadoDeOperacion("recibida", null)).toBe("incierta");
+  }, 30_000);
+});

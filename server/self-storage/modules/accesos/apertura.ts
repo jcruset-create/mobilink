@@ -167,6 +167,7 @@ const MENSAJE: Partial<Record<AccessReason, string>> = {
   // El equipo confirma que ha activado la salida; si la puerta se abre, no lo sabe nadie sin sensor.
   GRANTED: "Orden de apertura confirmada por el dispositivo. Impulso confirmado. Apertura física no verificada: empuja la puerta en los próximos segundos.",
   DOOR_BUSY: "Ya hay otra orden en curso para esta puerta. Espera unos segundos y comprueba la puerta antes de volver a pulsar.",
+  PREVIOUS_UNCERTAIN: "La orden anterior a esta puerta no tiene resultado confirmado y no se manda otra hasta aclararlo. Comprueba la puerta; si sigue cerrada, avisa al centro.",
   RATE_LIMITED: "Demasiados intentos seguidos. Espera un minuto.",
   DEVICE_OFFLINE: "La puerta no tiene conexión ahora mismo. Llama al centro.",
   DEVICE_IN_LAB: "Esta puerta está en pruebas y todavía no se puede abrir desde aquí.",
@@ -333,6 +334,124 @@ async function insertarEvento(
   return rows[0].id;
 }
 
+/**
+ * Órdenes con resultado INCIERTO (INC-07 bis): sin respuesta del equipo,
+ * interrumpidas o sin confirmar el impulso. Mientras haya una sin aclarar en
+ * una puerta, no se manda otra a esa puerta: una nueva pulsación podría dar un
+ * segundo impulso sin saber qué pasó con el primero.
+ *
+ * Se aclara de dos maneras, nunca reenviando nada:
+ *   1. consultando al equipo/pasarela en sólo lectura (`consultarApertura`):
+ *      «ejecutada» o «no_ejecutada» la aclaran; «incierta» o «no_encontrada», no;
+ *   2. a mano, por el personal, que comprueba la puerta (`aclararOrdenIncierta`).
+ *
+ * Sólo cuentan las de las últimas VENTANA_INCIERTA_H horas: una orden de hace
+ * días no bloquea la puerta para siempre (sigue en incidencias).
+ */
+export const VENTANA_INCIERTA_H = 24;
+
+/** Una orden «pendiente» de esta puerta más reciente que esto la deja ocupada. */
+const PUERTA_OCUPADA_S = 25;
+
+/** Condición SQL de «orden de esta puerta sin aclarar» (alias `e`; $1 empresa, $2 puerta). */
+const SIN_ACLARAR = `e.empresa_id = $1 AND e.door_id = $2 AND e.decision = 'granted'
+   AND e.requested_at > now() - make_interval(hours => ${VENTANA_INCIERTA_H})
+   AND NOT EXISTS (SELECT 1 FROM self_storage_access_event_resolutions a WHERE a.event_id = e.id)
+   AND (e.execution_status = 'timeout'
+        OR (e.execution_status = 'pending' AND e.requested_at < now() - make_interval(secs => ${PUERTA_OCUPADA_S})))`;
+
+/** Cómo se aclaró una orden incierta (tabla self_storage_access_event_resolutions, migración 0021). */
+export type Aclaracion = {
+  state: "executed" | "not_executed" | "checked_by_staff";
+  by: "device" | "staff";
+  operationId?: string | null;
+  code?: string | null;
+  staffUserId?: string | null;
+  note?: string | null;
+};
+
+/** Anota la aclaración (una sola vez por orden, y sólo de una orden «timeout»). true si la ha anotado ahora. */
+async function aclarar(eventId: string, a: Aclaracion): Promise<boolean> {
+  const r = await pool.query(
+    `INSERT INTO self_storage_access_event_resolutions (event_id, empresa_id, door_id, device_id, state, resolved_by, operation_id, code, staff_user_id, note)
+     SELECT e.id, e.empresa_id, e.door_id, e.device_id, $2, $3, $4, $5, $6, $7
+       FROM self_storage_access_events e WHERE e.id = $1 AND e.execution_status = 'timeout' AND e.decision = 'granted'
+     ON CONFLICT (event_id) DO NOTHING`,
+    [eventId, a.state, a.by, a.operationId ?? null, a.code?.slice(0, 80) ?? null, a.staffUserId ?? null, a.note?.slice(0, 300) ?? null]
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
+async function quedanInciertas(deviceId: string): Promise<boolean> {
+  const { rows } = await pool.query(
+    `SELECT 1 FROM self_storage_access_events e
+      WHERE e.device_id = $1 AND e.decision = 'granted' AND e.execution_status = 'timeout'
+        AND e.requested_at > now() - make_interval(hours => ${VENTANA_INCIERTA_H})
+        AND NOT EXISTS (SELECT 1 FROM self_storage_access_event_resolutions a WHERE a.event_id = e.id) LIMIT 1`,
+    [deviceId]
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Antes de decidir: las órdenes inciertas de esta puerta se consultan al
+ * equipo (sólo lectura). Lo que no se aclare deja la puerta en PREVIOUS_UNCERTAIN.
+ */
+async function consultarInciertas(p: PeticionApertura, puerta: Awaited<ReturnType<typeof cargarPuerta>>): Promise<void> {
+  // Las «pendientes» que un reinicio dejó a medias pasan antes a «interrumpidas» (sin reenviar).
+  await recuperarInterrumpidas();
+  const { rows } = await pool.query(
+    `SELECT e.id FROM self_storage_access_events e WHERE ${SIN_ACLARAR} AND e.execution_status = 'timeout' ORDER BY e.requested_at DESC LIMIT 5`,
+    [p.empresaId, p.doorId]
+  );
+  const d = puerta.dispositivo;
+  if (!rows.length || !d) return;
+  const adapter = adapterDe(d);
+  if (!adapter.consultarApertura) return;
+  let alguna = false;
+  for (const { id } of rows) {
+    const q = await conTiempo(adapter.consultarApertura(d, { doorKey: puerta.gatewayDoorKey, idempotencyKey: id }), 4_000).catch(() => null);
+    if (!q || (q.resultado !== "ejecutada" && q.resultado !== "no_ejecutada")) continue;
+    alguna =
+      (await aclarar(id, {
+        state: q.resultado === "ejecutada" ? "executed" : "not_executed",
+        by: "device",
+        operationId: q.operationId ?? null,
+        code: q.codigo ?? null,
+      })) || alguna;
+  }
+  if (alguna && !(await quedanInciertas(d.id))) await resolverIncidencias(d.id, ["open_unconfirmed"]);
+}
+
+/**
+ * El personal ha comprobado la puerta y da por aclarada una orden incierta.
+ * Queda registrado quién, cuándo y su nota (auditoría). No manda nada al equipo.
+ */
+export async function aclararOrdenIncierta(empresaId: string, staff: { userId: string; nombre: string; ip: string | null }, eventId: string, nota: string): Promise<{ eventId: string; resolved: true }> {
+  const { rows } = await pool.query(
+    `SELECT e.id, e.door_id, e.device_id, e.execution_status, e.decision,
+            EXISTS (SELECT 1 FROM self_storage_access_event_resolutions a WHERE a.event_id = e.id) AS aclarada
+       FROM self_storage_access_events e WHERE e.id = $1 AND e.empresa_id = $2`,
+    [eventId, empresaId]
+  );
+  const e = rows[0];
+  if (!e) throw noExiste("La orden de apertura");
+  if (e.decision !== "granted" || e.execution_status !== "timeout") {
+    throw new ErrorSelfStorage("NO_INCIERTA", "Esa orden no tiene un resultado incierto: no hay nada que aclarar.", 409);
+  }
+  if (e.aclarada) throw new ErrorSelfStorage("YA_ACLARADA", "Esa orden ya estaba aclarada.", 409);
+  const a: Aclaracion = { state: "checked_by_staff", by: "staff", staffUserId: staff.userId, note: nota.slice(0, 300) };
+  if (!(await aclarar(eventId, a))) throw new ErrorSelfStorage("YA_ACLARADA", "Esa orden ya estaba aclarada.", 409);
+  await auditar(pool, { empresaId, userId: staff.userId, nombre: staff.nombre, ip: staff.ip, tipo: "staff" }, {
+    action: "door.uncertain_open_cleared",
+    entityType: "door",
+    entityId: e.door_id,
+    after: { eventId, note: a.note },
+  });
+  if (e.device_id && !(await quedanInciertas(e.device_id))) await resolverIncidencias(e.device_id, ["open_unconfirmed"]);
+  return { eventId, resolved: true };
+}
+
 export async function abrirPuerta(p: PeticionApertura): Promise<ResultadoApertura> {
   // 0. La puerta tiene que ser de la empresa (si no, «no existe»).
   let puerta = await cargarPuerta(pool, p.empresaId, p.doorId);
@@ -358,10 +477,13 @@ export async function abrirPuerta(p: PeticionApertura): Promise<ResultadoApertur
     }
   }
 
+  // 2b. ¿Quedó incierta una orden anterior a esta puerta? Se consulta al equipo (sólo lectura).
+  await consultarInciertas(p, puerta);
+
   // 3. Decidir y registrar el intento (y consumir el uso del temporal) en una transacción.
   //    Dos pulsaciones idénticas a la vez: la segunda choca con el índice único y
   //    devuelve el resultado de la primera.
-  let decidido: { ev: ReturnType<typeof evaluateAccess>; eventId: string; ocupada: boolean };
+  let decidido: { ev: ReturnType<typeof evaluateAccess>; eventId: string; ocupada: "DOOR_BUSY" | "PREVIOUS_UNCERTAIN" | null };
   try {
     decidido = await decidir(p, puerta);
   } catch (e) {
@@ -376,13 +498,11 @@ export async function abrirPuerta(p: PeticionApertura): Promise<ResultadoApertur
     return respuesta(decidido.eventId, "denied", decidido.ev.reason, "not_attempted", null);
   }
   if (decidido.ocupada) {
-    return respuesta(decidido.eventId, "denied", "DOOR_BUSY", "not_attempted", null);
+    return respuesta(decidido.eventId, "denied", decidido.ocupada, "not_attempted", null);
   }
   return ejecutar(p, puerta, decidido.eventId);
 }
 
-/** Una orden «pendiente» de esta puerta más reciente que esto la deja ocupada. */
-const PUERTA_OCUPADA_S = 25;
 
 function decidir(p: PeticionApertura, puerta: Awaited<ReturnType<typeof cargarPuerta>>) {
   return enTx(async (c) => {
@@ -393,17 +513,22 @@ function decidir(p: PeticionApertura, puerta: Awaited<ReturnType<typeof cargarPu
     if (!cargado) throw noExiste("La persona");
     const ev = evaluateAccess(puerta, cargado.actor, new Date(), p.method);
     // Otra orden a ESTA puerta todavía sin resultado: no se manda una segunda (INC-07).
-    let ocupada = false;
+    let ocupada: "DOOR_BUSY" | "PREVIOUS_UNCERTAIN" | null = null;
     if (ev.granted) {
       const { rows } = await c.query(
         `SELECT 1 FROM self_storage_access_events
           WHERE empresa_id = $1 AND door_id = $2 AND execution_status = 'pending' AND requested_at > now() - make_interval(secs => $3) LIMIT 1`,
         [p.empresaId, p.doorId, PUERTA_OCUPADA_S]
       );
-      ocupada = rows.length > 0;
+      if (rows.length) ocupada = "DOOR_BUSY";
+      else {
+        // Una orden anterior sin aclarar (ni el equipo ni el personal saben qué pasó): no se manda otra.
+        const { rows: inciertas } = await c.query(`SELECT 1 FROM self_storage_access_events e WHERE ${SIN_ACLARAR} LIMIT 1`, [p.empresaId, p.doorId]);
+        if (inciertas.length) ocupada = "PREVIOUS_UNCERTAIN";
+      }
     }
     const concedida = ev.granted && !ocupada;
-    const eventId = await insertarEvento(c, p, puerta, cargado.identidad, ev.contractId, concedida ? "granted" : "denied", ocupada ? "DOOR_BUSY" : ev.reason);
+    const eventId = await insertarEvento(c, p, puerta, cargado.identidad, ev.contractId, concedida ? "granted" : "denied", ocupada ?? ev.reason);
     if (concedida && p.quien.tipo === "temporary") {
       await c.query(`UPDATE self_storage_temporary_accesses SET uses_count = uses_count + 1 WHERE id = $1`, [p.quien.temporaryAccessId]);
     }
@@ -412,7 +537,7 @@ function decidir(p: PeticionApertura, puerta: Awaited<ReturnType<typeof cargarPu
         action: "door.opened_by_admin",
         entityType: "door",
         entityId: p.doorId,
-        after: { eventId, reason: p.adminReason ?? null, decision: concedida ? "granted" : "denied", motivo: ocupada ? "DOOR_BUSY" : ev.reason },
+        after: { eventId, reason: p.adminReason ?? null, decision: concedida ? "granted" : "denied", motivo: ocupada ?? ev.reason },
       });
     }
     return { ev, eventId, ocupada };

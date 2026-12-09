@@ -19,6 +19,14 @@ import { normalizarTelefono } from "../../domain/identidad.ts";
 import { evaluateAccess, horarioValido } from "../../domain/accesos.ts";
 import { adapterDe, conTiempo } from "../../integrations/access-devices/index.ts";
 import { cargarActor, cargarPuerta, dispositivoDeFila } from "./contexto.ts";
+import { VENTANA_INCIERTA_H, type Aclaracion } from "./apertura.ts";
+
+/** Cómo se aclaró una orden incierta (para el detalle de la incidencia). */
+const ACLARACION: Record<string, string> = {
+  executed: "el equipo confirma que se ejecutó",
+  not_executed: "el equipo confirma que NO se ejecutó",
+  checked_by_staff: "el personal comprobó la puerta",
+};
 import { aplicarSync, marcarCambioAcceso, programarAplicacion, registrarComunicacion, type ObjetivoCambio } from "./sincronizacion.ts";
 import type {
   dispositivoAlta,
@@ -590,6 +598,9 @@ export type IncidenciaAcceso = {
   doorName: string | null;
   eventId: string | null;
   detail: string;
+  /** Orden incierta sin aclarar: la puerta no admite nuevas órdenes hasta aclararla (INC-07 bis). */
+  blocksDoor?: boolean;
+  resolution?: { state: Aclaracion["state"]; at: string; note: string | null } | null;
 };
 
 /**
@@ -633,8 +644,11 @@ export async function incidenciasAccesos(empresaId: string, f: { centerId?: stri
     }
   }
   const { rows: fallos } = await pool.query(
-    `SELECT e.id, e.requested_at, e.execution_status, e.device_response, e.door_id, d.name AS door_name, e.device_id, v.name AS device_name
+    `SELECT e.id, e.requested_at, e.execution_status, e.device_response, e.door_id, d.name AS door_name, e.device_id, v.name AS device_name,
+            (e.requested_at > now() - make_interval(hours => ${VENTANA_INCIERTA_H})) AS en_ventana,
+            a.state AS aclarada_estado, a.created_at AS aclarada_en, a.note AS aclarada_nota
        FROM self_storage_access_events e
+       LEFT JOIN self_storage_access_event_resolutions a ON a.event_id = e.id
        LEFT JOIN self_storage_doors d ON d.id = e.door_id
        LEFT JOIN self_storage_devices v ON v.id = e.device_id
       WHERE e.empresa_id = $1 AND e.execution_status IN ('failed','timeout') AND e.requested_at > now() - make_interval(days => $2)
@@ -644,9 +658,14 @@ export async function incidenciasAccesos(empresaId: string, f: { centerId?: stri
   );
   for (const e of fallos) {
     const r = (e.device_response ?? {}) as { code?: string; message?: string };
+    const aclarada = e.aclarada_estado ? { state: e.aclarada_estado as Aclaracion["state"], at: new Date(e.aclarada_en).toISOString(), note: (e.aclarada_nota as string | null) ?? null } : null;
+    // Incierta y sin aclarar: bloquea nuevas órdenes a la puerta hasta que se aclare (INC-07 bis).
+    const bloquea = e.execution_status === "timeout" && !aclarada && e.en_ventana === true;
     out.push({
+      blocksDoor: bloquea,
+      resolution: aclarada,
       kind: e.execution_status === "timeout" ? "open_unconfirmed" : "open_failed",
-      severity: e.execution_status === "timeout" ? "high" : "medium",
+      severity: e.execution_status === "timeout" && !aclarada ? "high" : e.execution_status === "timeout" ? "low" : "medium",
       at: e.requested_at,
       deviceId: e.device_id,
       deviceName: e.device_name,
@@ -655,7 +674,11 @@ export async function incidenciasAccesos(empresaId: string, f: { centerId?: stri
       eventId: e.id,
       detail:
         e.execution_status === "timeout"
-          ? "Orden sin confirmación del equipo: no se sabe si se activó."
+          ? aclarada
+            ? `Orden sin confirmación del equipo. Aclarada: ${ACLARACION[aclarada.state] ?? aclarada.state}.`
+            : bloquea
+              ? "Orden sin confirmación del equipo: no se sabe si se activó. La puerta no admite nuevas órdenes hasta aclararla."
+              : "Orden sin confirmación del equipo: no se sabe si se activó."
           : `El equipo no aceptó la orden${r.code ? ` (${r.code})` : ""}${r.message ? `: ${String(r.message).slice(0, 120)}` : ""}.`,
     });
   }

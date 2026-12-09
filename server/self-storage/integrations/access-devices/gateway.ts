@@ -28,6 +28,7 @@ import {
   type AccessDeviceAdapter,
   type Diagnostico,
   type Entrega,
+  type EstadoOrdenAnterior,
   type ModoEjecucion,
   type DispositivoAcceso,
   type PlanTelefonos,
@@ -141,6 +142,19 @@ const sinPrefijoEs = (n: string) => (/^[6789]\d{8}$/.test(n) ? `+34${n}` : n);
 const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? Math.round(x) : null);
 export const modoDeRespuesta = (j: Record<string, unknown>): ModoEjecucion | null => (j.modo === "real" ? "real" : j.modo === "simulacion" ? "simulacion" : null);
 
+/**
+ * Estado de una operación de apertura del registro de la pasarela → qué se
+ * sabe. Sólo «impulso_confirmado» es «ejecutada»; sólo los estados en los que
+ * es SEGURO que no salió impulso son «no_ejecutada». Todo lo demás, incierta.
+ */
+export function resultadoDeOperacion(estado: string, codigo: string | null): EstadoOrdenAnterior["resultado"] {
+  if (estado === "impulso_confirmado") return "ejecutada";
+  if (estado === "caducada" || estado === "limitada" || estado === "error_comunicacion") return "no_ejecutada";
+  // Rechazada ANTES de mandarla (laboratorio, sin caducidad) o por el router con un 4xx: no hubo impulso.
+  if (estado === "rechazada" && (codigo === "EN_LABORATORIO" || codigo === "SIN_CADUCIDAD" || /^HTTP_4\d\d$/.test(codigo ?? ""))) return "no_ejecutada";
+  return "incierta";
+}
+
 export class GatewayAdapter implements AccessDeviceAdapter {
   async testConnection(d: DispositivoAcceso): Promise<ResultadoConexion> {
     const t0 = Date.now();
@@ -205,6 +219,26 @@ export class GatewayAdapter implements AccessDeviceAdapter {
       const f = fallo(e, t0);
       return f.delivery === "desconocida" ? { ...f, code: "TIMEOUT" } : f;
     }
+  }
+
+  /**
+   * Qué hizo la pasarela con una orden anterior (la buscamos por el id del
+   * evento, que va como `solicitante.id` y como Idempotency-Key). Sólo lectura:
+   * `GET /operations`, nunca un POST (eso podría ejecutarla si no le llegó).
+   */
+  async consultarApertura(_d: DispositivoAcceso, q: { doorKey: string | null | undefined; idempotencyKey: string }): Promise<EstadoOrdenAnterior> {
+    if (!q.doorKey) return { resultado: "no_encontrada" };
+    const { status, j } = await llamar("GET", `/operations?tipo=apertura&puerta=${encodeURIComponent(q.doorKey)}&limite=200`);
+    if (status !== 200 || !Array.isArray(j.operaciones)) return { resultado: "incierta", codigo: String(j.codigo ?? `HTTP_${status}`) };
+    const op = (j.operaciones as Record<string, unknown>[]).find((o) => (o?.solicitante as { id?: unknown } | null | undefined)?.id === q.idempotencyKey);
+    if (!op) return { resultado: "no_encontrada" };
+    const codigo = typeof op.codigo === "string" ? op.codigo : null;
+    return {
+      resultado: resultadoDeOperacion(String(op.estado ?? ""), codigo),
+      operationId: typeof op.id === "string" ? op.id : null,
+      codigo,
+      mode: modoDeRespuesta(op),
+    };
   }
 
   /** La pasarela no reescribe listas enteras a ciegas: se usa `applyPhonePlan`. */
