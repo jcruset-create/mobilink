@@ -1,6 +1,6 @@
 # Latencia de una apertura
 
-Desde que el cliente pulsa «Abrir» hasta que ve «Orden enviada correctamente», la orden recorre este camino:
+Desde que el cliente pulsa «Abrir» hasta que ve «Orden de apertura confirmada por el dispositivo», la orden recorre este camino:
 
 ```text
 Navegador ──HTTPS──▶ Mobilink (Render) ──HTTPS + firma──▶ pasarela (VPS, Singapur)
@@ -26,6 +26,35 @@ Cada tramo cuesta viajes de ida y vuelta (RTT). El VPS está en **Singapur** y e
 En resumen: **un viaje de ida y vuelta VPS ↔ router cuesta entre ~350 y ~490 ms**, y varía bastante de una serie a otra (LTE y Hub de RMS).
 
 Desde el VPS también se comprobó, sin `curl -k`, que la API del router contesta con el certificado verificado (HTTP 200), que la autenticación funciona y que `dout1` se activa 2000 ms y vuelve a 0.
+
+## Pruebas de laboratorio del 8/12/2026 (INC-08)
+
+| Medida | Valor |
+|---|---|
+| `diagnostico latencia` · 20 consultas | primera 2798 ms · mín 996 · **mediana 1301** · p95 2307 ms |
+| Apertura **simulada** desde Mobilink (sin router) | 567 ms |
+| Apertura **real**: dentro de la pasarela (`enPasarelaMs`) / vista desde Mobilink | 2854 ms / 3455 ms |
+| Estado de la salida desde el panel | 1055 ms |
+| Tras el impulso / tras la recuperación | 1476 ms / 1628 ms |
+
+Lectura de los datos (lo que se puede deducir; lo demás se mide):
+
+1. **Mobilink ↔ pasarela ≈ 0,6 s.** La apertura simulada (567 ms) no toca el router: es Render (Frankfurt) → Cloudflare → túnel → VPS (Singapur) → vuelta. La diferencia entre lo que ve Mobilink y lo que tarda la pasarela en la apertura real (3455 − 2854 = 601 ms) es el mismo tramo. Son **dos travesías Europa ↔ Asia por apertura**.
+2. **Pasarela ↔ router: el cuello de botella.** 2854 ms para una orden es compatible con **sesión nueva** (TCP + TLS + login + orden ≈ 4–5 viajes de ~400–490 ms) más el tiempo de proceso del RUT241.
+3. **Las consultas «siguientes» de `diagnostico latencia` (mediana 1301 ms) cuestan unos tres viajes, no uno.** Con la conexión y la sesión reutilizadas deberían costar uno (~400–500 ms) más el proceso del router. O el router **no mantiene** la conexión TLS abierta (cada consulta paga el saludo), o la API de RutOS tarda ~0,8 s en contestar. Desde la versión 1.2.0, `diagnostico latencia` dice cuántas consultas reutilizaron la conexión y la mediana de cada grupo: **es la medida que falta para decidir**.
+
+Objetivo: **menos de 1 s con la sesión reutilizada**, si el router y la red lo permiten. No se promete hasta medirlo.
+
+Qué hacer, en este orden (todo reversible):
+
+| Paso | Qué | Riesgo |
+|---|---|---|
+| 1 | `sudo mobilink-access diagnostico latencia reus-puerta-01 20` con la 1.2.0: ¿las «siguientes» reutilizan la conexión? | Ninguno (solo lectura) |
+| 2 | Si **no** reutilizan: revisar si el router cierra las conexiones (keep-alive de uhttpd/nginx de RutOS). Ajustar `PASARELA_CONEXION_LIBRE_MS` por debajo de lo que el router aguante | Bajo. Si aparecen aperturas `desconocido` con `conexionReutilizada: true`, volver a `0` ([La carrera](#la-carrera-de-la-conexión-reutilizada)) |
+| 3 | Si reutilizan y aun así tarda: el tiempo es del router o de LTE. Probar el Hub de RMS más cercano | Bajo |
+| 4 | Migrar la pasarela a la UE ([MIGRACION-UE.md](MIGRACION-UE.md)) | Medio, con vuelta atrás |
+
+Lo que **no** se hace para ganar tiempo: reintentar órdenes, mantener sesiones del router más allá de su caducidad, quitar la verificación TLS o la firma, o mandar la orden antes de que la decida Mobilink.
 
 ## Ping ≠ tiempo de apertura
 
@@ -112,6 +141,6 @@ En el peor caso, la pasarela puede tardar más que los 15 s de Mobilink (login l
 
 ## Recomendación: un VPS en la UE
 
-Mover la pasarela a un VPS en la UE (por ejemplo, OVHcloud en Francia o Alemania), con el Hub de RMS también en la UE, quitaría dos travesías intercontinentales por apertura. Además resolvería la cuestión de protección de datos: los teléfonos de los clientes pasan por la pasarela y Singapur no tiene decisión de adecuación de la UE. Ver el informe del PR.
+Mover la pasarela a un VPS en la UE (por ejemplo, OVHcloud en Francia o Alemania), con el Hub de RMS también en la UE, quitaría dos travesías intercontinentales por apertura. Además resolvería la cuestión de protección de datos: los teléfonos de los clientes pasan por la pasarela y Singapur no tiene decisión de adecuación de la UE. Propuesta completa, con procedimiento y vuelta atrás: [MIGRACION-UE.md](MIGRACION-UE.md). **No se ha migrado nada.**
 
 La pasarela no depende de dónde esté: se instala igual (GUIA-VPS.md, pasos 1 a 7).

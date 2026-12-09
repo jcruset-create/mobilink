@@ -6,7 +6,7 @@
 import http from "node:http";
 import net from "node:net";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { GatewayAdapter, sinConectar } from "./gateway.ts";
+import { GatewayAdapter, infoPasarela, olvidarRegistroPasarela, sinConectar } from "./gateway.ts";
 import type { DispositivoAcceso, SalidaAcceso } from "./types.ts";
 
 const SECRETO = "s".repeat(40);
@@ -164,5 +164,171 @@ describe("pasarela · Cloudflare Access (opcional)", () => {
       await srv.cerrar();
       expect(r.code).toBe(esperado);
     }
+  });
+});
+
+/** Configura el adaptador contra un servidor de prueba que contesta `status` con `cuerpo` (JSON) o HTML. */
+async function conRespuesta(status: number, cuerpo: object | string) {
+  const srv = await servidor((_q, r) => {
+    r.statusCode = status;
+    if (typeof cuerpo === "string") {
+      r.setHeader("content-type", "text/html");
+      r.end(cuerpo);
+    } else {
+      r.setHeader("content-type", "application/json");
+      r.end(JSON.stringify(cuerpo));
+    }
+  });
+  process.env.ACCESS_GATEWAY_URL = srv.url;
+  process.env.ACCESS_GATEWAY_SECRET = SECRETO;
+  return srv;
+}
+
+describe("INC-02 · fallos clasificados por CAPAS (códigos estructurados, no textos)", () => {
+  it("Cloudflare Access: 403 HTML → capa cloudflare_access (probable); redirección → cloudflare_access (confirmada); la orden no salió", async () => {
+    let srv = await conRespuesta(403, "<html>Forbidden</html>");
+    const r = await new GatewayAdapter().testConnection(dispositivo);
+    await srv.cerrar();
+    expect(r).toMatchObject({ ok: false, code: "AUTH_FAILED", diagnosis: { capa: "cloudflare_access", certeza: "probable", codigo: "CF_ACCESS_DENEGADO" } });
+    srv = await servidor((_q, res) => { res.statusCode = 302; res.setHeader("location", "https://x.cloudflareaccess.com/cdn-cgi/access/login"); res.end(); });
+    process.env.ACCESS_GATEWAY_URL = srv.url;
+    process.env.ACCESS_GATEWAY_SECRET = SECRETO;
+    const a = await new GatewayAdapter().activateOutput(dispositivo, salida);
+    await srv.cerrar();
+    expect(a).toMatchObject({ ok: false, code: "AUTH_FAILED", delivery: "no_enviada", diagnosis: { capa: "cloudflare_access", certeza: "confirmada" } });
+  });
+
+  it("túnel desconectado (530) → cloudflare_tunnel, confirmada", async () => {
+    const srv = await conRespuesta(530, "<html>Error 1033</html>");
+    const r = await new GatewayAdapter().testConnection(dispositivo);
+    await srv.cerrar();
+    expect(r).toMatchObject({ ok: false, code: "OFFLINE", diagnosis: { capa: "cloudflare_tunnel", certeza: "confirmada", codigo: "CF_TUNEL_DESCONECTADO" } });
+  });
+
+  it("INC-02 · pasarela PARADA con el túnel arriba (502 de cloudflared): «la pasarela no contesta», NUNCA «el router no contesta»", async () => {
+    const srv = await conRespuesta(502, "<html>Bad gateway</html>");
+    const r = await new GatewayAdapter().testConnection(dispositivo);
+    await srv.cerrar();
+    expect(r.diagnosis).toEqual({ capa: "pasarela", certeza: "probable", codigo: "PASARELA_NO_CONTESTA" });
+    expect(r.message).not.toMatch(/router no contesta/i);
+    expect(r.message).toMatch(/pasarela/i);
+  });
+
+  it("pasarela sin nadie escuchando (puerto cerrado) → capa pasarela, no enviada", async () => {
+    process.env.ACCESS_GATEWAY_URL = `http://127.0.0.1:${await puertoCerrado()}`;
+    process.env.ACCESS_GATEWAY_SECRET = SECRETO;
+    const a = await new GatewayAdapter().activateOutput(dispositivo, salida);
+    expect(a).toMatchObject({ ok: false, code: "OFFLINE", delivery: "no_enviada", diagnosis: { capa: "pasarela", codigo: "SIN_CONEXION_PASARELA" } });
+  });
+
+  it("firma rechazada por la pasarela (401 con su JSON) → firma_hmac, confirmada", async () => {
+    const srv = await conRespuesta(401, { ok: false, codigo: "FIRMA", mensaje: "Petición sin firma válida." });
+    const r = await new GatewayAdapter().testConnection(dispositivo);
+    await srv.cerrar();
+    expect(r).toMatchObject({ ok: false, code: "AUTH_FAILED", diagnosis: { capa: "firma_hmac", certeza: "confirmada" } });
+  });
+
+  it("la PASARELA contesta y dice que el ROUTER no (online:false): ahora sí es el router/VPN; TLS e autenticación RutOS con su capa", async () => {
+    const casos: [string, string, string][] = [
+      ["SIN_CONEXION", "vpn_rms", "probable"],
+      ["HUELLA_DISTINTA", "tls_router", "confirmada"],
+      ["CERTIFICADO", "tls_router", "confirmada"],
+      ["AUTENTICACION", "auth_rutos", "confirmada"],
+      ["DESTINO_NO_PERMITIDO", "resolucion_router", "confirmada"],
+      ["HTTP", "api_rutos", "confirmada"],
+    ];
+    for (const [codigo, capa, certeza] of casos) {
+      const srv = await conRespuesta(200, { ok: true, online: false, codigo, mensaje: "x" });
+      const r = await new GatewayAdapter().testConnection(dispositivo);
+      await srv.cerrar();
+      expect({ codigo, d: r.diagnosis }).toEqual({ codigo, d: { capa, certeza, codigo } });
+    }
+  });
+
+  it("un 404 que NO es de la pasarela no se toma por «no está en su registro»; uno de la pasarela, sí", async () => {
+    let srv = await conRespuesta(404, "<html>Not found</html>");
+    let r = await new GatewayAdapter().testConnection(dispositivo);
+    await srv.cerrar();
+    expect(r.code).not.toBe("NOT_CONFIGURED");
+    expect(r.diagnosis?.capa).toBe("config_mobilink");
+    srv = await conRespuesta(404, { ok: false, codigo: "NO_EXISTE", mensaje: "No hay ningún dispositivo con esa clave." });
+    r = await new GatewayAdapter().testConnection(dispositivo);
+    await srv.cerrar();
+    expect(r).toMatchObject({ code: "NOT_CONFIGURED", diagnosis: { capa: "registro_pasarela", certeza: "confirmada", codigo: "NO_EXISTE" } });
+  });
+
+  it("apertura: estado desconocido (sin confirmar) → apertura_incierta; impulso no confirmado por el router → SIN_CONFIRMAR", async () => {
+    let srv = await conRespuesta(504, { ok: false, estado: "desconocido", codigo: "SIN_RESPUESTA", modo: "real" });
+    let a = await new GatewayAdapter().activateOutput(dispositivo, salida);
+    await srv.cerrar();
+    expect(a).toMatchObject({ code: "TIMEOUT", delivery: "desconocida", mode: "real" });
+    srv = await conRespuesta(504, { ok: false, estado: "desconocido", codigo: "SIN_CONFIRMAR", modo: "real" });
+    a = await new GatewayAdapter().activateOutput(dispositivo, salida);
+    await srv.cerrar();
+    expect(a.diagnosis).toEqual({ capa: "estado_salida", certeza: "confirmada", codigo: "SIN_CONFIRMAR" });
+  });
+});
+
+describe("INC-01 · el modo es el de la RESPUESTA de la operación", () => {
+  it("la apertura devuelve el modo que dice la pasarela al ejecutarla, con su operación y tiempos", async () => {
+    for (const modo of ["simulacion", "real"] as const) {
+      const srv = await conRespuesta(200, { ok: true, estado: "impulso_confirmado", modo, operacion: "op-1", enPasarelaMs: 2854, latenciaMs: 2700, tiempos: { conexionReutilizada: true } });
+      const a = await new GatewayAdapter().activateOutput(dispositivo, salida);
+      await srv.cerrar();
+      expect(a).toMatchObject({ ok: true, mode: modo, delivery: "enviada", operationId: "op-1", gatewayMs: 2854, routerMs: 2700, sessionReused: true });
+      expect(a.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    }
+  });
+
+  it("si la pasarela no dice el modo, queda null (nunca se supone)", async () => {
+    const srv = await conRespuesta(200, { ok: true, estado: "impulso_confirmado" });
+    const a = await new GatewayAdapter().activateOutput(dispositivo, salida);
+    await srv.cerrar();
+    expect(a.mode).toBeNull();
+  });
+});
+
+describe("INC-03 · el registro de la pasarela: un fallo de comunicación NUNCA es una lista vacía", () => {
+  it("consultado → presente/ausente fiable; inalcanzable → último registro bueno marcado ANTIGUO; recuperación → fresco otra vez", async () => {
+    olvidarRegistroPasarela();
+    let srv = await conRespuesta(200, { ok: true, modo: "simulacion", dispositivos: [{ clave: "reus-puerta-01", nombre: "P1", modelo: "RUT241", protegidos: 3, etapa: "laboratorio" }], puertas: [] });
+    let i = await infoPasarela();
+    await srv.cerrar();
+    expect(i).toMatchObject({ registry: "consultado", stale: false, reachable: true, mode: "simulacion" });
+    expect(i.devices.map((d) => [d.key, d.stage])).toEqual([["reus-puerta-01", "laboratorio"]]);
+
+    // Pasarela parada detrás del túnel: 502 de Cloudflare.
+    srv = await conRespuesta(502, "<html>Bad gateway</html>");
+    i = await infoPasarela();
+    await srv.cerrar();
+    expect(i).toMatchObject({ registry: "inalcanzable", reachable: false, stale: true });
+    expect(i.devices.map((d) => d.key)).toEqual(["reus-puerta-01"]); // el último conocido, no []
+    expect(i.diagnosis?.capa).toBe("pasarela");
+
+    // Token de Cloudflare malo.
+    srv = await conRespuesta(403, "<html>Forbidden</html>");
+    i = await infoPasarela();
+    await srv.cerrar();
+    expect(i).toMatchObject({ registry: "error_autenticacion", stale: true });
+
+    // Error de la propia pasarela.
+    srv = await conRespuesta(500, { ok: false, codigo: "ERROR", mensaje: "Error interno de la pasarela." });
+    i = await infoPasarela();
+    await srv.cerrar();
+    expect(i).toMatchObject({ registry: "error_servidor", reachable: true, stale: true });
+
+    // Vuelve: registro fresco y el dispositivo AUSENTE se puede afirmar.
+    srv = await conRespuesta(200, { ok: true, modo: "real", dispositivos: [], puertas: [] });
+    i = await infoPasarela();
+    await srv.cerrar();
+    expect(i).toMatchObject({ registry: "consultado", stale: false, mode: "real", devices: [] });
+  });
+
+  it("sin registro bueno previo, un fallo no inventa nada: lista vacía PERO marcada como no consultada", async () => {
+    olvidarRegistroPasarela();
+    process.env.ACCESS_GATEWAY_URL = `http://127.0.0.1:${await puertoCerrado()}`;
+    process.env.ACCESS_GATEWAY_SECRET = SECRETO;
+    const i = await infoPasarela();
+    expect(i).toMatchObject({ registry: "inalcanzable", stale: false, reachable: false, lastGoodAt: null });
   });
 });

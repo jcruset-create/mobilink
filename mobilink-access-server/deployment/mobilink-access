@@ -5,8 +5,10 @@
 #   sudo mobilink-access diagnostico tls reus-puerta-01
 #   sudo mobilink-access diagnostico latencia reus-puerta-01 20
 #   sudo mobilink-access diagnostico telefonos reus-puerta-01
+#   sudo mobilink-access diagnostico registro   (cadena del registro de operaciones)
 #   sudo mobilink-access fijar-certificado huella /etc/mobilink/certs/rut241-puerta01.pem
 #   sudo mobilink-access llamar GET /devices
+#   sudo mobilink-access listo [segundos]     (¿LISTO o sólo arrancado?)
 #
 # Carga la misma configuración que el servicio y ejecuta el script con el
 # usuario del servicio (sin privilegios), nunca como root.
@@ -14,10 +16,11 @@ set -euo pipefail
 if [[ $EUID -ne 0 ]]; then echo "Ejecutar con sudo (para leer la configuración)" >&2; exit 1; fi
 APP=/opt/mobilink-access-server/actual
 herramienta="${1:-}"; shift || true
+if [[ "$herramienta" == "listo" ]]; then exec bash "$APP/deployment/listo.sh" "$@"; fi
 case "$herramienta" in
   diagnostico|fijar-certificado) script="scripts/$herramienta.ts" ;;
   llamar) script="scripts/llamar-pasarela.ts" ;;
-  *) echo "Uso: mobilink-access diagnostico|fijar-certificado|llamar …" >&2; exit 2 ;;
+  *) echo "Uso: mobilink-access diagnostico|fijar-certificado|llamar|listo …" >&2; exit 2 ;;
 esac
 set -a
 # shellcheck disable=SC1091

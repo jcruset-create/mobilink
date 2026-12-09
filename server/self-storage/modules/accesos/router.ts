@@ -10,6 +10,8 @@ import {
   dispositivoCambio,
   filtroEventos,
   filtroIncidenciasAcceso,
+  filtroHistorialIncidencias,
+  confirmacionSync,
   miembroAlta,
   miembroCambio,
   permisoManual,
@@ -22,6 +24,7 @@ import {
 import { baseApp } from "../../shared/urls.ts";
 import * as servicio from "./service.ts";
 import { abrirPuerta } from "./apertura.ts";
+import { historialIncidencias } from "./incidencias.ts";
 import * as telefonos from "./telefonos.ts";
 import { infoPasarela } from "../../integrations/access-devices/gateway.ts";
 
@@ -48,8 +51,13 @@ export function routerAccesos(): Router {
   r.post("/devices/:id/test", exigirPermiso("ss.devices.test"), ruta(async (req, res) => {
     res.json(await servicio.probarDispositivo(actorDe(req), idDe(req, "id", "El dispositivo")));
   }));
+  // Vista previa de la sincronización: no escribe en el router (INC-06).
+  r.get("/devices/:id/sync-preview", exigirPermiso("ss.devices.manage"), ruta(async (req, res) => {
+    res.json(await telefonos.vistaPreviaSync(actorDe(req).empresaId, idDe(req, "id", "El dispositivo")));
+  }));
+  // Escribir en el router: sólo con el `planHash` de la vista previa que la persona ha visto.
   r.post("/devices/:id/sync", exigirPermiso("ss.devices.manage"), ruta(async (req, res) => {
-    res.json(await servicio.sincronizarAhora(actorDe(req), idDe(req, "id", "El dispositivo")));
+    res.json(await servicio.sincronizarAhora(actorDe(req), idDe(req, "id", "El dispositivo"), validar(confirmacionSync, req.body ?? {})));
   }));
   // ── Teléfonos del dispositivo: calculados, protegidos, importados y lo que tiene el router ──
   const did = (req: Request) => idDe(req, "id", "El dispositivo");
@@ -109,6 +117,11 @@ export function routerAccesos(): Router {
   r.get("/access-incidents", exigirPermiso("ss.access.view"), ruta(async (req, res) => {
     const f = validar(filtroIncidenciasAcceso, req.query);
     res.json(await servicio.incidenciasAccesos(actorDe(req).empresaId, f));
+  }));
+
+  /** Historial de episodios (abiertos y resueltos) con inicio, recuperación, duración y ocurrencias. Sólo de SU empresa. */
+  r.get("/access-incidents/history", exigirPermiso("ss.access.view"), ruta(async (req, res) => {
+    res.json(await historialIncidencias(actorDe(req).empresaId, validar(filtroHistorialIncidencias, req.query)));
   }));
 
   r.get("/access-events", exigirPermiso("ss.access.view"), ruta(async (req, res) => {

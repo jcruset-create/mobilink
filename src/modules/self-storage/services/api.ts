@@ -41,6 +41,9 @@ import type {
   MiembroContrato,
   Puerta,
   ResultadoApertura,
+  DiagnosticoAcceso,
+  VistaPreviaSync,
+  EpisodioIncidencia,
   IncidenciaAcceso,
   Ajustes,
   Bootstrap,
@@ -311,8 +314,14 @@ export const ejecutarTrabajo = (name: Trabajo) => pedir<unknown>(`/jobs/${name}/
 export const dispositivos = (centerId?: string | null) => pedir<Dispositivo[]>(`/devices${query({ centerId })}`);
 export const crearDispositivo = (d: Record<string, unknown>) => pedir<Dispositivo>("/devices", json(d));
 export const editarDispositivo = (id: string, d: Record<string, unknown>) => pedir<Dispositivo>(`/devices/${id}`, json(d, "PATCH"));
-export const probarDispositivo = (id: string) => pedir<{ ok: boolean; latencyMs: number; code: string | null; message: string | null }>(`/devices/${id}/test`, json({}));
-export const sincronizarDispositivo = (id: string) => pedir<Dispositivo>(`/devices/${id}/sync`, json({}));
+export const probarDispositivo = (id: string) =>
+  pedir<{ ok: boolean; latencyMs: number; code: string | null; message: string | null; diagnosis?: DiagnosticoAcceso | null }>(`/devices/${id}/test`, json({}));
+/** Vista previa: NO escribe en el router. */
+export const vistaPreviaSync = (id: string) => pedir<VistaPreviaSync>(`/devices/${id}/sync-preview`);
+/** Escribe en el router SÓLO el plan confirmado (su `planHash`). Si ha cambiado, 409 PLAN_CAMBIADO. */
+export const sincronizarDispositivo = (id: string, planHash: string) => pedir<Dispositivo>(`/devices/${id}/sync`, json({ planHash }));
+export const historialIncidencias = (f: { centerId?: string | null; deviceId?: string | null; desde?: string; hasta?: string; severity?: string; state?: string } = {}) =>
+  pedir<EpisodioIncidencia[]>(`/access-incidents/history${query(f)}`);
 export const crearSalida = (deviceId: string, d: Record<string, unknown>) => pedir<Dispositivo>(`/devices/${deviceId}/outputs`, json(d));
 export const infoPasarela = () => pedir<InfoPasarela>("/access-gateway");
 export const telefonosDispositivo = (id: string) => pedir<VistaTelefonos>(`/devices/${id}/phones`);

@@ -259,6 +259,7 @@ export const ACCESS_REASONS = [
   "DEVICE_OFFLINE",
   "DEVICE_IN_LAB",
   "RATE_LIMITED",
+  "DOOR_BUSY",
 ] as const;
 export type AccessReason = (typeof ACCESS_REASONS)[number];
 export const ETIQUETA_ACCESS_REASON: Record<AccessReason, string> = {
@@ -287,6 +288,7 @@ export const ETIQUETA_ACCESS_REASON: Record<AccessReason, string> = {
   DEVICE_OFFLINE: "Dispositivo sin conexión",
   DEVICE_IN_LAB: "Dispositivo en pruebas (laboratorio)",
   RATE_LIMITED: "Demasiados intentos",
+  DOOR_BUSY: "Otra orden en curso en la puerta",
 };
 
 /**
@@ -318,6 +320,71 @@ export const ETIQUETA_DEVICE_STAGE: Record<DeviceStage, string> = {
   lab: "Laboratorio",
   production: "Producción",
 };
+
+/**
+ * Capa de la cadena en la que falló algo (INC-02):
+ *   Mobilink → Cloudflare Access → Cloudflare Tunnel → pasarela (VPS) → firma
+ *   → registro de la pasarela → VPN RMS → resolución del router → TLS del
+ *   router → autenticación RutOS → API RutOS → estado de la salida.
+ * Se decide con códigos y estados HTTP, nunca comparando textos.
+ */
+export const CAPAS_FALLO = [
+  "config_mobilink",
+  "cloudflare_access",
+  "cloudflare_tunnel",
+  "pasarela",
+  "firma_hmac",
+  "registro_pasarela",
+  "vpn_rms",
+  "resolucion_router",
+  "tls_router",
+  "auth_rutos",
+  "api_rutos",
+  "estado_salida",
+  "tiempo_agotado",
+  "apertura_incierta",
+  "desconocida",
+] as const;
+export type CapaFallo = (typeof CAPAS_FALLO)[number];
+export const ETIQUETA_CAPA_FALLO: Record<CapaFallo, string> = {
+  config_mobilink: "Configuración de Mobilink",
+  cloudflare_access: "Cloudflare Access",
+  cloudflare_tunnel: "Cloudflare Tunnel",
+  pasarela: "Servicio de la pasarela (VPS)",
+  firma_hmac: "Firma HMAC",
+  registro_pasarela: "Registro de la pasarela",
+  vpn_rms: "VPN RMS / router",
+  resolucion_router: "Resolución del router",
+  tls_router: "TLS del router",
+  auth_rutos: "Autenticación RutOS",
+  api_rutos: "API de RutOS",
+  estado_salida: "Estado de la salida",
+  tiempo_agotado: "Tiempo agotado",
+  apertura_incierta: "Resultado incierto",
+  desconocida: "Desconocida",
+};
+
+/** Modo en el que se ejecutó una apertura (lo devuelve quien la ejecuta). */
+export const EXECUTION_MODES = ["simulacion", "real", "desconocido"] as const;
+export type ExecutionMode = (typeof EXECUTION_MODES)[number];
+
+/**
+ * Fase de una apertura (INC-09). Lo que se sabe, sin adornos:
+ *   requested          solicitada, aún sin resultado
+ *   denied             no autorizada (no se mandó nada)
+ *   not_sent           autorizada pero NO salió hacia el equipo (seguro)
+ *   impulse_confirmed  el equipo confirmó el impulso de la salida
+ *   impulse_not_confirmed  el equipo contestó sin confirmar el impulso
+ *   rejected           el equipo o la pasarela la rechazaron
+ *   interrupted        se cortó a mitad (reinicio): no se sabe si llegó
+ *   unknown            salió y no hubo respuesta: no se sabe si llegó
+ * La apertura FÍSICA no se sabe sin sensor: `physicalOpening`.
+ */
+export const OPEN_PHASES = ["requested", "denied", "not_sent", "impulse_confirmed", "impulse_not_confirmed", "rejected", "interrupted", "unknown"] as const;
+export type OpenPhase = (typeof OPEN_PHASES)[number];
+/** Sin sensor de puerta, la apertura física NUNCA se afirma. «sensor_*» queda para cuando haya sensor. */
+export const PHYSICAL_OPENINGS = ["not_verifiable", "sensor_open", "sensor_closed"] as const;
+export type PhysicalOpening = (typeof PHYSICAL_OPENINGS)[number];
 
 export const EXECUTION_STATUSES = ["not_attempted", "pending", "succeeded", "failed", "timeout"] as const;
 export type ExecutionStatus = (typeof EXECUTION_STATUSES)[number];
