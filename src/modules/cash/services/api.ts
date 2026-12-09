@@ -405,6 +405,22 @@ export const adjuntarDocumentoAIngreso = (depositId: number, fichero: File) => {
   });
 };
 
+/** El cierre de caja de Genes de una jornada, si está adjunto. */
+export const cierreErpDeJornada = (sessionId: number) =>
+  pedir<{ documento: (DocumentoOperacion & { subidoPorNombre: string | null }) | null }>(
+    `/sessions/${sessionId}/erp-close`
+  );
+
+/** Adjunta (o sustituye) el PDF del cierre de Genes de una jornada. */
+export const adjuntarCierreErp = (sessionId: number, fichero: File) => {
+  const cuerpo = new FormData();
+  cuerpo.append("documento", fichero);
+  return pedir<{ documento: DocumentoOperacion }>(`/sessions/${sessionId}/erp-close`, {
+    method: "POST",
+    body: cuerpo,
+  });
+};
+
 export const anularDocumento = (id: number, motivo: string) =>
   pedir<{ documento: DocumentoOperacion }>(`/documents/${id}/void`, json({ motivo }));
 
@@ -416,12 +432,26 @@ export const anularDocumento = (id: number, motivo: string) =>
  * token de sesión». Sirve para cualquier informe: el de cierre y el resguardo
  * del ingreso comparten este camino.
  */
-export async function descargarPdf(ruta: string): Promise<Blob> {
+export async function descargarPdf(ruta: string, cuerpo?: unknown): Promise<Blob> {
   const cabeceras = await sessionHeaders();
 
   let res: Response;
   try {
-    res = await fetch(`${BASE}${ruta}`, { headers: cabeceras });
+    /*
+     * Con cuerpo va por POST: es un papel de algo que todavía no está guardado
+     * —la hoja del cambio antes de confirmarlo— y lo que hay que pintar viaja
+     * con la petición.
+     */
+    res = await fetch(
+      `${BASE}${ruta}`,
+      cuerpo === undefined
+        ? { headers: cabeceras }
+        : {
+            method: "POST",
+            headers: { ...cabeceras, "Content-Type": "application/json" },
+            body: JSON.stringify(cuerpo),
+          }
+    );
   } catch {
     throw new ErrorApiCaja("SIN_CONEXION", "No hay conexión con el servidor.", 0);
   }
@@ -653,6 +683,16 @@ export const darCambio = (datos: {
   entregado: LineaDenominacion[];
   concepto?: string;
 }) => pedir<RespuestaOperacion>("/exchange", json(datos));
+
+/** Abre a mano cartuchos o bolsas: sus monedas pasan a sueltas. Neto cero. */
+export const abrirEnvase = (
+  sessionId: number,
+  datos: { valor: number; formato: "cartucho" | "bolsa"; cantidad: number }
+) =>
+  pedir<{ operacionId: number; numero: string; valor: number; envases: number; piezas: number }>(
+    `/sessions/${sessionId}/open-container`,
+    json(datos)
+  );
 
 // ── Operaciones ────────────────────────────────────────────────────────────
 

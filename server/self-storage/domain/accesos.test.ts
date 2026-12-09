@@ -108,6 +108,17 @@ describe("evaluateAccess", () => {
     // Un bloqueo se enseña antes que el estado del dispositivo.
     expect(evaluateAccess(puerta({ salida: null }), cliente([contrato({ bloqueos: ["security"] })]), AHORA, "app").reason).toBe("SECURITY_BLOCK");
   });
+
+  it("dispositivo en LABORATORIO: el personal abre; clientes no, ni por la app ni por llamada (ni en su lista de teléfonos)", () => {
+    const lab = puerta({ salida: { enabled: true, dispositivo: { enabled: true, status: "online", stage: "lab" } } });
+    expect(evaluateAccess(lab, cliente([contrato()]), AHORA, "app").reason).toBe("DEVICE_IN_LAB");
+    expect(evaluateAccess(lab, cliente([contrato()]), AHORA, "phone").reason).toBe("DEVICE_IN_LAB");
+    // También al calcular la lista de teléfonos (que no mira el estado del dispositivo).
+    expect(evaluateAccess(lab, cliente([contrato()]), AHORA, "phone", { ignorarDispositivo: true }).reason).toBe("DEVICE_IN_LAB");
+    expect(evaluateAccess(lab, { tipo: "staff" }, AHORA, "admin").granted).toBe(true);
+    const prod = puerta({ salida: { enabled: true, dispositivo: { enabled: true, status: "online", stage: "production" } } });
+    expect(evaluateAccess(prod, cliente([contrato()]), AHORA, "app").granted).toBe(true);
+  });
 });
 
 describe("horario", () => {

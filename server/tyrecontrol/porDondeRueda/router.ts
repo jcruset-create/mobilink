@@ -24,6 +24,7 @@ import { estadoCarga, iniciarCarga, REGIONES } from "./cargaRegion.ts";
 import { consumoPeriodoPorVehiculo, consumoPorDias, type FilaLectura } from "./consumo.ts";
 import { armarInformeConsumos, type VehiculoMeta } from "./informeConsumos.ts";
 import { LITROS_HORA_RALENTI, ralentiPeriodo, type DiaGps } from "./ralenti.ts";
+import { patronUso } from "./patronUso.ts";
 import { analizarPresionConsumo, DIAS_VALIDEZ_PRESION, type ObjetivoConfig, type RevisionPresion, type VehiculoPresion } from "./presionConsumo.ts";
 
 const PAGINA = 1000;
@@ -371,6 +372,9 @@ export function createPorDondeRuedaRouter(): Router {
 
       res.json({
         empresaId, desde, hasta, litrosHoraRalenti: LITROS_HORA_RALENTI,
+        // Pestaña «Resumen»: a qué horas y qué días rueda la flota marcada, y
+        // por qué carreteras (patronUso.ts). Los días del periodo, sin el de cierre.
+        patron: patronUso([...gpsPor.values()].flat().filter((d) => d.fecha <= hasta), filas),
         trabajo: {
           ultimaVuelta: vuelta, ventana,
           mapa: { teselas: teselas ?? 0, ultimaCarga: (ultimaTesela as any)?.cargada_at ?? null },

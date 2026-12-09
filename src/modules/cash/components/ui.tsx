@@ -234,6 +234,8 @@ export function AvisoCartuchos({
 export function BotonInforme({
   ruta,
   nombre,
+  cuerpo,
+  disabled,
   className,
   children,
 }: {
@@ -241,6 +243,9 @@ export function BotonInforme({
   ruta: string;
   /** Nombre del fichero al guardarlo, sin extensión. */
   nombre: string;
+  /** Si lo hay, el PDF se pide por POST con esto: lo que aún no está guardado. */
+  cuerpo?: unknown;
+  disabled?: boolean;
   className?: string;
   children?: ReactNode;
 }) {
@@ -251,7 +256,7 @@ export function BotonInforme({
     setCargando(true);
     setError("");
     try {
-      const blob = await descargarPdf(ruta);
+      const blob = await descargarPdf(ruta, cuerpo);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -267,7 +272,12 @@ export function BotonInforme({
 
   return (
     <>
-      <button onClick={() => void abrir()} disabled={cargando} className={className} title={error}>
+      <button
+        onClick={() => void abrir()}
+        disabled={cargando || disabled}
+        className={className}
+        title={error}
+      >
         <FileDown className="h-3.5 w-3.5" />
         {cargando ? "Generando…" : (children ?? "Informe")}
       </button>

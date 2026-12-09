@@ -24,8 +24,11 @@ import { supabase } from "../../administracion/services/supabase";
 import * as api from "./api";
 import FianzaPortal from "./FianzaPortal";
 import { ModalFirma } from "../components/Dialogos";
+import { nuevoIdPeticion } from "../services/idPeticion";
 import {
   ETIQUETA_ACCESS_REASON,
+  ETIQUETA_OPEN_OUTCOME,
+  type OpenOutcome,
   ETIQUETA_CONTRACT_STATUS,
   ETIQUETA_INVOICE_STATUS,
   ETIQUETA_CONTRACT_STAGE,
@@ -542,20 +545,127 @@ function MetodoPago() {
 
 // ── Accesos ─────────────────────────────────────────────────────────────────
 
+const DIAS = ["", "L", "M", "X", "J", "V", "S", "D"];
+function horarioTexto(h: api.PuertaPortal["schedule"]): string {
+  if (!h?.rules?.length) return "Abierta las 24 horas";
+  return h.rules
+    .map((r) => {
+      const dias = r.days.length === 7 ? "Todos los días" : r.days.map((d) => DIAS[d] ?? "").join(" ");
+      return `${dias} · ${r.from}–${r.to}`;
+    })
+    .join(" / ");
+}
+
+type EstadoBoton = "available" | OpenOutcome;
+const ETQ_BOTON: Record<EstadoBoton, string> = { available: "Disponible", ...ETIQUETA_OPEN_OUTCOME };
+const COLOR_BOTON: Record<EstadoBoton, string> = {
+  available: "text-slate-300",
+  pending: "text-amber-300",
+  sent: "text-emerald-300",
+  denied: "text-rose-300",
+  suspended: "text-rose-300",
+  offline: "text-amber-300",
+  error: "text-rose-300",
+};
+
+/**
+ * Botón «Abrir» con sus siete estados (Disponible, Enviando solicitud, Orden
+ * enviada correctamente, Acceso denegado, Dispositivo desconectado, Error de
+ * comunicación, Acceso suspendido). Lo que se puede hacer lo decide el
+ * servidor; aquí sólo se pinta.
+ *
+ *   · No se puede pulsar dos veces: mientras se envía queda desactivado, y
+ *     tras una orden confirmada espera unos segundos.
+ *   · Si se corta la red, el reintento lleva el MISMO identificador: el
+ *     servidor devuelve el resultado de la primera sin mandar otra orden.
+ *   · Nunca dice «Puerta abierta»: sin sensor sólo se sabe que el equipo
+ *     confirmó la activación.
+ */
+function BotonApertura({
+  inicial,
+  puedeAbrir,
+  otraEnCurso,
+  onEnCurso,
+  pedir,
+  onFin,
+}: {
+  inicial: EstadoBoton;
+  puedeAbrir: boolean;
+  otraEnCurso: boolean;
+  onEnCurso: (si: boolean) => void;
+  pedir: (requestId: string) => Promise<api.ResultadoAperturaPortal>;
+  onFin: () => void;
+}) {
+  const [enviando, setEnviando] = useState(false);
+  const [ultimo, setUltimo] = useState<{ estado: EstadoBoton; texto: string } | null>(null);
+  const [idPendiente, setIdPendiente] = useState<string | null>(null);
+  const [espera, setEspera] = useState(false);
+  useEffect(() => {
+    if (!espera) return;
+    const t = setTimeout(() => setEspera(false), 4_000);
+    return () => clearTimeout(t);
+  }, [espera]);
+
+  const pulsar = async () => {
+    if (enviando || espera) return;
+    const id = idPendiente ?? nuevoIdPeticion();
+    setEnviando(true);
+    onEnCurso(true);
+    setUltimo({ estado: "pending", texto: "" });
+    try {
+      const r = await pedir(id);
+      setIdPendiente(null);
+      const texto =
+        r.outcome === "sent"
+          ? "El equipo ha confirmado la orden. Empuja la puerta en los próximos segundos."
+          : r.decision === "denied"
+              ? `${ETIQUETA_ACCESS_REASON[r.reason]}. ${r.message}`
+              : r.message;
+      setUltimo({ estado: r.outcome, texto });
+      if (r.outcome === "sent") setEspera(true);
+    } catch (e) {
+      // Sin respuesta del servidor (red, 5xx): no se sabe si llegó. El reintento repite la MISMA solicitud.
+      const sinRespuesta = e instanceof api.ErrorPortal ? e.status === 0 || e.status >= 500 : true;
+      setIdPendiente(sinRespuesta ? id : null);
+      setUltimo({
+        estado: e instanceof api.ErrorPortal && e.status === 429 ? "denied" : "error",
+        texto: sinRespuesta ? `${msg(e)} Puedes reintentar: se reenvía la misma solicitud y nunca se abrirá dos veces.` : msg(e),
+      });
+    }
+    setEnviando(false);
+    onEnCurso(false);
+    onFin();
+  };
+
+  const estado: EstadoBoton = enviando ? "pending" : (ultimo?.estado ?? inicial);
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <button className={`${btn} min-w-[7rem] py-3`} disabled={!puedeAbrir || enviando || espera || otraEnCurso} onClick={() => void pulsar()}>
+        {enviando ? "Enviando…" : idPendiente ? "Reintentar" : "Abrir"}
+      </button>
+      <span className={`text-[12px] font-semibold ${COLOR_BOTON[estado]}`} aria-live="polite">
+        {ETQ_BOTON[estado]}
+      </span>
+      {ultimo?.texto && !enviando && <span className={`max-w-[16rem] text-right text-[12px] ${COLOR_BOTON[ultimo.estado]}`}>{ultimo.texto}</span>}
+    </div>
+  );
+}
+
 const COLOR_RESULTADO: Record<string, string> = { succeeded: "text-emerald-300", failed: "text-rose-300", timeout: "text-rose-300", pending: "text-amber-300" };
 
 function Accesos() {
   const [puertas, setPuertas] = useState<api.PuertaPortal[] | null>(null);
   const [eventos, setEventos] = useState<api.EventoPortal[] | null>(null);
+  const [telefonos, setTelefonos] = useState<api.TelefonoAcceso[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [abriendo, setAbriendo] = useState<string | null>(null);
-  const [resultado, setResultado] = useState<{ doorId: string; ok: boolean; texto: string } | null>(null);
 
   const cargar = useCallback(async () => {
     try {
-      const [p, e] = await Promise.all([api.puertas(), api.aperturas()]);
+      const [p, e, t] = await Promise.all([api.puertas(), api.aperturas(), api.telefonosAcceso().catch(() => null)]);
       setPuertas(p);
       setEventos(e);
+      setTelefonos(t);
       setError(null);
     } catch (e) {
       setError(msg(e));
@@ -565,40 +675,69 @@ function Accesos() {
     void cargar();
   }, [cargar]);
 
-  const abrir = async (p: api.PuertaPortal) => {
-    setAbriendo(p.id);
-    setResultado(null);
-    try {
-      const r = await api.abrir(p.id);
-      setResultado({ doorId: p.id, ok: r.opened, texto: r.decision === "denied" ? `${ETIQUETA_ACCESS_REASON[r.reason]}. ${r.message}` : r.message });
-    } catch (e) {
-      setResultado({ doorId: p.id, ok: false, texto: msg(e) });
-    }
-    setAbriendo(null);
-    void cargar();
-  };
 
   return (
     <div className="space-y-3">
-      <h1 className="text-xl font-black">Accesos</h1>
+      <h1 className="text-xl font-black">Mis accesos</h1>
       {error && <Fallo>{error}</Fallo>}
-      {puertas?.length === 0 && <p className="text-sm text-slate-400">No tienes puertas que abrir desde la app.</p>}
+      {puertas?.length === 0 && <p className="text-sm text-slate-400">No tienes puertas que abrir.</p>}
       {puertas?.map((p) => (
         <Caja key={p.id}>
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="font-bold">{p.name}</div>
-              {!p.canOpen && <div className="text-[12px] text-amber-300">{ETIQUETA_ACCESS_REASON[p.reason]}</div>}
+              <div className="text-[12px] text-slate-400">{horarioTexto(p.schedule)}</div>
+              {p.appEnabled && !p.canOpen && <div className="text-[12px] text-amber-300">{ETIQUETA_ACCESS_REASON[p.reason]}</div>}
             </div>
-            <button className={`${btn} min-w-[7rem] py-3`} disabled={!p.canOpen || abriendo !== null} onClick={() => void abrir(p)}>
-              {abriendo === p.id ? "Abriendo…" : "Abrir"}
-            </button>
+            {p.appEnabled && (
+              <BotonApertura
+                inicial={p.buttonState}
+                puedeAbrir={p.canOpen}
+                otraEnCurso={abriendo !== null && abriendo !== p.id}
+                onEnCurso={(si) => setAbriendo(si ? p.id : null)}
+                pedir={(id) => api.abrir(p.id, id)}
+                onFin={() => void cargar()}
+              />
+            )}
           </div>
-          {resultado?.doorId === p.id && <div className={`mt-2 text-sm ${resultado.ok ? "text-emerald-300" : "text-rose-300"}`}>{resultado.texto}</div>}
+          {p.phone && (
+            <div className="mt-2 text-[13px] text-slate-300">
+              {p.phone.number ? (
+                <>
+                  También abre llamando al{" "}
+                  <a className="font-bold text-orange-300" href={`tel:${p.phone.number.replace(/\s/g, "")}`}>
+                    {p.phone.number}
+                  </a>{" "}
+                  desde un teléfono autorizado (la llamada no se descuelga).
+                </>
+              ) : (
+                "También abre llamando desde un teléfono autorizado."
+              )}
+              {!p.phone.allowedNow && <span className="text-amber-300"> Ahora no: {ETIQUETA_ACCESS_REASON[p.phone.reason]}.</span>}
+            </div>
+          )}
         </Caja>
       ))}
-      <h2 className="pt-2 text-sm font-bold">Últimas aperturas</h2>
-      {eventos?.length === 0 && <p className="text-sm text-slate-400">Todavía no hay aperturas.</p>}
+      {telefonos && (
+        <>
+          <h2 className="pt-2 text-sm font-bold">Teléfonos que abren llamando</h2>
+          {telefonos.length === 0 ? (
+            <p className="text-sm text-slate-400">Ninguno. Pide en recepción que autoricen tu móvil para abrir llamando.</p>
+          ) : (
+            <div className="flex flex-wrap gap-2 text-[13px]">
+              {telefonos.map((t) => (
+                <span key={t.phone} className="rounded-xl bg-slate-800 px-3 py-1">
+                  {t.phone}
+                  {t.label ? <span className="text-slate-400"> · {t.label}</span> : null}
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="text-[12px] text-slate-500">Los cambios pueden tardar unos minutos en llegar a la puerta.</p>
+        </>
+      )}
+      <h2 className="pt-2 text-sm font-bold">Últimas solicitudes de apertura</h2>
+      {eventos?.length === 0 && <p className="text-sm text-slate-400">Todavía no hay solicitudes.</p>}
       <div className="space-y-1">
         {eventos?.map((e) => (
           <div key={e.id} className="flex items-center justify-between rounded-xl bg-slate-800 px-3 py-2 text-[13px]">
@@ -607,7 +746,15 @@ function Accesos() {
               {e.actorName ? <span className="text-slate-400"> · {e.actorName}</span> : null}
             </span>
             <span className={e.decision === "denied" ? "text-rose-300" : COLOR_RESULTADO[e.executionStatus] ?? "text-slate-300"}>
-              {e.decision === "denied" ? ETIQUETA_ACCESS_REASON[e.reason] : e.executionStatus === "succeeded" ? "Abierta" : e.executionStatus === "pending" ? "Enviando…" : "No se abrió"}
+              {e.decision === "denied"
+                ? ETIQUETA_ACCESS_REASON[e.reason]
+                : e.executionStatus === "succeeded"
+                  ? "Orden enviada"
+                  : e.executionStatus === "pending"
+                    ? "Enviando…"
+                    : e.executionStatus === "timeout"
+                      ? "Sin confirmar"
+                      : "No enviada"}
             </span>
           </div>
         ))}
@@ -626,24 +773,10 @@ export function AbrirConEnlace() {
   const [datos, setDatos] = useState<api.EnlacePortal | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [abriendo, setAbriendo] = useState<string | null>(null);
-  const [resultado, setResultado] = useState<{ doorId: string; ok: boolean; texto: string } | null>(null);
   const cargar = useCallback(() => api.enlace(token).then(setDatos, (e) => setError(e instanceof api.ErrorPortal && e.status === 404 ? "Este enlace no es válido." : msg(e))), [token]);
   useEffect(() => {
     void cargar();
   }, [cargar]);
-
-  const abrir = async (doorId: string) => {
-    setAbriendo(doorId);
-    setResultado(null);
-    try {
-      const r = await api.abrirConEnlace(token, doorId);
-      setResultado({ doorId, ok: r.opened, texto: r.decision === "denied" ? `${ETIQUETA_ACCESS_REASON[r.reason]}. ${r.message}` : r.message });
-    } catch (e) {
-      setResultado({ doorId, ok: false, texto: msg(e) });
-    }
-    setAbriendo(null);
-    void cargar();
-  };
 
   const usosRestantes = datos?.maxUses != null ? Math.max(0, datos.maxUses - datos.usesCount) : null;
   return (
@@ -664,11 +797,15 @@ export function AbrirConEnlace() {
               <Caja key={d.id}>
                 <div className="flex items-center justify-between gap-3">
                   <div className="font-bold">{d.name}</div>
-                  <button className={`${btn} min-w-[7rem] py-3`} disabled={abriendo !== null || datos.status !== "active" || usosRestantes === 0} onClick={() => void abrir(d.id)}>
-                    {abriendo === d.id ? "Abriendo…" : "Abrir"}
-                  </button>
+                  <BotonApertura
+                    inicial={datos.status !== "active" ? "suspended" : usosRestantes === 0 ? "denied" : "available"}
+                    puedeAbrir={datos.status === "active" && usosRestantes !== 0}
+                    otraEnCurso={abriendo !== null && abriendo !== d.id}
+                    onEnCurso={(si) => setAbriendo(si ? d.id : null)}
+                    pedir={(id) => api.abrirConEnlace(token, d.id, id)}
+                    onFin={() => void cargar()}
+                  />
                 </div>
-                {resultado?.doorId === d.id && <div className={`mt-2 text-sm ${resultado.ok ? "text-emerald-300" : "text-rose-300"}`}>{resultado.texto}</div>}
               </Caja>
             ))}
           </>
@@ -683,7 +820,7 @@ export function AbrirConEnlace() {
 
 const PESTANAS = [
   { to: "", label: "Inicio", end: true },
-  { to: "accesos", label: "Accesos" },
+  { to: "accesos", label: "Mis accesos" },
   { to: "facturas", label: "Facturas" },
   { to: "pagos", label: "Pagos" },
   { to: "pago", label: "Método de pago" },

@@ -299,7 +299,7 @@ export async function proponerPedido(
 export type EntradaPedido = {
   sessionId: number;
   importeCentimos: Centimos;
-  /** Lo que se le pide al banco. Puede llevar cartuchos y bolsas. */
+  /** Lo que se le pide al banco: cartuchos y sueltas (bolsas, no: ver `exigirSinBolsas`). */
   solicitado: {
     valor: Centimos;
     cantidad: number;
@@ -323,7 +323,26 @@ function exigirMismaCaja(registerJornada: number, registerDelRecurso: number, qu
   }
 }
 
+/**
+ * El banco no sirve bolsas: sirve cartuchos y sueltas.
+ *
+ * La pantalla ya no tiene casilla de bolsas, pero se comprueba aquí también
+ * para que nada —una pantalla vieja en caché, una llamada a mano— pida ni dé
+ * por recibida una bolsa que el banco no va a dar. Las bolsas siguen
+ * existiendo para lo demás (traspasos, aperturas): esto es solo el banco.
+ */
+export function exigirSinBolsas(lineas: readonly { bolsas?: number }[]): void {
+  if (lineas.some((l) => (l.bolsas ?? 0) > 0)) {
+    throw new ErrorCaja(
+      "ENTRADA_NO_VALIDA",
+      "El banco no sirve bolsas: pide cartuchos o monedas sueltas.",
+      400
+    );
+  }
+}
+
 export async function crearPedido(ctx: Contexto, e: EntradaPedido): Promise<PedidoCambio> {
+  exigirSinBolsas(e.solicitado);
   if (!Number.isSafeInteger(e.importeCentimos) || e.importeCentimos <= 0) {
     throw new ErrorCaja("ENTRADA_NO_VALIDA", "El importe a cambiar tiene que ser mayor que cero.", 400);
   }
@@ -459,6 +478,7 @@ export async function recibirPedido(
   pedidoId: number,
   e: EntradaRecepcion
 ): Promise<PedidoCambio> {
+  exigirSinBolsas(e.recibido);
   const pedido = await enTransaccion(async (client) => {
     const { rows: previas } = await client.query(
       `SELECT * FROM cash_change_orders WHERE id = $1 AND empresa_id = $2 FOR UPDATE`,

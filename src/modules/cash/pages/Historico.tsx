@@ -51,6 +51,8 @@ type FilaSesion = {
   ingreso_bancario_centimos: string | null;
   /** Fondo fijo de la caja, para saber si el cierre se quedó corto. */
   caja_fondo_objetivo_centimos: string | null;
+  /** El PDF del cierre de Genes de ese día, si ya está adjunto. */
+  cierre_erp_documento_id: number | null;
 };
 
 /**
@@ -79,6 +81,8 @@ export default function Historico() {
   const [sesiones, setSesiones] = useState<FilaSesion[]>([]);
   const [detalle, setDetalle] = useState<number | null>(null);
   const [reabrir, setReabrir] = useState<FilaSesion | null>(null);
+  const [genes, setGenes] = useState<FilaSesion | null>(null);
+  const [soloSinGenes, setSoloSinGenes] = useState(false);
   const [error, setError] = useState("");
   const [cargando, setCargando] = useState(false);
 
@@ -152,6 +156,32 @@ export default function Historico() {
         </button>
       </div>
 
+      {/*
+        Lo que falta salta a la vista: un día sin el cierre de Genes es un día
+        que no se ha podido comparar con la ERP.
+      */}
+      {(() => {
+        const faltan = sesiones.filter((s) => s.estado === "CLOSED" && !s.cierre_erp_documento_id).length;
+        if (faltan === 0 && !soloSinGenes) return null;
+        return (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-[12px] text-slate-300">
+            <span>
+              {faltan === 0 ? (
+                "No falta ningún cierre de Genes en esta lista."
+              ) : (
+                <>
+                  Faltan <strong className="text-amber-300">{faltan} {faltan === 1 ? "cierre" : "cierres"} de Genes</strong>{" "}
+                  por adjuntar en esta lista.
+                </>
+              )}
+            </span>
+            <button onClick={() => setSoloSinGenes((v) => !v)} className={`${btnSecondary} ml-auto`}>
+              {soloSinGenes ? "Ver todos" : "Ver solo los que faltan"}
+            </button>
+          </div>
+        );
+      })()}
+
       <TableWrap>
         <thead>
           <tr>
@@ -163,12 +193,15 @@ export default function Historico() {
             <th className={`${thCls} text-right`}>Diferencia</th>
             <th className={`${thCls} text-right`}>Cambio final</th>
             <th className={`${thCls} text-right`}>Ingreso</th>
+            <th className={thCls}>Cierre Genes</th>
             <th className={thCls}></th>
           </tr>
         </thead>
         <tbody>
-          {sesiones.length === 0 && <EmptyRow cols={9} text={cargando ? "Buscando…" : "No hay jornadas con esos filtros."} />}
-          {sesiones.map((s) => {
+          {sesiones.length === 0 && <EmptyRow cols={10} text={cargando ? "Buscando…" : "No hay jornadas con esos filtros."} />}
+          {sesiones
+            .filter((s) => !soloSinGenes || (s.estado === "CLOSED" && !s.cierre_erp_documento_id))
+            .map((s) => {
             const dif = s.diferencia_centimos == null ? null : Number(s.diferencia_centimos);
             const deficit = deficitDeCierre(s);
             return (
@@ -221,6 +254,28 @@ export default function Historico() {
                 <td className={`${tdCls} text-right tabular-nums`}>
                   {s.ingreso_bancario_centimos == null ? "—" : euros(Number(s.ingreso_bancario_centimos))}
                 </td>
+                <td className={tdCls} onClick={(e) => e.stopPropagation()}>
+                  {s.cierre_erp_documento_id ? (
+                    <button
+                      onClick={() => setGenes(s)}
+                      title="Ver el cierre de Genes de este día"
+                      className="rounded-lg border border-emerald-700 bg-emerald-950 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-900"
+                    >
+                      ✓ Genes (PDF)
+                    </button>
+                  ) : s.estado === "CLOSED" ? (
+                    <button
+                      onClick={() => setGenes(s)}
+                      disabled={!puede("cash.document.attach")}
+                      title="Adjuntar el PDF del cierre de Genes de este día"
+                      className="rounded-lg border border-dashed border-amber-600 px-2 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/10 disabled:opacity-50"
+                    >
+                      Adjuntar
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-slate-500">al cerrar</span>
+                  )}
+                </td>
                 {/*
                   El informe de cierre sin pasar por el detalle: la fila entera
                   abre el modal, así que el botón corta la propagación. Solo en
@@ -260,6 +315,16 @@ export default function Historico() {
         </tbody>
       </TableWrap>
 
+      {genes && (
+        <CierreGenes
+          sesion={genes}
+          puedeAdjuntar={puede("cash.document.attach")}
+          puedeQuitar={puede("cash.document.void")}
+          onCerrar={() => setGenes(null)}
+          onCambio={() => void buscar()}
+        />
+      )}
+
       {reabrir && (
         <ReabrirJornada
           sesion={reabrir}
@@ -279,6 +344,182 @@ export default function Historico() {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * El PDF del cierre de caja de Genes de un día: verlo, adjuntarlo, sustituirlo
+ * o quitarlo.
+ *
+ * Se adjunta con la jornada cerrada —Genes cierra después que nosotros— y va
+ * dentro del informe de cierre, detrás de nuestro arqueo. Uno por día:
+ * subir otro sustituye al anterior. Quitar no borra: lo anula con su motivo,
+ * como cualquier justificante.
+ */
+function CierreGenes({
+  sesion,
+  puedeAdjuntar,
+  puedeQuitar,
+  onCerrar,
+  onCambio,
+}: {
+  sesion: FilaSesion;
+  puedeAdjuntar: boolean;
+  puedeQuitar: boolean;
+  onCerrar: () => void;
+  onCambio: () => void;
+}) {
+  const [doc, setDoc] = useState<Awaited<ReturnType<typeof api.cierreErpDeJornada>>["documento"]>(null);
+  const [cargando, setCargando] = useState(true);
+  const [fichero, setFichero] = useState<File | null>(null);
+  const [motivo, setMotivo] = useState("");
+  const [quitando, setQuitando] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+  const [error, setError] = useState("");
+
+  /** Vuelve a leer el PDF vivo, tras adjuntar o quitar. */
+  async function cargar() {
+    try {
+      setDoc((await api.cierreErpDeJornada(sesion.id)).documento);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se ha podido cargar el cierre de Genes");
+    }
+  }
+
+  useEffect(() => {
+    let vivo = true;
+    api
+      .cierreErpDeJornada(sesion.id)
+      .then((r) => vivo && setDoc(r.documento))
+      .catch((e) => vivo && setError(e instanceof Error ? e.message : "No se ha podido cargar el cierre de Genes"))
+      .finally(() => vivo && setCargando(false));
+    return () => {
+      vivo = false;
+    };
+  }, [sesion.id]);
+
+  async function subir() {
+    if (!fichero) return;
+    setOcupado(true);
+    setError("");
+    try {
+      await api.adjuntarCierreErp(sesion.id, fichero);
+      setFichero(null);
+      await cargar();
+      onCambio();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se ha podido adjuntar");
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function quitar() {
+    if (!doc || !motivo.trim()) return;
+    setOcupado(true);
+    setError("");
+    try {
+      await api.anularDocumento(doc.id, motivo.trim());
+      setQuitando(false);
+      setMotivo("");
+      await cargar();
+      onCambio();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se ha podido quitar");
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  const kb = (n: number) => `${Math.max(1, Math.round(n / 1024))} KB`;
+  const cuando = (ms: number) =>
+    new Date(ms).toLocaleString("es-ES", { dateStyle: "short", timeStyle: "short" });
+
+  return (
+    <Modal
+      title={`Cierre de Genes · ${fechaJornada(sesion.fecha)} · ${sesion.caja_nombre}`}
+      onClose={onCerrar}
+    >
+      <div className="space-y-3">
+        {error && <ErrorBox>{error}</ErrorBox>}
+        <p className="text-[13px] text-slate-300">
+          El PDF del cierre de caja que saca Genes ese día. Se guarda con la jornada y va dentro del
+          informe de cierre, detrás de nuestro arqueo.
+        </p>
+
+        {cargando ? (
+          <p className="text-sm text-slate-500">Cargando…</p>
+        ) : doc ? (
+          <div className="space-y-2 rounded-lg border border-slate-700 bg-slate-900/60 p-3">
+            <div className="text-sm font-bold text-slate-100">{doc.nombre}</div>
+            <div className="text-[12px] text-slate-400">
+              {kb(doc.tamanoBytes)} · subido{doc.subidoPorNombre ? ` por ${doc.subidoPorNombre}` : ""} el{" "}
+              {cuando(doc.subidoAtMs)}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {doc.url && (
+                <a href={doc.url} target="_blank" rel="noreferrer" className={btnPrimary}>
+                  Ver PDF
+                </a>
+              )}
+              {puedeQuitar && !quitando && (
+                <button onClick={() => setQuitando(true)} className={`${btnDanger} ml-auto`}>
+                  Quitar
+                </button>
+              )}
+            </div>
+            {quitando && (
+              <div className="flex flex-wrap items-end gap-2">
+                <input
+                  value={motivo}
+                  onChange={(e) => setMotivo(e.target.value)}
+                  placeholder="Por qué se quita"
+                  className={inputCls}
+                />
+                <button onClick={() => void quitar()} disabled={ocupado || !motivo.trim()} className={btnDanger}>
+                  Quitar el PDF
+                </button>
+                <button onClick={() => setQuitando(false)} className={btnSecondary}>
+                  Cancelar
+                </button>
+              </div>
+            )}
+            <p className="text-[11px] text-slate-500">
+              Quitar no borra: el PDF queda anulado con su motivo y deja de salir en el informe.
+            </p>
+          </div>
+        ) : (
+          <p className="text-[13px] text-amber-300">Este día todavía no tiene el cierre de Genes.</p>
+        )}
+
+        {puedeAdjuntar && (
+          <div className="space-y-2 rounded-lg border-2 border-dashed border-slate-600 p-3">
+            <label className="block">
+              <span className="mb-1 block text-[12px] font-semibold text-slate-200">
+                {doc ? "Sustituir por otro PDF" : "Elegir el PDF de Genes"}
+              </span>
+              <input
+                type="file"
+                accept="application/pdf"
+                onChange={(e) => setFichero(e.target.files?.[0] ?? null)}
+                className="block w-full text-[12px] text-slate-300"
+              />
+            </label>
+            <p className="text-[11px] text-slate-500">
+              Solo PDF, hasta 15 MB.{doc ? " El anterior queda anulado y deja de salir en el informe." : ""}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={onCerrar} className={btnSecondary}>
+                Cerrar
+              </button>
+              <button onClick={() => void subir()} disabled={!fichero || ocupado} className={btnPrimary}>
+                {ocupado ? "Subiendo…" : doc ? "Sustituir" : "Adjuntar"}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
   );
 }
 
