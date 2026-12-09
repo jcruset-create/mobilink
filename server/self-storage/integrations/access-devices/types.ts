@@ -10,7 +10,7 @@
  * `device_response` se guarda en los eventos.
  */
 
-import type { ConnectionType } from "../../../../src/modules/self-storage/types/enums.ts";
+import type { CapaFallo, ConnectionType } from "../../../../src/modules/self-storage/types/enums.ts";
 
 /** Lo que el adapter necesita saber del dispositivo. Sin credenciales: sólo el NOMBRE de la variable que las tiene. */
 export type DispositivoAcceso = {
@@ -60,9 +60,41 @@ export type ResultadoPlan = {
 /** Código de error estable (no texto libre del equipo, que podría filtrar datos). */
 export type CodigoFallo = "OFFLINE" | "TIMEOUT" | "OUTPUT_FAILED" | "AUTH_FAILED" | "NOT_SUPPORTED" | "NOT_CONFIGURED" | "SYNC_FAILED" | "ERROR";
 
-export type ResultadoConexion = { ok: boolean; latencyMs: number; firmware?: string | null; code?: CodigoFallo; message?: string };
-export type EstadoDispositivo = { online: boolean; latencyMs: number; firmware?: string | null; code?: CodigoFallo; message?: string };
-export type ResultadoSalida = { ok: boolean; latencyMs: number; code?: CodigoFallo; message?: string; httpStatus?: number };
+/** Modo en el que se EJECUTÓ una operación: lo dice quien la ejecuta (la pasarela), no el panel. */
+export type ModoEjecucion = "simulacion" | "real";
+
+export { CAPAS_FALLO, type CapaFallo } from "../../../../src/modules/self-storage/types/enums.ts";
+
+/**
+ * Diagnóstico estructurado de un fallo: la capa, si es SEGURO o sólo
+ * PROBABLE, y un código estable. Se decide con códigos y estados HTTP, nunca
+ * comparando textos.
+ */
+export type Diagnostico = { capa: CapaFallo; certeza: "confirmada" | "probable"; codigo: string };
+
+/** ¿Salió la orden hacia el equipo? «desconocida» = salió y no se sabe qué pasó. */
+export type Entrega = "no_enviada" | "enviada" | "desconocida";
+
+export type ResultadoConexion = { ok: boolean; latencyMs: number; firmware?: string | null; code?: CodigoFallo; message?: string; diagnosis?: Diagnostico };
+export type EstadoDispositivo = { online: boolean; latencyMs: number; firmware?: string | null; code?: CodigoFallo; message?: string; diagnosis?: Diagnostico };
+export type ResultadoSalida = {
+  ok: boolean;
+  latencyMs: number;
+  code?: CodigoFallo;
+  message?: string;
+  httpStatus?: number;
+  /** Modo que devolvió QUIEN EJECUTÓ la orden (la pasarela). Sin él, se deduce del tipo de conexión. */
+  mode?: ModoEjecucion | null;
+  delivery?: Entrega;
+  diagnosis?: Diagnostico;
+  /** Para correlacionar Mobilink ↔ pasarela ↔ dispositivo (sin datos personales). */
+  requestId?: string | null;
+  operationId?: string | null;
+  /** Tiempos medidos por la pasarela (ms): total en el VPS y hablando con el router. */
+  gatewayMs?: number | null;
+  routerMs?: number | null;
+  sessionReused?: boolean | null;
+};
 export type ResultadoSync = { ok: boolean; applied: string[]; code?: CodigoFallo; message?: string };
 
 export interface AccessDeviceAdapter {

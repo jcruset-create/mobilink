@@ -15,7 +15,9 @@
 
 import fs from "node:fs";
 
-export type EstadoIdem<T> = { estado: "en_curso" } | { estado: "hecho"; resultado: T; en: number };
+export type EstadoIdem<T> = { estado: "en_curso"; en?: number; meta?: MetaIdem } | { estado: "hecho"; resultado: T; en: number };
+/** Lo que se sabe de una orden al empezarla (p. ej. el modo): se guarda con ella. */
+export type MetaIdem = Record<string, string | number | boolean | null>;
 
 type OpcionesIdem<T> = {
   ttlMs?: number;
@@ -29,7 +31,7 @@ type OpcionesIdem<T> = {
    * Una clave que estaba «en curso» cuando la pasarela se paró (corte,
    * reinicio): no se sabe si la orden llegó. Se contesta esto y NO se repite.
    */
-  interrumpida?: (clave: string) => T;
+  interrumpida?: (clave: string, meta: MetaIdem | null) => T;
   ahora?: number;
 };
 
@@ -39,6 +41,8 @@ export class Idempotencia<T> {
   private readonly fichero: string | null;
   private readonly persistir: (clave: string) => boolean;
   private lineas = 0;
+  /** Líneas ilegibles encontradas al cargar (fichero dañado): se ignoran y se informa. */
+  lineasIlegibles = 0;
 
   constructor(opciones: OpcionesIdem<T> | number = {}) {
     const o: OpcionesIdem<T> = typeof opciones === "number" ? { ttlMs: opciones } : opciones;
@@ -49,13 +53,24 @@ export class Idempotencia<T> {
   }
 
   /** null = adelante (queda «en curso»); si no, lo que ya hay. Síncrono: sin carreras. */
-  empezar(clave: string, ahora = Date.now()): EstadoIdem<T> | null {
+  empezar(clave: string, ahora = Date.now(), meta: MetaIdem | null = null): EstadoIdem<T> | null {
     this.limpiar(ahora);
     const hay = this.mapa.get(clave);
     if (hay) return hay;
-    this.mapa.set(clave, { estado: "en_curso" });
-    this.anotar(clave, { e: "en_curso", en: ahora });
+    this.mapa.set(clave, { estado: "en_curso", en: ahora, ...(meta ? { meta } : {}) });
+    this.anotar(clave, { e: "en_curso", en: ahora, ...(meta ? { m: meta } : {}) });
     return null;
+  }
+
+  /**
+   * ¿Esta `Idempotency-Key` ya se usó para OTRA orden (otra ruta o método)?
+   * Reutilizar una clave con otros parámetros es un error del cliente: se
+   * rechaza en lugar de ejecutar una segunda orden con la misma clave.
+   */
+  usadaEnOtra(clave: string, idemKey: string): boolean {
+    const fin = ` ${idemKey}`;
+    for (const k of this.mapa.keys()) if (k !== clave && k.endsWith(fin)) return true;
+    return false;
   }
 
   terminar(clave: string, resultado: T, ahora = Date.now()): void {
@@ -75,34 +90,40 @@ export class Idempotencia<T> {
     for (const [k, v] of this.mapa) if (v.estado === "hecho" && ahora - v.en > this.ttlMs) this.mapa.delete(k);
   }
 
-  private anotar(clave: string, dato: { e: string; en: number; r?: T }) {
+  private anotar(clave: string, dato: { e: string; en: number; r?: T; m?: MetaIdem }) {
     if (!this.fichero || !this.persistir(clave)) return;
     fs.appendFileSync(this.fichero, `${JSON.stringify({ k: clave, ...dato })}\n`, { mode: 0o640 });
     if (++this.lineas > 20_000) this.compactar();
   }
 
-  private cargar(ahora: number, interrumpida?: (clave: string) => T) {
+  private cargar(ahora: number, interrumpida?: (clave: string, meta: MetaIdem | null) => T) {
     let texto = "";
     try {
       texto = fs.readFileSync(this.fichero!, "utf8");
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
-    const ultimo = new Map<string, { e: string; en: number; r?: T }>();
+    const ultimo = new Map<string, { e: string; en: number; r?: T; m?: MetaIdem }>();
+    let ilegibles = 0;
     for (const linea of texto.split("\n")) {
       if (!linea) continue;
       try {
-        const x = JSON.parse(linea) as { k?: unknown; e?: unknown; en?: unknown; r?: T };
-        if (typeof x.k === "string" && typeof x.e === "string" && typeof x.en === "number") ultimo.set(x.k, { e: x.e, en: x.en, r: x.r });
+        const x = JSON.parse(linea) as { k?: unknown; e?: unknown; en?: unknown; r?: T; m?: unknown };
+        if (typeof x.k === "string" && typeof x.e === "string" && typeof x.en === "number") {
+          ultimo.set(x.k, { e: x.e, en: x.en, r: x.r, m: x.m && typeof x.m === "object" ? (x.m as MetaIdem) : undefined });
+        } else ilegibles++;
       } catch {
-        // Línea cortada: se ignora.
+        // Línea cortada (corte de luz a mitad de escribir): se ignora y se cuenta.
+        ilegibles++;
       }
     }
+    this.lineasIlegibles = ilegibles;
     for (const [k, x] of ultimo) {
       if (ahora - x.en > this.ttlMs) continue;
       if (x.e === "hecho" && x.r !== undefined) this.mapa.set(k, { estado: "hecho", resultado: x.r, en: x.en });
       // Estaba en curso al pararse: resultado desconocido, nunca se repite.
-      else if (x.e === "en_curso" && interrumpida) this.mapa.set(k, { estado: "hecho", resultado: interrumpida(k), en: x.en });
+      // Con el modo en el que EMPEZÓ (meta): una orden de simulación no pasa a «real» tras reiniciar en real.
+      else if (x.e === "en_curso" && interrumpida) this.mapa.set(k, { estado: "hecho", resultado: interrumpida(k, x.m ?? null), en: x.en });
     }
     this.compactar();
   }
@@ -112,7 +133,7 @@ export class Idempotencia<T> {
     const lineas: string[] = [];
     for (const [k, v] of this.mapa) {
       if (!this.persistir(k)) continue;
-      lineas.push(JSON.stringify(v.estado === "hecho" ? { k, e: "hecho", en: v.en, r: v.resultado } : { k, e: "en_curso", en: Date.now() }));
+      lineas.push(JSON.stringify(v.estado === "hecho" ? { k, e: "hecho", en: v.en, r: v.resultado } : { k, e: "en_curso", en: v.en ?? Date.now(), ...(v.meta ? { m: v.meta } : {}) }));
     }
     fs.writeFileSync(tmp, lineas.map((l) => `${l}\n`).join(""), { mode: 0o640 });
     fs.renameSync(tmp, this.fichero!);

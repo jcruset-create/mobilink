@@ -500,6 +500,16 @@ export const puertaCambio = z.strictObject(camposPuerta).partial();
 
 /** `requestId`: identificador de la pulsación (uuid que genera la pantalla); la misma pulsación no abre dos veces. */
 export const filtroIncidenciasAcceso = z.strictObject({ centerId: uuid.optional(), dias: z.coerce.number().int().min(1).max(90).optional() });
+export const confirmacionSync = z.strictObject({ planHash: z.string().regex(/^[0-9a-f]{32}$/).optional() });
+export const filtroHistorialIncidencias = z.strictObject({
+  centerId: uuid.optional(),
+  deviceId: uuid.optional(),
+  desde: z.string().datetime({ offset: true }).optional(),
+  hasta: z.string().datetime({ offset: true }).optional(),
+  severity: z.enum(["high", "medium", "low"]).optional(),
+  state: z.enum(["open", "resolved"]).optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+});
 export const aperturaAdmin = z.strictObject({ reason: textoOpcional(300), requestId: uuid.optional() });
 export const aperturaPortal = z.strictObject({ doorId: uuid, requestId: uuid.optional() });
 export const aperturaEnlace = z.strictObject({ token: z.string().trim().min(20).max(100), doorId: uuid, requestId: uuid.optional() });

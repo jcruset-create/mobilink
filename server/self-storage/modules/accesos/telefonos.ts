@@ -24,7 +24,7 @@ import { ErrorSelfStorage, noExiste } from "../../errors.ts";
 import { normalizarTelefono } from "../../domain/identidad.ts";
 import { adapterDe, conTiempo } from "../../integrations/access-devices/index.ts";
 import { dispositivoDeFila } from "./contexto.ts";
-import { programarAplicacion, recalcularDeseado, registrarComunicacion } from "./sincronizacion.ts";
+import { calcularPlanApp, huellaPlan, MAX_BAJAS_SIN_CONFIRMAR, planSensible, programarAplicacion, recalcularDeseado, registrarComunicacion, telefonosRegistrados } from "./sincronizacion.ts";
 import type { bajaTelefonoDispositivo, importacionTelefonos, telefonoDispositivo } from "../../schemas.ts";
 
 /** E.164, o las cifras de un número corto si un administrador lo ha verificado. */
@@ -113,6 +113,56 @@ export async function vistaTelefonos(empresaId: string, deviceId: string) {
   };
 }
 
+/** Una lectura del router más vieja que esto se avisa como antigua en la vista previa. */
+const LECTURA_ANTIGUA_MS = 24 * 3600_000;
+
+/**
+ * VISTA PREVIA de la sincronización (INC-06). No escribe en el router.
+ * Enseña, con el MISMO cálculo que la escritura:
+ *   actual (última lectura del router), protegidos, a añadir, a quitar, se
+ *   quedan, desconocidos (en el router y sin registrar: se conservan) y avisos.
+ * `planHash` es lo que la persona confirma: si el plan cambia entre la vista
+ * y la confirmación, la escritura se rechaza (409 PLAN_CAMBIADO).
+ */
+export async function vistaPreviaSync(empresaId: string, deviceId: string) {
+  await fichaDispositivo(empresaId, deviceId);
+  await enTx((c) => recalcularDeseado(c, empresaId, deviceId));
+  const v = await fichaDispositivo(empresaId, deviceId);
+  const reg = await telefonosRegistrados(pool, deviceId);
+  const plan = calcularPlanApp(v, reg);
+  const actual: string[] | null = Array.isArray(v.device_list) ? v.device_list : null;
+  const enRouter = new Set(actual ?? []);
+  const conocidos = new Set([...plan.deseados, ...plan.registrados]);
+  const aAnadir = plan.deseados.filter((n) => !enRouter.has(n) || actual === null);
+  const aQuitar = actual === null ? plan.quitar : plan.quitar.filter((n) => enRouter.has(n));
+  const seQuedan = actual === null ? [] : actual.filter((n) => conocidos.has(n));
+  const desconocidos = actual === null ? [] : actual.filter((n) => !conocidos.has(n) && !plan.quitar.includes(n));
+  const sens = planSensible(plan);
+  const avisos: { code: string; message: string }[] = [];
+  if (actual === null) avisos.push({ code: "LISTA_NO_LEIDA", message: "No se ha leído la lista del router: «a añadir» y «a quitar» son lo que se pediría, no la diferencia real. Lee el router antes." });
+  else if (!v.device_list_at || Date.now() - new Date(v.device_list_at).getTime() > LECTURA_ANTIGUA_MS) avisos.push({ code: "LECTURA_ANTIGUA", message: "La última lectura del router tiene más de 24 h." });
+  if (sens.motivos.includes("BAJAS_MASIVAS")) avisos.push({ code: "BAJAS_MASIVAS", message: `Se quitarían ${plan.quitar.length} teléfonos (más de ${MAX_BAJAS_SIN_CONFIRMAR - 1} sin confirmar).` });
+  if (sens.motivos.includes("LISTA_VACIA")) avisos.push({ code: "LISTA_VACIA", message: "La lista calculada por Mobilink está vacía: se quitarían todos los teléfonos que puso Mobilink." });
+  if (desconocidos.length) avisos.push({ code: "DESCONOCIDOS", message: `${desconocidos.length} número(s) del router no están registrados en Mobilink: se CONSERVAN; decide tú si importarlos o retirarlos.` });
+  if (v.stage !== "production") avisos.push({ code: "LABORATORIO", message: "Dispositivo en LABORATORIO: sólo se aplica si lo confirmas aquí; la cola automática no le escribe." });
+  return {
+    deviceId,
+    stage: v.stage,
+    readAt: v.device_list_at ?? null,
+    current: actual,
+    protected: plan.protegidos,
+    imported: plan.importados,
+    toAdd: aAnadir,
+    toRemove: aQuitar,
+    staying: seQuedan,
+    unknown: desconocidos,
+    warnings: avisos,
+    sensitive: sens.sensible,
+    requiresConfirmation: true,
+    planHash: huellaPlan(plan),
+  };
+}
+
 /** Lee la lista del router ahora (botón «Leer del router»). No cambia nada en él. */
 export async function leerDelEquipo(actor: Actor, deviceId: string) {
   const v = await fichaDispositivo(actor.empresaId, deviceId);
@@ -139,8 +189,11 @@ export async function leerDelEquipo(actor: Actor, deviceId: string) {
 /** Tras un cambio en los registrados: recalcula y manda al router (en segundo plano). */
 async function recalcularYAplicar(empresaId: string, deviceId: string) {
   await enTx((c) => recalcularDeseado(c, empresaId, deviceId));
-  // Lo ha pedido el personal sobre ESTE dispositivo: vale también en laboratorio.
-  programarAplicacion([deviceId], 250, true);
+  // En PRODUCCIÓN se aplica en segundo plano (con el freno de bajas masivas de
+  // aplicarSync). En LABORATORIO no se escribe en el router hasta que una
+  // persona vea la vista previa y confirme «Sincronizar» (INC-06).
+  const { rows } = await pool.query(`SELECT stage FROM self_storage_devices WHERE id = $1`, [deviceId]);
+  if (rows[0]?.stage === "production") programarAplicacion([deviceId], 250, true);
 }
 
 export async function registrarTelefono(actor: Actor, deviceId: string, d: z.infer<typeof telefonoDispositivo>) {

@@ -17,6 +17,10 @@ import type {
   ConnectionType,
   DoorType,
   ExecutionStatus,
+  ExecutionMode,
+  OpenPhase,
+  PhysicalOpening,
+  CapaFallo,
   DeviceStage,
   OpenOutcome,
   SyncStatus,
@@ -873,7 +877,57 @@ export type Dispositivo = {
   pendingRemovals: string[] | null;
   lastGatewayOperation: string | null;
   protectedPhones: number;
+  /** Incidencias ABIERTAS ahora (historial en «Incidencias»). */
+  openIncidents?: number;
+  /** Última apertura autorizada: su modo y fase son los GUARDADOS con ella (no cambian). */
+  lastOpen?: { eventId: string; at: string; status: ExecutionStatus; mode: ExecutionMode | null; phase: OpenPhase | null; latencyMs: number | null; code: string | null } | null;
   outputs: SalidaDispositivo[];
+};
+
+/** Diagnóstico por capas de un fallo (capa, si es seguro o probable, y código estable). */
+export type DiagnosticoAcceso = { capa: CapaFallo; certeza: "confirmada" | "probable"; codigo: string };
+
+/** Vista previa de la sincronización de teléfonos (no escribe en el router). */
+export type VistaPreviaSync = {
+  deviceId: string;
+  stage: DeviceStage;
+  readAt: string | null;
+  current: string[] | null;
+  protected: string[];
+  imported: string[];
+  toAdd: string[];
+  toRemove: string[];
+  staying: string[];
+  unknown: string[];
+  warnings: { code: string; message: string }[];
+  sensitive: boolean;
+  requiresConfirmation: boolean;
+  planHash: string;
+};
+
+/** Un episodio del historial de incidencias de accesos. */
+export type EpisodioIncidencia = {
+  id: string;
+  kind: string;
+  code: string | null;
+  layer: CapaFallo | null;
+  certainty: "confirmada" | "probable" | null;
+  severity: "high" | "medium" | "low";
+  state: "open" | "resolved";
+  detail: string | null;
+  startedAt: string;
+  resolvedAt: string | null;
+  lastOccurrenceAt: string;
+  lastCheckAt: string | null;
+  occurrences: number;
+  correlationId: string | null;
+  durationS: number;
+  centerId: string | null;
+  centerName: string | null;
+  deviceId: string | null;
+  deviceName: string | null;
+  doorId: string | null;
+  doorName: string | null;
 };
 
 export type TelefonoRegistrado = {
@@ -901,9 +955,17 @@ export type VistaTelefonos = {
 /** Lo que dice la pasarela del VPS de sí misma (sin datos de los routers). */
 export type InfoPasarela = {
   configured: boolean;
+  /** Sólo true si contestó LA PASARELA (no un proxy delante). */
   reachable: boolean;
   mode: "simulacion" | "real" | null;
-  devices: { key: string; name: string; model: string; protectedCount: number }[];
+  /** Cómo se ha podido consultar el registro: sólo «consultado» permite decir «no está registrado». */
+  registry?: "consultado" | "inalcanzable" | "error_autenticacion" | "error_servidor" | "sin_configurar" | "desconocido";
+  /** true = dispositivos y puertas son del último registro bueno, no de ahora. */
+  stale?: boolean;
+  checkedAt?: string;
+  lastGoodAt?: string | null;
+  diagnosis?: DiagnosticoAcceso | null;
+  devices: { key: string; name: string; model: string; protectedCount: number; stage?: "laboratorio" | "produccion" | null }[];
   doors: { key: string; name: string; device: string; pulseMs: number }[];
   message: string | null;
 };
@@ -976,6 +1038,12 @@ export type ResultadoApertura = {
   activationConfirmed: boolean;
   /** La misma pulsación ya se había recibido: es el resultado de la primera. */
   repeated?: boolean;
+  /** Modo en el que SE EJECUTÓ (lo devuelve la operación). Es lo que dice el mensaje, nunca el modo de la página. */
+  executionMode?: ExecutionMode | null;
+  phase?: OpenPhase;
+  physicalOpening?: PhysicalOpening;
+  delivery?: "no_enviada" | "enviada" | "desconocida" | null;
+  diagnosis?: DiagnosticoAcceso | null;
   message: string;
 };
 
