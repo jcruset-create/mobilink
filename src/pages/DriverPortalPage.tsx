@@ -39,6 +39,13 @@ type Solicitud = {
   expiraAtMs: number;
   recibidaAtMs: number | null;
   maxFotos: number;
+  /** Campos pedidos que se quedaron en blanco al enviar. */
+  faltan?: string[];
+  /** Se pueden añadir todavía (la central no los ha revisado y el enlace vive). */
+  puedeCompletar?: boolean;
+  /** La central ya ha incorporado la respuesta. */
+  revisada?: boolean;
+  completadaAtMs?: number | null;
 };
 
 type Fase = "cargando" | "no_valido" | "seguridad" | "formulario" | "enviado";
@@ -109,12 +116,14 @@ function Boton(p: { children: React.ReactNode; onClick?: () => void; activo?: bo
   );
 }
 
-function Tarjeta(p: { titulo: string; opcional?: string; error?: boolean; children: React.ReactNode }) {
+function Tarjeta(p: { titulo: string; opcional?: string; error?: boolean; falta?: string; id?: string; children: React.ReactNode }) {
   const C = useC();
+  const borde = p.error ? C.peligro : p.falta ? C.aviso : C.borde;
   return (
-    <section style={{ background: C.superficie, border: `1px solid ${p.error ? C.peligro : C.borde}`, borderRadius: 18, padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
+    <section id={p.id} style={{ background: C.superficie, border: `${p.falta ? 2 : 1}px solid ${borde}`, borderRadius: 18, padding: 16, display: "flex", flexDirection: "column", gap: 12, scrollMarginTop: 16 }}>
       <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900 }}>
         {p.titulo} {p.opcional && <span style={{ fontSize: 13, fontWeight: 600, color: C.suave }}>({p.opcional})</span>}
+        {p.falta && <span style={{ marginLeft: 8, fontSize: 13, fontWeight: 900, color: C.aviso, whiteSpace: "nowrap" }}>● {p.falta}</span>}
       </h2>
       {p.children}
     </section>
@@ -232,6 +241,11 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
   const [erroresCampo, setErroresCampo] = useState<Record<string, string>>({});
   const [recibida, setRecibida] = useState<number | null>(null);
   const [recuperado, setRecuperado] = useState(false);
+  /** «respuesta»: el primer envío. «complemento»: añadir lo que quedó en blanco. */
+  const [modo, setModo] = useState<"respuesta" | "complemento">("respuesta");
+  /** Campos sin rellenar al pulsar Enviar: se pregunta antes de mandar. */
+  const [aviso, setAviso] = useState<string[] | null>(null);
+  const [marcarFaltan, setMarcarFaltan] = useState(false);
   const clave = useRef<string>("");
   const t = useMemo(() => traductor(idioma), [idioma]);
 
@@ -252,6 +266,14 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
     return () => { m.remove(); robots.remove(); };
   }, []);
 
+  /** Vuelve a leer la solicitud tras enviar: qué falta y si se puede añadir. */
+  const releer = useCallback(async () => {
+    try {
+      const r = await peticion("/solicitud");
+      if (r.ok) { const s: Solicitud = await r.json(); setSol(s); setRecibida(s.recibidaAtMs); }
+    } catch { /* se queda con lo que hay */ }
+  }, [peticion]);
+
   useEffect(() => {
     // Lo caducado de cualquier solicitud anterior se va del móvil al abrir.
     barrerBorradores();
@@ -263,7 +285,16 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
         const s: Solicitud = await r.json();
         setSol(s);
         if (!idiomaDelNavegador() || s.idioma) setIdioma(idiomaValido(s.idioma));
-        if (s.estado === "respondida") { setRecibida(s.recibidaAtMs); setFase("enviado"); return; }
+        if (s.estado === "respondida") {
+          setRecibida(s.recibidaAtMs);
+          // Estaba añadiendo lo que faltaba y se cortó: se recupera.
+          const bc = s.puedeCompletar ? leerBorrador(token) : null;
+          if (bc && (Object.keys(bc.valores).length || bc.fotos.length)) {
+            setModo("complemento"); setValores(bc.valores); setFotos(bc.fotos); clave.current = bc.clave;
+            setRecuperado(true); setFase("formulario"); return;
+          }
+          setFase("enviado"); return;
+        }
         const b = leerBorrador(token);
         if (b) {
           setValores(b.valores); setFotos(b.fotos); clave.current = b.clave;
@@ -313,25 +344,57 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
     }
   };
 
+  /** Los campos que se ven en el formulario: todos, o solo los que faltaban. */
+  const camposVisibles = sol ? (modo === "complemento" ? (sol.faltan ?? []) : sol.campos) : [];
+
+  /** Pulsar «Enviar»: si queda algo en blanco, se pregunta antes. */
+  const pulsarEnviar = () => {
+    if (!sol) return;
+    const enviados = datosAEnviar(camposVisibles, valores, fotos);
+    const sinRellenar = camposVisibles.filter((c) => !(c in enviados));
+    if (sinRellenar.length && camposVisibles.length > 1) { setAviso(sinRellenar); return; }
+    void enviar();
+  };
+
+  /** «Completar»: cierra el aviso, marca lo que falta y lleva al primero. */
+  const irACompletar = () => {
+    const primero = aviso?.[0];
+    setAviso(null); setMarcarFaltan(true);
+    if (primero) document.getElementById(`campo-${primero}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  /** Desde «Datos recibidos»: añadir solo lo que quedó en blanco. */
+  const empezarComplemento = () => {
+    setModo("complemento"); setValores({}); setFotos([]); setError(""); setErroresCampo({});
+    setMarcarFaltan(false); setRecuperado(false);
+    clave.current = nuevaClaveIdempotencia();
+    setFase("formulario");
+    window.scrollTo(0, 0);
+  };
+
   const enviar = async () => {
     if (!sol) return;
+    setAviso(null);
     setEnviando(true); setError(""); setErroresCampo({});
+    const complemento = modo === "complemento";
     try {
-      const r = await peticion("/respuesta", {
+      const r = await peticion(complemento ? "/complemento" : "/respuesta", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": clave.current },
-        body: JSON.stringify({ datos: datosAEnviar(sol.campos, valores, fotos) }),
+        body: JSON.stringify({ datos: datosAEnviar(camposVisibles, valores, fotos) }),
       });
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.ok) {
         // Solo aquí: el servidor ha dicho que lo tiene.
         borrarBorrador(token);
-        setRecibida(j.recibidaAtMs);
+        if (!complemento) setRecibida(j.recibidaAtMs);
+        setModo("respuesta"); setMarcarFaltan(false);
+        await releer();
         setFase("enviado");
         return;
       }
       if (r.status === 422 && j?.error?.detalle) { setErroresCampo(j.error.detalle); setError(t("errorDatos")); return; }
-      if (r.status === 409) { borrarBorrador(token); setFase("enviado"); return; }
+      if (r.status === 409) { borrarBorrador(token); setModo("respuesta"); await releer(); setFase("enviado"); return; }
       if (r.status === 404) { setFase("no_valido"); return; }
       setError(j?.error?.message || t("errorRed"));
     } catch {
@@ -395,6 +458,21 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
           <div style={{ width: 72, height: 72, borderRadius: 999, background: "rgba(61,206,168,0.15)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 40, color: C.ok }}>✓</div>
           <h1 style={{ margin: 0, fontSize: 26, fontWeight: 900 }}>{recibida ? t("enviadoTitulo") : t("yaEnviado")}</h1>
           {recibida && <p style={{ fontSize: 17, lineHeight: 1.5, color: C.suave }}>{t("enviadoTexto", { hora })}</p>}
+          {sol?.completadaAtMs && (
+            <p style={{ fontSize: 16, color: C.ok, fontWeight: 700, margin: 0 }}>
+              ✓ {t("anadidoTexto", { hora: new Date(sol.completadaAtMs).toLocaleTimeString(idioma, { hour: "2-digit", minute: "2-digit" }) })}
+            </p>
+          )}
+          {sol?.puedeCompletar && (sol.faltan ?? []).length > 0 && (
+            <div style={{ border: `2px solid ${C.aviso}`, borderRadius: 16, padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontSize: 17, fontWeight: 900 }}>{t("faltanEnviadoTitulo")}</div>
+              <ul style={{ margin: 0, paddingInlineStart: 22, fontSize: 16, lineHeight: 1.5, listStyle: "disc" }}>
+                {(sol.faltan ?? []).map((c) => <li key={c}>{t(`c_${c}` as Clave)}</li>)}
+              </ul>
+              <div style={{ fontSize: 15, color: C.suave }}>{t("faltanEnviadoTexto")}</div>
+              <Boton tipo="principal" onClick={empezarComplemento}>{t("anadirFaltan")}</Boton>
+            </div>
+          )}
         </div>
       </main>
     );
@@ -421,9 +499,12 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
   }
 
   if (!sol) return null;
-  const listo = puedeEnviar(sol.campos, valores, fotos) && subiendo === 0;
+  const listo = puedeEnviar(camposVisibles, valores, fotos) && subiendo === 0;
   // Solo la ubicación: GPS automático, mapa para confirmar y un botón. Nada más.
-  const soloUbicacion = sol.campos.length === 1 && sol.campos[0] === "ubicacion";
+  const soloUbicacion = camposVisibles.length === 1 && camposVisibles[0] === "ubicacion";
+  const enviadosYa = datosAEnviar(camposVisibles, valores, fotos);
+  /** Marca «Falta» en la tarjeta, solo después de que el aviso lo haya pedido. */
+  const falta = (campo: string) => (marcarFaltan && !(campo in enviadosYa) ? t("falta") : undefined);
 
   return (
     <main style={contenedor} dir={dir}>
@@ -431,19 +512,19 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
         {selectorIdioma}
         <div>
           <div style={{ fontSize: 13, fontWeight: 800, color: C.acento, textTransform: "uppercase", letterSpacing: 1 }}>{t("referencia", { ref: sol.referencia })}</div>
-          <h1 style={{ margin: "4px 0 0", fontSize: 24, fontWeight: 900 }}>{t("tePide", { firma: sol.firma })}</h1>
+          <h1 style={{ margin: "4px 0 0", fontSize: 24, fontWeight: 900 }}>{modo === "complemento" ? t("completarTitulo") : t("tePide", { firma: sol.firma })}</h1>
         </div>
         {sol.mensaje && (
           <div style={{ background: "rgba(77,195,255,0.1)", border: "1px solid rgba(77,195,255,0.4)", borderRadius: 14, padding: 12, fontSize: 16 }}>«{sol.mensaje}»</div>
         )}
         {recuperado && <div style={{ color: C.ok, fontSize: 15 }}>↺ {t("borradorRecuperado")}</div>}
 
-        {sol.campos.map((campo) => {
+        {camposVisibles.map((campo) => {
           const titulo = t(`c_${campo}` as Clave);
           const err = Boolean(erroresCampo[campo]);
           if (campo === "ubicacion") {
             return (
-              <Tarjeta key={campo} titulo={titulo} error={err}>
+              <Tarjeta key={campo} id={`campo-${campo}`} falta={falta(campo)} titulo={titulo} error={err}>
                 {soloUbicacion && <div style={{ color: C.suave, fontSize: 15 }}>{t("ubicacionLista")}</div>}
                 <CampoUbicacion t={t} auto={soloUbicacion} valor={(valores.ubicacion as Ubic) ?? null} onCambio={(u) => poner("ubicacion", u)} />
               </Tarjeta>
@@ -453,7 +534,7 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
             const pc = (valores.puntoCarretera as Record<string, string>) ?? {};
             const cambiar = (k: string, v: string) => poner("puntoCarretera", { ...pc, [k]: v });
             return (
-              <Tarjeta key={campo} titulo={titulo} opcional={t("opcional")} error={err}>
+              <Tarjeta key={campo} id={`campo-${campo}`} falta={falta(campo)} titulo={titulo} opcional={t("opcional")} error={err}>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                   <input style={{ ...estiloInput(C), textTransform: "uppercase" }} placeholder={t("carreteraPh")} maxLength={20}
                     value={pc.carretera ?? ""} onChange={(e) => cambiar("carretera", e.target.value.toUpperCase())} />
@@ -467,7 +548,7 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
           }
           if (campo === "matricula" || campo === "matriculaRemolque") {
             return (
-              <Tarjeta key={campo} titulo={titulo} opcional={t("opcional")} error={err}>
+              <Tarjeta key={campo} id={`campo-${campo}`} falta={falta(campo)} titulo={titulo} opcional={t("opcional")} error={err}>
                 <CampoMatricula t={t} actual={sol.confirmar[campo]} valor={String(valores[campo] ?? "")} onCambio={(v) => poner(campo, v)} />
               </Tarjeta>
             );
@@ -475,7 +556,7 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
           if (OPCIONES[campo]) {
             const opciones = OPCIONES[campo];
             return (
-              <Tarjeta key={campo} titulo={titulo} error={err}>
+              <Tarjeta key={campo} id={`campo-${campo}`} falta={falta(campo)} titulo={titulo} error={err}>
                 <div style={{ display: "grid", gridTemplateColumns: opciones.length > 3 ? "1fr 1fr" : `repeat(${opciones.length}, 1fr)`, gap: 10 }}>
                   {opciones.map((o) => (
                     <Boton key={o} activo={valores[campo] === o} onClick={() => poner(campo, valores[campo] === o ? "" : o)}>
@@ -488,7 +569,7 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
           }
           if (campo === "fotos") {
             return (
-              <Tarjeta key={campo} titulo={titulo} opcional={t("maxFotos", { n: sol.maxFotos })} error={err}>
+              <Tarjeta key={campo} id={`campo-${campo}`} falta={falta(campo)} titulo={titulo} opcional={t("maxFotos", { n: sol.maxFotos })} error={err}>
                 {fotos.length > 0 && <div style={{ color: C.ok, fontWeight: 700 }}>✓ {fotos.length} / {sol.maxFotos}</div>}
                 {subiendo > 0 && <div style={{ color: C.suave }}>{t("subiendo")}</div>}
                 {/* Dos botones: la cámara se abre directamente con el primero; el
@@ -517,7 +598,7 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
           }
           if (campo === "observaciones") {
             return (
-              <Tarjeta key={campo} titulo={titulo} opcional={t("opcional")} error={err}>
+              <Tarjeta key={campo} id={`campo-${campo}`} falta={falta(campo)} titulo={titulo} opcional={t("opcional")} error={err}>
                 <textarea
                   style={{ ...estiloInput(C), minHeight: 110, padding: 12, fontSize: 17 }}
                   maxLength={1000}
@@ -529,7 +610,7 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
             );
           }
           return (
-            <Tarjeta key={campo} titulo={titulo} opcional={t("opcional")} error={err}>
+            <Tarjeta key={campo} id={`campo-${campo}`} falta={falta(campo)} titulo={titulo} opcional={t("opcional")} error={err}>
               <input
                 style={estiloInput(C)}
                 inputMode={campo === "telefonoContacto" ? "tel" : "text"}
@@ -546,11 +627,24 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
         )}
       </div>
 
-      <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, padding: "12px 16px calc(12px + env(safe-area-inset-bottom))", background: C === SOL ? "rgba(255,255,255,0.97)" : "rgba(13,27,42,0.96)", borderTop: `1px solid ${C.borde}` }}>
-        <div style={{ maxWidth: 520, margin: "0 auto" }}>
-          <Boton tipo="principal" disabled={!listo || enviando} onClick={() => void enviar()}>
+      {/* zIndex: Leaflet pinta sus controles y el punto hasta 1000; el aviso va encima. */}
+      <div style={{ position: "fixed", zIndex: 2000, left: 0, right: 0, bottom: 0, padding: "12px 16px calc(12px + env(safe-area-inset-bottom))", background: C === SOL ? "rgba(255,255,255,0.97)" : "rgba(13,27,42,0.96)", borderTop: `1px solid ${C.borde}` }}>
+        <div style={{ maxWidth: 520, margin: "0 auto", display: "flex", flexDirection: "column", gap: 10 }}>
+          {aviso && (
+            // Antes de enviar con huecos: qué falta, y elegir completar o enviar así.
+            <div role="alertdialog" aria-labelledby="aviso-faltan" style={{ border: `2px solid ${C.aviso}`, borderRadius: 16, padding: 14, background: C.superficie, display: "flex", flexDirection: "column", gap: 10, maxHeight: "60vh", overflowY: "auto" }}>
+              <div id="aviso-faltan" style={{ fontSize: 18, fontWeight: 900 }}>⚠️ {t("faltanTitulo")}</div>
+              <ul style={{ margin: 0, paddingInlineStart: 22, fontSize: 16, lineHeight: 1.5, listStyle: "disc" }}>
+                {aviso.map((c) => <li key={c}>{t(`c_${c}` as Clave)}</li>)}
+              </ul>
+              <div style={{ fontSize: 15, color: C.suave }}>{t("faltanTexto")}</div>
+              <Boton tipo="principal" onClick={irACompletar}>{t("completar")}</Boton>
+              <Boton onClick={() => void enviar()}>{t("enviarAsi")}</Boton>
+            </div>
+          )}
+          {!aviso && <Boton tipo="principal" disabled={!listo || enviando} onClick={pulsarEnviar}>
             {enviando ? t("enviando") : error && !Object.keys(erroresCampo).length ? t("reintentar") : soloUbicacion ? t("enviarUbicacion") : t("enviar")}
-          </Boton>
+          </Boton>}
         </div>
       </div>
     </main>

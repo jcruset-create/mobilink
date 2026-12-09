@@ -191,8 +191,11 @@ modelo, versión del sistema y del navegador.
 | 24 | **Recepción en Assist**: revisar, discrepancia, incorporar | ☐ (panel) | | Las marcas son correctas; la discrepancia exige decidir; el expediente se actualiza |
 | 25 | **Recepción en Central Pro**: pestaña Conductor, incorporar | ☐ (panel) | | Igual, y el punto kilométrico va a la ubicación detallada |
 | 26 | Fotos en la revisión del operador | ☐ (panel) | | Se ven; sin EXIF (comprobar con un visor de metadatos) |
+| 27 | Enviar con datos en blanco (p. ej. solo la ubicación) | ☐ | ☐ | Antes de enviar, aviso con la lista de lo que falta: «Completar los datos» marca cada campo con «Falta» y lleva al primero; «Enviar así» envía |
+| 28 | Añadir después lo que faltaba, con el mismo enlace | ☐ | ☐ | En «Datos recibidos», «Añadir los datos que faltan» enseña solo esos campos; lo ya enviado no se puede cambiar. Deja de ofrecerse cuando la central incorpora la respuesta o el enlace caduca |
+| 29 | Revisión abierta en el panel mientras el conductor añade datos | ☐ (panel) | | Al incorporar: «El conductor ha añadido datos mientras revisabas». Al reabrir, lo añadido sale indicado con su hora |
 
-Criterio para dar el piloto por bueno: las 26 filas en verde en los dos móviles,
+Criterio para dar el piloto por bueno: las 29 filas en verde en los dos móviles,
 o anotada y aceptada cada excepción.
 
 ## 5. Guía para probarlo personalmente desde el móvil

@@ -106,6 +106,18 @@ export function admiteRespuesta(s: FilaEstado, ahoraMs = Date.now()): boolean {
   return e === "pendiente" || e === "abierta";
 }
 
+/**
+ * ¿Puede el conductor AÑADIR lo que le faltó con este enlace?
+ *
+ * Solo si ya contestó, la central todavía no ha incorporado la respuesta y el
+ * enlace sigue vivo (ni caducado ni revocado). Lo ya contestado no se toca:
+ * solo se aceptan los campos que quedaron en blanco.
+ */
+export function admiteComplemento(s: FilaEstado, ahoraMs = Date.now()): boolean {
+  if (s.revocadaAtMs != null || s.estado !== "respondida") return false;
+  return Number(s.expiraAtMs) > ahoraMs;
+}
+
 /** ¿Puede el conductor al menos ver la página (para leer «ya lo has enviado»)? */
 export function admiteLectura(s: FilaEstado, ahoraMs = Date.now()): boolean {
   const e = estadoEfectivo(s, ahoraMs);

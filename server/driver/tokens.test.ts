@@ -4,7 +4,7 @@ import { tipoDeImagen } from "./almacen.ts";
 import { ambitoAssist, ambitoCentral } from "./ambito.ts";
 import { idiomaValido, textoMensaje, urlPortal } from "./mensaje.ts";
 import {
-  admiteLectura, admiteRespuesta, caducidadMs, claveIdempotenciaValida, estadoEfectivo, formatoValido,
+  admiteComplemento, admiteLectura, admiteRespuesta, caducidadMs, claveIdempotenciaValida, estadoEfectivo, formatoValido,
   generarToken, hashToken, HORAS_CADUCIDAD_MAX, mismosHash, permisosParaCampos,
 } from "./tokens.ts";
 
@@ -55,6 +55,12 @@ describe("vida de una solicitud", () => {
     expect(admiteRespuesta({ estado: "pendiente", expiraAtMs: ahora - 1 }, ahora)).toBe(false);
     expect(admiteLectura({ estado: "respondida", expiraAtMs: ahora - 1 }, ahora)).toBe(true);
     expect(admiteLectura({ estado: "cancelada", expiraAtMs: ahora + 1 }, ahora)).toBe(false);
+    // Añadir lo que faltó: solo contestada, viva y sin revocar.
+    expect(admiteComplemento({ estado: "respondida", expiraAtMs: ahora + 1 }, ahora)).toBe(true);
+    expect(admiteComplemento({ estado: "respondida", expiraAtMs: ahora - 1 }, ahora)).toBe(false);
+    expect(admiteComplemento({ estado: "respondida", expiraAtMs: ahora + 1, revocadaAtMs: 5 }, ahora)).toBe(false);
+    expect(admiteComplemento({ estado: "incorporada", expiraAtMs: ahora + 1 }, ahora)).toBe(false);
+    expect(admiteComplemento({ estado: "abierta", expiraAtMs: ahora + 1 }, ahora)).toBe(false);
   });
   it("caducidad: por defecto 12 h, como mucho 72", () => {
     expect(caducidadMs(undefined, 0)).toBe(12 * 3_600_000);

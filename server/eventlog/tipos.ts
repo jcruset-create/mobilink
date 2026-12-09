@@ -34,6 +34,7 @@ export const TIPOS_EVENTO = [
   "INFORMATION_REQUESTED",
   // Mobilink Driver: el conductor contesta por su enlace y la central decide
   "DRIVER_INFO_RECEIVED",
+  "DRIVER_INFO_COMPLETED",
   "DRIVER_INFO_INCORPORATED",
   // Operativa
   "PROVIDER_ASSIGNED",
@@ -143,6 +144,7 @@ export const ETIQUETA: Record<TipoEvento, string> = {
   ASSISTANCE_REJECTED: "Rechazada",
   INFORMATION_REQUESTED: "Piden información",
   DRIVER_INFO_RECEIVED: "Datos recibidos del conductor",
+  DRIVER_INFO_COMPLETED: "El conductor ha añadido datos",
   DRIVER_INFO_INCORPORATED: "Datos del conductor incorporados",
   PROVIDER_ASSIGNED: "Proveedor asignado",
   EN_ROUTE: "En camino",
