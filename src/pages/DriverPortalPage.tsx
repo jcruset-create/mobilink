@@ -23,6 +23,7 @@ import {
   barrerBorradores, borrarBorrador, caducidadBorrador, datosAEnviar, guardarBorrador, leerBorrador,
   nuevaClaveIdempotencia, puedeEnviar, type Valores,
 } from "../modules/driver/borrador";
+import { direccionDe, textoCoordenadas } from "../modules/driver/direccion";
 import { FotoNoCompatible, prepararFoto } from "../modules/driver/fotoCliente";
 import {
   direccion, idiomaDelNavegador, IDIOMAS_ACTIVOS, idiomaValido, NOMBRE_IDIOMA, traductor, type Clave, type Idioma, type T,
@@ -46,6 +47,8 @@ type Solicitud = {
   /** La central ya ha incorporado la respuesta. */
   revisada?: boolean;
   completadaAtMs?: number | null;
+  /** La ubicación que ya mandó (para enseñársela al añadir lo que falta). */
+  enviado?: { ubicacion: { lat: number | null; lng: number | null; direccion: string | null } } | null;
 };
 
 type Fase = "cargando" | "no_valido" | "seguridad" | "formulario" | "enviado";
@@ -137,17 +140,41 @@ const estiloInput = (C: Tema): React.CSSProperties => ({
 
 type Ubic = { lat: number | null; lng: number | null; precisionM: number | null; direccion: string | null; fuente: "gps" | "mapa" | "texto" };
 
-function CampoUbicacion({ t, valor, onCambio, auto }: { t: T; valor: Ubic | null; onCambio: (u: Ubic | null) => void; auto?: boolean }) {
+function CampoUbicacion({ t, valor, onCambio, auto, idioma }: { t: T; valor: Ubic | null; onCambio: (u: Ubic | null) => void; auto?: boolean; idioma: string }) {
   const C = useC();
   const [estado, setEstado] = useState<"" | "buscando" | "error" | "permiso">("");
   const yaPedido = useRef(false);
+  /**
+   * La dirección se rellena sola con la de las coordenadas, salvo que la haya
+   * escrito él: lo que escribe el conductor manda. `autoRef` es la última que
+   * pusimos nosotros, para saber si la del campo es suya o nuestra.
+   */
+  const autoRef = useRef<string | null>(null);
+  const valorRef = useRef(valor);
+  useEffect(() => { valorRef.current = valor; }, [valor]);
+  const rellenarDireccion = (lat: number, lng: number) => {
+    void direccionDe(lat, lng, idioma).then((d) => {
+      const v = valorRef.current;
+      if (!d || !v || v.lat !== lat || v.lng !== lng) return;
+      const actual = v.direccion ?? "";
+      if (actual && actual !== autoRef.current) return;
+      autoRef.current = d;
+      onCambio({ ...v, direccion: d });
+    });
+  };
+  const fijar = (u: Ubic) => {
+    // Si la dirección era la automática, deja de valer al mover el punto.
+    const direccion = u.direccion && u.direccion === autoRef.current ? null : u.direccion;
+    onCambio({ ...u, direccion });
+    if (u.lat != null && u.lng != null && !direccion) rellenarDireccion(u.lat, u.lng);
+  };
   const pedirGps = () => {
     if (!navigator.geolocation) { setEstado("error"); return; }
     setEstado("buscando");
     navigator.geolocation.getCurrentPosition(
       (p) => {
         setEstado("");
-        onCambio({ lat: p.coords.latitude, lng: p.coords.longitude, precisionM: Math.round(p.coords.accuracy), direccion: valor?.direccion ?? null, fuente: "gps" });
+        fijar({ lat: p.coords.latitude, lng: p.coords.longitude, precisionM: Math.round(p.coords.accuracy), direccion: valorRef.current?.direccion ?? null, fuente: "gps" });
       },
       (e) => setEstado(e.code === e.PERMISSION_DENIED ? "permiso" : "error"),
       { enableHighAccuracy: true, timeout: 20_000, maximumAge: 30_000 },
@@ -168,6 +195,9 @@ function CampoUbicacion({ t, valor, onCambio, auto }: { t: T; valor: Ubic | null
       {tieneCoords && valor?.fuente === "gps" && valor.precisionM != null && (
         <div style={{ color: C.ok, fontWeight: 700 }}>✓ {t("gpsOk", { m: valor.precisionM })}</div>
       )}
+      {tieneCoords && (
+        <div style={{ fontFamily: "monospace", fontSize: 15, color: C.suave }}>{textoCoordenadas(valor!.lat!, valor!.lng!)}</div>
+      )}
       {estado === "error" && <div style={{ color: C.aviso }}>{t("gpsError")}</div>}
       {estado === "permiso" && <div style={{ color: C.aviso }}>{t("gpsPermiso")}</div>}
       {tieneCoords && (
@@ -176,7 +206,7 @@ function CampoUbicacion({ t, valor, onCambio, auto }: { t: T; valor: Ubic | null
             <Suspense fallback={<div style={{ height: "100%", background: C.superficie }} />}>
               <MapaUbicacion
                 lat={valor!.lat!} lng={valor!.lng!} colorPunto={C.peligro}
-                onTocar={(lat, lng) => onCambio({ ...valor!, lat, lng, precisionM: null, fuente: "mapa" })}
+                onTocar={(lat, lng) => fijar({ ...valor!, lat, lng, precisionM: null, fuente: "mapa" })}
               />
             </Suspense>
           </div>
@@ -221,6 +251,29 @@ function CampoMatricula({ t, actual, valor, onCambio }: { t: T; actual?: string;
       autoCapitalize="characters"
       onChange={(e) => onCambio(e.target.value.toUpperCase())}
     />
+  );
+}
+
+/** La ubicación que ya mandó: coordenadas y, si se encuentra, la dirección. Solo lectura. */
+function UbicacionEnviada({ t, idioma, u }: { t: T; idioma: string; u: { lat: number | null; lng: number | null; direccion: string | null } }) {
+  const C = useC();
+  const tieneCoords = u.lat != null && u.lng != null;
+  const [aprox, setAprox] = useState<string | null>(null);
+  const [buscado, setBuscado] = useState(false);
+  useEffect(() => {
+    if (!tieneCoords || u.direccion) return;
+    let vivo = true;
+    void direccionDe(u.lat!, u.lng!, idioma).then((d) => { if (vivo) { setAprox(d); setBuscado(true); } });
+    return () => { vivo = false; };
+  }, [u.lat, u.lng, u.direccion, idioma, tieneCoords]);
+  const buscando = tieneCoords && !u.direccion && !buscado;
+  const direccion = u.direccion ?? aprox;
+  return (
+    <Tarjeta titulo={`📍 ${t("ubicacionEnviada")}`}>
+      {direccion && <div style={{ fontSize: 17, lineHeight: 1.4 }}>{direccion}</div>}
+      {!direccion && buscando && <div style={{ color: C.suave, fontSize: 15 }}>{t("buscandoDireccion")}</div>}
+      {tieneCoords && <div style={{ fontFamily: "monospace", fontSize: 15, color: C.suave }}>{textoCoordenadas(u.lat!, u.lng!)}</div>}
+    </Tarjeta>
   );
 }
 
@@ -457,6 +510,7 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
           <div style={{ width: 72, height: 72, borderRadius: 999, background: "rgba(61,206,168,0.15)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 40, color: C.ok }}>✓</div>
           <h1 style={{ margin: 0, fontSize: 26, fontWeight: 900 }}>{recibida ? t("enviadoTitulo") : t("yaEnviado")}</h1>
           {recibida && <p style={{ fontSize: 17, lineHeight: 1.5, color: C.suave }}>{t("enviadoTexto", { hora })}</p>}
+          {sol?.enviado?.ubicacion && <UbicacionEnviada t={t} idioma={idioma} u={sol.enviado.ubicacion} />}
           {sol?.completadaAtMs && (
             <p style={{ fontSize: 16, color: C.ok, fontWeight: 700, margin: 0 }}>
               ✓ {t("anadidoTexto", { hora: new Date(sol.completadaAtMs).toLocaleTimeString(idioma, { hour: "2-digit", minute: "2-digit" }) })}
@@ -517,6 +571,7 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
           <div style={{ background: "rgba(77,195,255,0.1)", border: "1px solid rgba(77,195,255,0.4)", borderRadius: 14, padding: 12, fontSize: 16 }}>«{sol.mensaje}»</div>
         )}
         {recuperado && <div style={{ color: C.ok, fontSize: 15 }}>↺ {t("borradorRecuperado")}</div>}
+        {modo === "complemento" && sol.enviado?.ubicacion && <UbicacionEnviada t={t} idioma={idioma} u={sol.enviado.ubicacion} />}
 
         {camposVisibles.map((campo) => {
           const titulo = t(`c_${campo}` as Clave);
@@ -525,7 +580,7 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
             return (
               <Tarjeta key={campo} id={`campo-${campo}`} falta={falta(campo)} titulo={titulo} error={err}>
                 {soloUbicacion && <div style={{ color: C.suave, fontSize: 15 }}>{t("ubicacionLista")}</div>}
-                <CampoUbicacion t={t} auto={soloUbicacion} valor={(valores.ubicacion as Ubic) ?? null} onCambio={(u) => poner("ubicacion", u)} />
+                <CampoUbicacion t={t} idioma={idioma} auto={soloUbicacion} valor={(valores.ubicacion as Ubic) ?? null} onCambio={(u) => poner("ubicacion", u)} />
               </Tarjeta>
             );
           }

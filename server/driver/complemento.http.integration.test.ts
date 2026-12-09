@@ -126,6 +126,8 @@ describe.skipIf(!RUN)("Mobilink Driver · completar después lo que faltó", () 
     expect(v.body.faltan).toEqual(["matricula", "tipoIncidencia", "fotos", "observaciones"]);
     expect(v.body.puedeCompletar).toBe(true);
     expect(v.body.revisada).toBe(false);
+    // Ve la ubicación que mandó (y solo eso de lo enviado).
+    expect(v.body.enviado).toEqual({ ubicacion: { lat: 41.12, lng: 1.24, direccion: null } });
 
     // Fotos después: permitido porque no mandó ninguna.
     const f = await subirFoto(token);
