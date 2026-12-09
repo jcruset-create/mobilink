@@ -163,3 +163,22 @@ describe("qué falta de verdad antes de enviar", () => {
     expect(faltanDeVerdad(campos, { ubicacion: { lat: 41.1, lng: 1.2 }, matricula: "1234ABC" })).toEqual([]);
   });
 });
+
+import { porRevisar, resumenDe } from "./resumen";
+
+describe("aviso del conductor en la lista de Assist", () => {
+  const r = resumenDe([
+    { id: 1, estado: "respondida", atMs: 10 },
+    { id: 2, estado: "esperando", atMs: null },
+    { id: 3, estado: "otra cosa", atMs: null },
+    null,
+  ]);
+  it("solo entran estados conocidos", () => {
+    expect([...r.keys()].sort()).toEqual([1, 2]);
+    expect(resumenDe(undefined).size).toBe(0);
+  });
+  it("cuenta solo las respondidas de la lista que se ve", () => {
+    expect(porRevisar([1, 2, 4], r)).toBe(1);
+    expect(porRevisar([2], r)).toBe(0);
+  });
+});
