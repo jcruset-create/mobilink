@@ -540,9 +540,18 @@ export async function verPublica(token: unknown) {
     maxFotos: MAX_FOTOS,
     faltan,
     puedeCompletar: faltan.length > 0 && admiteComplemento(s),
+    // Solo la ubicación, y solo a quien tiene el enlace con el que la mandó:
+    // para que vea dónde dijo que estaba al añadir lo que falta.
+    enviado: ubicacionEnviada(r0?.datos),
     revisada: ef === "incorporada",
     completadaAtMs: complementos.length ? Number(complementos[complementos.length - 1].atMs) : null,
   };
+}
+
+function ubicacionEnviada(datos: unknown): { ubicacion: { lat: number | null; lng: number | null; direccion: string | null } } | null {
+  const u = (datos as DatosRespuesta | null | undefined)?.ubicacion;
+  if (!u) return null;
+  return { ubicacion: { lat: u.lat ?? null, lng: u.lng ?? null, direccion: u.direccion ?? null } };
 }
 
 /** Campos pedidos que no tienen dato en la respuesta guardada. */

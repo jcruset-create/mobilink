@@ -134,3 +134,17 @@ describe("foto preparada en el móvil", () => {
     expect(esHeic("image/jpeg", "a.jpg")).toBe(false);
   });
 });
+
+import { direccionCorta, textoCoordenadas } from "./direccion";
+
+describe("dirección aproximada de la ubicación", () => {
+  it("se queda con las tres primeras partes de la dirección de OpenStreetMap", () => {
+    expect(direccionCorta("Autopista de la Mediterrània, Vila-seca, Tarragonès, Tarragona, Catalunya, 43480, España"))
+      .toBe("Autopista de la Mediterrània, Vila-seca, Tarragonès");
+    expect(direccionCorta("")).toBeNull();
+    expect(direccionCorta(undefined)).toBeNull();
+  });
+  it("coordenadas con cinco decimales", () => {
+    expect(textoCoordenadas(41.139131, 1.2186)).toBe("41.13913, 1.21860");
+  });
+});
