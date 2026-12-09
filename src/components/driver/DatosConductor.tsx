@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { apiFetch } from "../../modules/apiFetch";
+import { llamarDriver } from "../../modules/driver/llamar";
 import { API_BASE } from "../../modules/workshopApi";
 import { DRIVER_UI } from "../../modules/driver/activo";
 import {
@@ -45,18 +45,7 @@ type Contexto = { referencia: string; firma: string; telefono: string | null; no
 
 const hora = (ms: number | null) => ms ? new Date(ms).toLocaleString("es-ES", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 
-/**
- * En Assist hay quien entra con el token de administrador del panel en vez de
- * con sesión: se manda también, igual que hace el resto de la vista.
- */
-function llamar(url: string, init?: RequestInit): Promise<Response> {
-  const headers = new Headers(init?.headers);
-  try {
-    const admin = localStorage.getItem("sea-admin-token");
-    if (admin && url.includes("/api/driver/assist") && !headers.has("x-admin-token")) headers.set("x-admin-token", admin);
-  } catch { /* sin almacenamiento */ }
-  return apiFetch(url, { ...init, headers });
-}
+const llamar = llamarDriver;
 
 async function json<T>(res: Response): Promise<T> {
   const j = await res.json().catch(() => ({}));

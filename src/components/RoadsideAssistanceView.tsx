@@ -96,6 +96,8 @@ import SubcontratacionExterna from "./SubcontratacionExterna";
 import TimelineAsistencia from "./TimelineAsistencia";
 import DatosConductor from "./driver/DatosConductor";
 import { DRIVER_UI } from "../modules/driver/activo";
+import { llamarDriver } from "../modules/driver/llamar";
+import { porRevisar, resumenDe, type ResumenConductor } from "../modules/driver/resumen";
 import MovimientosFurgonetaModal from "./MovimientosFurgonetaModal";
 import KilometrosDelRastro from "./KilometrosDelRastro";
 import ExpedienteAdministrativo from "./ExpedienteAdministrativo";
@@ -791,6 +793,28 @@ export default function RoadsideAssistanceView({
   const [movimientosDe, setMovimientosDe] = useState<RoadsideAssistance | null>(null);
   // Mobilink Driver: pedir datos al conductor desde la tarjeta activa.
   const [conductorDe, setConductorDe] = useState<RoadsideAssistance | null>(null);
+  /**
+   * Mobilink Driver en la lista: qué asistencias tienen respuesta del
+   * conductor por revisar y a cuáles se les espera. Y el filtro «solo las que
+   * tienen datos por revisar» del aviso de arriba.
+   */
+  const [resumenConductor, setResumenConductor] = useState<ResumenConductor>(() => resumenDe([]));
+  const [soloConductor, setSoloConductor] = useState(false);
+  useEffect(() => {
+    if (!DRIVER_UI) return;
+    let vivo = true;
+    const cargar = () => {
+      llamarDriver(`${API_BASE}/api/driver/assist/resumen`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => { if (vivo && j) setResumenConductor(resumenDe(j.expedientes)); })
+        .catch(() => { /* sin aviso: la lista sigue igual */ });
+    };
+    cargar();
+    const t = setInterval(cargar, 30_000);
+    return () => { vivo = false; clearInterval(t); };
+    // Se recarga también al cerrar la ventana del conductor o la ficha: es
+    // justo cuando se acaba de revisar o de pedir algo.
+  }, [conductorDe, editingAssistance]);
   const [showNewBackoffice, setShowNewBackoffice] = useState(false);
   const [knownPlaces, setKnownPlaces] = useState<KnownPlace[]>([]);
   const [showPlacesManager, setShowPlacesManager] = useState(false);
@@ -1124,9 +1148,13 @@ export default function RoadsideAssistanceView({
   // las filas que se ven al pulsarlo.
   const listaVisible = useMemo(
     () => {
-      const porEstado = estadoFiltro
+      const porEstadoTodas = estadoFiltro
         ? assistances.filter((item) => item.status === estadoFiltro)
         : activeAssistances;
+      // «Ver» del aviso del conductor: solo las que tienen datos por revisar.
+      const porEstado = soloConductor
+        ? porEstadoTodas.filter((item) => resumenConductor.get(item.id)?.estado === "respondida")
+        : porEstadoTodas;
       // El buscador se aplica ENCIMA del estado, no en su lugar: se sigue
       // pudiendo mirar «En taller ✓» y buscar una matrícula dentro.
       return filtrarAsistencias(porEstado, {
@@ -1137,7 +1165,12 @@ export default function RoadsideAssistanceView({
         hasta: fechaHasta,
       });
     },
-    [assistances, activeAssistances, estadoFiltro, buscMatricula, buscCliente, buscOperario, fechaDesde, fechaHasta]
+    [assistances, activeAssistances, estadoFiltro, buscMatricula, buscCliente, buscOperario, fechaDesde, fechaHasta, soloConductor, resumenConductor]
+  );
+  /** Asistencias activas con datos del conductor por revisar (el aviso de arriba). */
+  const conductorPorRevisar = useMemo(
+    () => (DRIVER_UI ? porRevisar(activeAssistances.map((a) => a.id), resumenConductor) : 0),
+    [activeAssistances, resumenConductor]
   );
   // Las opciones del filtro de operario: los que aparecen en las asistencias.
   const operariosDelListado = useMemo(() => operariosDe(assistances), [assistances]);
@@ -1935,6 +1968,24 @@ export default function RoadsideAssistanceView({
             </div>
           )}
 
+          {/* Mobilink Driver: cuántas activas tienen datos del conductor por revisar. */}
+          {DRIVER_UI && panelTab === "activas" && (conductorPorRevisar > 0 || soloConductor) && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/60 bg-amber-500/15 px-3 py-2">
+              <span className="text-sm font-semibold text-amber-100">
+                {soloConductor
+                  ? <>📲 Mostrando solo las que tienen datos del conductor por revisar · {listaVisible.length}</>
+                  : <>📲 <b>{conductorPorRevisar}</b> {conductorPorRevisar === 1 ? "asistencia" : "asistencias"} con datos del conductor por revisar</>}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSoloConductor((v) => !v)}
+                className="shrink-0 rounded-lg border border-amber-400/60 px-2.5 py-1 text-xs font-black text-amber-200 hover:bg-amber-500/20"
+              >
+                {soloConductor ? "Ver todas" : "Ver"}
+              </button>
+            </div>
+          )}
+
           {avisoCola && panelTab !== "nueva" && (
             <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-sm font-semibold text-amber-200">
               <span>{avisoCola}</span>
@@ -2598,11 +2649,16 @@ export default function RoadsideAssistanceView({
                 const ActionIcon = getActionIcon(assistance.status);
                 const mapUrl = getMapUrl(assistance);
                 const trackingUrl = getTrackingUrl(assistance);
+                // Mobilink Driver: ¿ha respondido el conductor? ¿se le espera?
+                const conductor = DRIVER_UI ? resumenConductor.get(assistance.id) : undefined;
+                const conductorRespondio = conductor?.estado === "respondida";
 
                 return (
                   <article
                     key={assistance.id}
-                    className="rounded-xl border border-slate-700 bg-slate-800 p-4 shadow-sm"
+                    className={`rounded-xl bg-slate-800 p-4 shadow-sm ${conductorRespondio
+                      ? "border-2 border-amber-400 ring-2 ring-amber-400/15"
+                      : "border border-slate-700"}`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -2673,6 +2729,19 @@ export default function RoadsideAssistanceView({
                                 size="xs"
                               />
                             </a>
+                          </div>
+                        )}
+                        {conductor && (
+                          <div className="mt-1.5">
+                            {conductorRespondio ? (
+                              <span className="inline-flex rounded-md bg-amber-400 px-2 py-0.5 text-[11px] font-black uppercase tracking-wide text-slate-900">
+                                📲 Conductor respondió{conductor.atMs ? ` · ${new Date(conductor.atMs).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })}` : ""}
+                              </span>
+                            ) : (
+                              <span className="inline-flex rounded-md border border-slate-500 px-2 py-0.5 text-[11px] font-black uppercase tracking-wide text-slate-400">
+                                📲 Esperando al conductor
+                              </span>
+                            )}
                           </div>
                         )}
                         <div className="mt-1 truncate text-sm font-semibold text-slate-400">
@@ -3066,9 +3135,11 @@ export default function RoadsideAssistanceView({
                         type="button"
                         onClick={() => setConductorDe(assistance)}
                         title="Pedir al conductor ubicación, matrícula, fotos… por un enlace (Mobilink Driver)"
-                        className="inline-flex items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm font-bold text-amber-200 hover:bg-amber-500/20"
+                        className={conductorRespondio
+                          ? "inline-flex items-center gap-2 rounded-lg border border-amber-400 bg-amber-400 px-3 py-2 text-sm font-black text-slate-900 hover:bg-amber-300"
+                          : "inline-flex items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm font-bold text-amber-200 hover:bg-amber-500/20"}
                       >
-                        📲 Datos del conductor
+                        📲 {conductorRespondio ? "Revisar datos del conductor" : "Datos del conductor"}
                       </button>}
 
                       {assistance.webfleetVehicleId && (

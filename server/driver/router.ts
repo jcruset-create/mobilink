@@ -174,6 +174,11 @@ export function createDriverOperadorRouter(o: OpcionesOperador): express.Router 
     }));
   }));
 
+  // Para la lista de asistencias: quién ha respondido y a quién se espera.
+  router.get("/resumen", conAmbito(async (_req, res, a) => {
+    res.json({ expedientes: await svc.resumenConductor(o.sistema, a) });
+  }));
+
   router.get("/pendientes", conAmbito(async (_req, res, a) => {
     res.json({ expedientes: await svc.pendientesDeRevisar(o.sistema, a) });
   }));
