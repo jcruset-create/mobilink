@@ -29,7 +29,6 @@ export const CAMPOS_DRIVER = [
   "zonaPeligrosa",
   "vehiculoCargado",
   "mercanciasPeligrosas",
-  "heridos",
   "posicionNeumatico",
   "ruedaGemela",
   "medidaNeumatico",
@@ -56,9 +55,11 @@ export const TIPOS_INCIDENCIA = [
 ] as const;
 export type TipoIncidencia = (typeof TIPOS_INCIDENCIA)[number];
 
-export const TIPOS_VEHICULO = [
-  "turismo", "furgoneta", "camion_rigido", "tractora", "tractora_semirremolque", "autobus", "otro",
-] as const;
+/**
+ * Lo que de verdad atiende la casa: camión, remolque o bus. Con «otro», el
+ * conductor escribe qué es y se guarda ese texto (ver validarRespuesta).
+ */
+export const TIPOS_VEHICULO = ["camion", "remolque", "autobus", "otro"] as const;
 
 export const RUEDA = ["simple", "gemela", "no_se"] as const;
 
@@ -86,7 +87,6 @@ export const ETIQUETA_CAMPO: Record<CampoDriver, string> = {
   zonaPeligrosa: "En zona peligrosa (carril, curva, túnel)",
   vehiculoCargado: "Vehículo cargado",
   mercanciasPeligrosas: "Mercancías peligrosas",
-  heridos: "Heridos",
   posicionNeumatico: "Posición del neumático",
   ruedaGemela: "Rueda simple o gemela",
   medidaNeumatico: "Medida del neumático",
@@ -113,6 +113,8 @@ export const ETIQUETA_VALOR: Record<string, string> = {
   trasera_derecha: "Trasera derecha",
   remolque: "Remolque",
   otra: "Otra",
+  camion: "Camión",
+  // Valores de antes del 09/12/2026: siguen leyéndose en respuestas guardadas.
   turismo: "Turismo",
   furgoneta: "Furgoneta",
   camion_rigido: "Camión rígido",
@@ -130,7 +132,7 @@ export const PRESETS = {
   solo_matricula: ["matricula", "matriculaRemolque"],
   datos_completos: [
     "ubicacion", "puntoCarretera", "matricula", "matriculaRemolque", "tipoVehiculo", "tipoIncidencia",
-    "puedeCircular", "zonaPeligrosa", "vehiculoCargado", "mercanciasPeligrosas", "heridos", "nombreConductor",
+    "puedeCircular", "zonaPeligrosa", "vehiculoCargado", "mercanciasPeligrosas", "nombreConductor",
     "fotos", "observaciones",
   ],
   neumaticos: [
@@ -219,7 +221,8 @@ export type PuntoCarretera = { carretera: string; km: number | null; sentido: st
 
 export type DatosRespuesta = Partial<{
   puntoCarretera: PuntoCarretera;
-  tipoVehiculo: (typeof TIPOS_VEHICULO)[number];
+  /** Uno de TIPOS_VEHICULO o, con «otro», lo que haya escrito el conductor. */
+  tipoVehiculo: string;
   ruedaGemela: (typeof RUEDA)[number];
   zonaPeligrosa: (typeof SI_NO_NOSE)[number];
   ubicacion: Ubicacion | { direccion: string; fuente: "texto"; lat: null; lng: null; precisionM: null };
@@ -229,7 +232,6 @@ export type DatosRespuesta = Partial<{
   puedeCircular: (typeof SI_NO_NOSE)[number];
   vehiculoCargado: (typeof SI_NO)[number];
   mercanciasPeligrosas: (typeof SI_NO_NOSE)[number];
-  heridos: (typeof SI_NO)[number];
   posicionNeumatico: (typeof POSICIONES_NEUMATICO)[number];
   medidaNeumatico: string;
   nombreConductor: string;
@@ -320,8 +322,7 @@ export function validarRespuesta(
         else datos[campo] = t;
         break;
       }
-      case "vehiculoCargado":
-      case "heridos": {
+      case "vehiculoCargado": {
         const t = deLista(v, SI_NO);
         if (!t) errores[campo] = "valor_invalido";
         else datos[campo] = t;
@@ -342,7 +343,8 @@ export function validarRespuesta(
         break;
       }
       case "tipoVehiculo": {
-        const t = deLista(v, TIPOS_VEHICULO);
+        // Un tipo de la lista, o el texto que escribe con «Otro».
+        const t = deLista(v, TIPOS_VEHICULO) ?? textoLimpio(v, 40);
         if (!t) errores.tipoVehiculo = "valor_invalido";
         else datos.tipoVehiculo = t;
         break;

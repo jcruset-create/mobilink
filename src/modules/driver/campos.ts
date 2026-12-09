@@ -7,7 +7,7 @@
 
 export const CAMPOS = [
   "ubicacion", "puntoCarretera", "matricula", "matriculaRemolque", "tipoVehiculo", "tipoIncidencia",
-  "puedeCircular", "zonaPeligrosa", "vehiculoCargado", "mercanciasPeligrosas", "heridos",
+  "puedeCircular", "zonaPeligrosa", "vehiculoCargado", "mercanciasPeligrosas",
   "posicionNeumatico", "ruedaGemela", "medidaNeumatico", "nombreConductor", "telefonoContacto",
   "fotos", "observaciones",
 ] as const;
@@ -24,7 +24,6 @@ export const ETIQUETA_CAMPO: Record<Campo, string> = {
   zonaPeligrosa: "En zona peligrosa",
   vehiculoCargado: "Vehículo cargado",
   mercanciasPeligrosas: "Mercancías peligrosas",
-  heridos: "Heridos",
   posicionNeumatico: "Posición del neumático",
   ruedaGemela: "Rueda simple o gemela",
   medidaNeumatico: "Medida del neumático",
@@ -40,7 +39,7 @@ export const PRESETS: { id: string; nombre: string; campos: Campo[] | null }[] =
   {
     id: "datos_completos", nombre: "Datos completos",
     campos: ["ubicacion", "puntoCarretera", "matricula", "matriculaRemolque", "tipoVehiculo", "tipoIncidencia",
-      "puedeCircular", "zonaPeligrosa", "vehiculoCargado", "mercanciasPeligrosas", "heridos", "nombreConductor",
+      "puedeCircular", "zonaPeligrosa", "vehiculoCargado", "mercanciasPeligrosas", "nombreConductor",
       "fotos", "observaciones"],
   },
   {

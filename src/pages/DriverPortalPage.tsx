@@ -74,9 +74,8 @@ const OPCIONES: Record<string, string[]> = {
   puedeCircular: ["si", "no", "no_se"],
   mercanciasPeligrosas: ["si", "no", "no_se"],
   vehiculoCargado: ["si", "no"],
-  heridos: ["si", "no"],
   posicionNeumatico: ["delantera_izquierda", "delantera_derecha", "trasera_izquierda", "trasera_derecha", "remolque", "otra"],
-  tipoVehiculo: ["turismo", "furgoneta", "camion_rigido", "tractora", "tractora_semirremolque", "autobus", "otro"],
+  tipoVehiculo: ["camion", "remolque", "autobus", "otro"],
   ruedaGemela: ["simple", "gemela", "no_se"],
   zonaPeligrosa: ["si", "no", "no_se"],
 };
@@ -550,6 +549,32 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
             return (
               <Tarjeta key={campo} id={`campo-${campo}`} falta={falta(campo)} titulo={titulo} opcional={t("opcional")} error={err}>
                 <CampoMatricula t={t} actual={sol.confirmar[campo]} valor={String(valores[campo] ?? "")} onCambio={(v) => poner(campo, v)} />
+              </Tarjeta>
+            );
+          }
+          if (campo === "tipoVehiculo") {
+            // Camión, remolque o bus; con «Otro», lo escribe él.
+            const fijos = ["camion", "remolque", "autobus"];
+            const v = String(valores.tipoVehiculo ?? "");
+            const esOtro = v !== "" && !fijos.includes(v);
+            return (
+              <Tarjeta key={campo} id={`campo-${campo}`} falta={falta(campo)} titulo={titulo} error={err}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  {fijos.map((o) => (
+                    <Boton key={o} activo={v === o} onClick={() => poner(campo, v === o ? "" : o)}>{etiquetaOpcion(t, o)}</Boton>
+                  ))}
+                  <Boton activo={esOtro} onClick={() => poner(campo, esOtro ? "" : "otro")}>{t("v_otro")}</Boton>
+                </div>
+                {esOtro && (
+                  <input
+                    style={estiloInput(C)}
+                    placeholder={t("otroVehiculoPh")}
+                    maxLength={40}
+                    autoFocus
+                    value={v === "otro" ? "" : v}
+                    onChange={(e) => poner(campo, e.target.value.trim() ? e.target.value : "otro")}
+                  />
+                )}
               </Tarjeta>
             );
           }

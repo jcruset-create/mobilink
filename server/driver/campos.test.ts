@@ -73,7 +73,7 @@ describe("validarRespuesta", () => {
   it("valores cerrados: solo los de la lista", () => {
     expect(validarRespuesta(["tipoIncidencia"], { tipoIncidencia: "pinchazo" }).ok).toBe(true);
     expect(validarRespuesta(["tipoIncidencia"], { tipoIncidencia: "DROP TABLE" }).ok).toBe(false);
-    expect(validarRespuesta(["heridos"], { heridos: "no_se" }).ok).toBe(false);
+    expect(validarRespuesta(["vehiculoCargado"], { vehiculoCargado: "no_se" }).ok).toBe(false);
     expect(validarRespuesta(["puedeCircular"], { puedeCircular: "no_se" }).ok).toBe(true);
   });
 
@@ -115,9 +115,18 @@ describe("campos estructurados nuevos", () => {
     expect(validarRespuesta(["puntoCarretera"], { puntoCarretera: { km: "12" } }).ok).toBe(false);
     expect(valorLegible("puntoCarretera", { carretera: "AP-7", km: 148.3, sentido: "Barcelona" })).toBe("AP-7 · km 148,3 · sentido Barcelona");
   });
-  it("tipo de vehículo, rueda y zona peligrosa: solo valores del catálogo", () => {
-    expect(validarRespuesta(["tipoVehiculo"], { tipoVehiculo: "tractora_semirremolque" }).ok).toBe(true);
-    expect(validarRespuesta(["tipoVehiculo"], { tipoVehiculo: "nave" }).ok).toBe(false);
+  it("tipo de vehículo (lista o texto con «Otro»), rueda y zona peligrosa", () => {
+    expect(validarRespuesta(["tipoVehiculo"], { tipoVehiculo: "remolque" }).ok).toBe(true);
+    // «Otro»: se guarda lo que escribe el conductor, limpio y con tope.
+    const otro = validarRespuesta(["tipoVehiculo"], { tipoVehiculo: "  Grúa\u0007 portacoches " });
+    expect(otro.ok && otro.datos.tipoVehiculo).toBe("Grúa portacoches");
+    const largo = validarRespuesta(["tipoVehiculo"], { tipoVehiculo: "x".repeat(80) });
+    expect(largo.ok && largo.datos.tipoVehiculo?.length).toBe(40);
+    expect(validarRespuesta(["tipoVehiculo"], { tipoVehiculo: "   " }).ok).toBe(false);
+    expect(validarRespuesta(["tipoVehiculo"], { tipoVehiculo: 5 }).ok).toBe(false);
+    // «Heridos» ya no se pide: si llega, se ignora.
+    const h = validarRespuesta(["matricula"], { matricula: "1234ABC", heridos: "si" });
+    expect(h.ok && h.ignorados).toEqual(["heridos"]);
     expect(validarRespuesta(["ruedaGemela"], { ruedaGemela: "gemela" }).ok).toBe(true);
     expect(validarRespuesta(["zonaPeligrosa"], { zonaPeligrosa: "no_se" }).ok).toBe(true);
   });
