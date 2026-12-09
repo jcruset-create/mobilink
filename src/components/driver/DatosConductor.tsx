@@ -213,7 +213,12 @@ function ModalSolicitar(p: {
 type Revision = {
   solicitud: Solicitud;
   referencia: string;
-  respuesta: { recibidaAtMs: number; datos: any; decisiones: any[] | null; incorporadaPor: string | null; incorporadaAtMs: number | null } | null;
+  respuesta: {
+    recibidaAtMs: number; datos: any; decisiones: any[] | null; incorporadaPor: string | null; incorporadaAtMs: number | null;
+    /** Veces que el conductor ha añadido datos; se devuelve al incorporar. */
+    version?: number;
+    complementos?: { campos: string[]; atMs: number }[];
+  } | null;
   filas: Fila[];
   ubicacionActual: { lat: number | null; lng: number | null; direccion: string | null } | null;
   fotos: { id: number; mime: string }[];
@@ -262,7 +267,7 @@ function ModalRevision(p: { base: string; solicitudId: number; onClose: () => vo
     setGuardando(true); setError("");
     try {
       const r = await llamar(`${API_BASE}${p.base}/solicitudes/${p.solicitudId}/incorporar`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decisiones }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decisiones, version: rev?.respuesta?.version ?? 0 }),
       });
       if (r.status === 409) {
         const j = await r.json().catch(() => ({}));
@@ -290,6 +295,11 @@ function ModalRevision(p: { base: string; solicitudId: number; onClose: () => vo
             <p className="text-sm text-slate-400">
               {rev ? `${rev.referencia} · solicitud #${rev.solicitud.id} · recibido ${hora(rev.respuesta?.recibidaAtMs ?? null)}` : "Cargando…"}
             </p>
+            {(rev?.respuesta?.complementos ?? []).map((c, i) => (
+              <p key={i} className="text-sm text-amber-300">
+                El conductor añadió después ({hora(c.atMs)}): {c.campos.map((x) => ETIQUETA_CAMPO[x as Campo] ?? x).join(", ")}
+              </p>
+            ))}
           </div>
           <button type="button" onClick={p.onClose} className="rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-800" aria-label="Cerrar">✕</button>
         </div>

@@ -86,6 +86,13 @@ export function createDriverPublicoRouter(): express.Router {
     } catch (e) { responderError(res, e); }
   });
 
+  // Añadir lo que se dejó en blanco, después de enviar.
+  router.post("/complemento", frenar(LIMITE_IP_ESCRITURA), express.json({ limit: "64kb" }), async (req, res) => {
+    try {
+      res.json(await svc.complementar(tokenDe(req), req.headers["idempotency-key"], req.body?.datos));
+    } catch (e) { responderError(res, e); }
+  });
+
   return router;
 }
 
@@ -163,7 +170,7 @@ export function createDriverOperadorRouter(o: OpcionesOperador): express.Router 
   router.post("/solicitudes/:sid/incorporar", conAmbito(async (req, res, a) => {
     res.json(await svc.incorporar({
       sistema: o.sistema, solicitudId: Number(req.params.sid), ambito: a,
-      actor: o.actorDe(req), decisiones: req.body?.decisiones,
+      actor: o.actorDe(req), decisiones: req.body?.decisiones, version: req.body?.version,
     }));
   }));
 

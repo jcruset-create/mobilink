@@ -18,7 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Rut241 } from "./adapters/teltonika/rut241.ts";
 import { cerrarConexiones } from "./adapters/teltonika/transporte.ts";
-import { cargarConfig, type Config } from "./config/config.ts";
+import { cargarConfig, opcionesFormato, protegidosDelRegistro, type Config } from "./config/config.ts";
 import { prepararReal } from "./devices/dispositivos.ts";
 import { registrar } from "./registro.ts";
 import { crearPasarela, VERSION } from "./servidor.ts";
@@ -51,7 +51,7 @@ async function dispositivosSimulados(cfg: Config): Promise<{ mapa: Map<string, R
     const usuario = "simulador";
     const contrasena = randomBytes(18).toString("base64url");
     // Lista inicial: los protegidos del registro, como en el router real.
-    const sim = new Rut241Simulado({ clave: fs.readFileSync(clave, "utf8"), certificado: pem, usuario, contrasena, telefonos: d.telefonosProtegidos, nombreGrupo: d.grupo.nombre });
+    const sim = new Rut241Simulado({ clave: fs.readFileSync(clave, "utf8"), certificado: pem, usuario, contrasena, telefonos: protegidosDelRegistro(d), nombreGrupo: d.grupo.nombre });
     await sim.arrancar();
     simuladores.push(sim);
     mapa.set(
@@ -65,7 +65,7 @@ async function dispositivosSimulados(cfg: Config): Promise<{ mapa: Map<string, R
         huellaSha256: huella,
         salida: "dout1",
         grupo: d.grupo,
-        formato: d.formato,
+        formato: opcionesFormato(d),
         listaVacia: d.listaVacia,
         credenciales: () => ({ usuario, contrasena }),
       })

@@ -62,6 +62,10 @@ export async function initDriver(): Promise<void> {
       "incorporadaAtMs" BIGINT
     );
 
+    -- Lo que el conductor añade después de enviar (campos que dejó en blanco):
+    -- [{ clave, campos, atMs }]. Su número es la «versión» de la respuesta.
+    ALTER TABLE driver_respuestas ADD COLUMN IF NOT EXISTS complementos JSONB NOT NULL DEFAULT '[]';
+
     CREATE TABLE IF NOT EXISTS driver_archivos (
       id SERIAL PRIMARY KEY,
       "solicitudId" INTEGER NOT NULL REFERENCES driver_solicitudes(id) ON DELETE CASCADE,

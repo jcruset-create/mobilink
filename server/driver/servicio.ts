@@ -31,7 +31,7 @@ import { canalesReales, envioRealGlobal } from "./activacion.ts";
 import { enviarEnlace, type ResultadoEnvio } from "./envio.ts";
 import { canalValido, idiomaValido, IDIOMAS_ACTIVOS, textoMensaje, urlPortal } from "./mensaje.ts";
 import {
-  admiteLectura, admiteRespuesta, caducidadMs, claveIdempotenciaValida, estadoEfectivo, formatoValido,
+  admiteComplemento, admiteLectura, admiteRespuesta, caducidadMs, claveIdempotenciaValida, estadoEfectivo, formatoValido,
   generarToken, hashToken, permisosParaCampos,
 } from "./tokens.ts";
 
@@ -354,6 +354,11 @@ export async function revision(sistema: SistemaDriver, solicitudId: number, ambi
       decisiones: resp.decisiones,
       incorporadaPor: resp.incorporadaPor,
       incorporadaAtMs: resp.incorporadaAtMs == null ? null : Number(resp.incorporadaAtMs),
+      // Cuántas veces ha añadido datos el conductor. El panel la devuelve al
+      // incorporar: si ha cambiado, la revisión que vio ya no está completa.
+      version: Array.isArray(resp.complementos) ? resp.complementos.length : 0,
+      complementos: (Array.isArray(resp.complementos) ? resp.complementos : [])
+        .map((x: { campos: string[]; atMs: number | string }) => ({ campos: x.campos, atMs: Number(x.atMs) })),
     } : null,
     filas: resp ? comparar(campos, e.conocidos, datos, adaptador(sistema).columnas) : [],
     ubicacionActual: e.conocidos.ubicacion ?? null,
@@ -380,6 +385,8 @@ export async function foto(sistema: SistemaDriver, solicitudId: number, fotoId: 
  */
 export async function incorporar(opts: {
   sistema: SistemaDriver; solicitudId: number; ambito: Ambito; actor: Actor; decisiones: unknown;
+  /** `respuesta.version` de la revisión que ha visto el operador. */
+  version?: unknown;
 }) {
   const ad = adaptador(opts.sistema);
   const res = await enTransaccion(async (c) => {
@@ -389,6 +396,13 @@ export async function incorporar(opts: {
     const r = await c.query(`SELECT * FROM driver_respuestas WHERE "solicitudId" = $1 FOR UPDATE`, [s.id]);
     const resp = r.rows[0];
     if (!resp) throw new ErrorDriver(409, "sin_respuesta", "El conductor todavía no ha contestado");
+    // El conductor ha añadido datos después de que el operador abriera la
+    // revisión: lo nuevo no tiene decisión y se perdería sin avisar.
+    const version = Array.isArray(resp.complementos) ? resp.complementos.length : 0;
+    const vista = opts.version == null ? 0 : Number(opts.version);
+    if (vista !== version) {
+      throw new ErrorDriver(409, "respuesta_ampliada", "El conductor ha añadido datos mientras revisabas. Vuelve a abrir la revisión.");
+    }
 
     const e = await expedienteOError(opts.sistema, Number(s.expedienteId), opts.ambito, c);
     if (e.cerrado) throw new ErrorDriver(409, "expediente_cerrado", "La asistencia está cerrada");
@@ -507,8 +521,12 @@ export async function verPublica(token: unknown) {
   if (campos.includes("matricula") && e.conocidos.matricula) confirmar.matricula = e.conocidos.matricula;
   if (campos.includes("matriculaRemolque") && e.conocidos.matriculaRemolque) confirmar.matriculaRemolque = e.conocidos.matriculaRemolque;
 
-  const resp = await db.query(`SELECT "recibidaAtMs" FROM driver_respuestas WHERE "solicitudId" = $1`, [s.id]);
+  const resp = await db.query(`SELECT "recibidaAtMs", datos, complementos FROM driver_respuestas WHERE "solicitudId" = $1`, [s.id]);
   const ef = estadoEfectivo(s);
+  const r0 = resp.rows[0];
+  // Lo que dejó en blanco al enviar. Solo eso se le deja añadir después.
+  const faltan = r0 ? camposSinDato(campos, r0.datos ?? {}) : [];
+  const complementos = Array.isArray(r0?.complementos) ? r0.complementos : [];
   return {
     estado: ef === "incorporada" ? "respondida" : ef,
     campos,
@@ -518,16 +536,29 @@ export async function verPublica(token: unknown) {
     mensaje: s.mensaje,
     confirmar,
     expiraAtMs: Number(s.expiraAtMs),
-    recibidaAtMs: resp.rows[0] ? Number(resp.rows[0].recibidaAtMs) : null,
+    recibidaAtMs: r0 ? Number(r0.recibidaAtMs) : null,
     maxFotos: MAX_FOTOS,
+    faltan,
+    puedeCompletar: faltan.length > 0 && admiteComplemento(s),
+    revisada: ef === "incorporada",
+    completadaAtMs: complementos.length ? Number(complementos[complementos.length - 1].atMs) : null,
   };
+}
+
+/** Campos pedidos que no tienen dato en la respuesta guardada. */
+function camposSinDato(campos: readonly CampoDriver[], datos: Record<string, unknown>): CampoDriver[] {
+  return campos.filter((c) => {
+    const v = datos[c];
+    if (v == null || v === "") return true;
+    return Array.isArray(v) && v.length === 0;
+  });
 }
 
 export async function subirFoto(token: unknown, buf: Buffer | undefined) {
   const s = await solicitudPorToken(token);
   if (!s || !admiteLectura(s)) throw ENLACE_NO_VALIDO();
   await exigirModuloActivo(s);
-  if (!admiteRespuesta(s)) throw new ErrorDriver(409, "ya_respondida", "Ya has enviado tus datos");
+  if (!admiteRespuesta(s) && !(await fotosPorCompletar(s))) throw new ErrorDriver(409, "ya_respondida", "Ya has enviado tus datos");
   if (!(s.permisos ?? []).includes("fotos")) throw new ErrorDriver(403, "sin_permiso", "Este enlace no admite fotos");
   if (!buf?.length) throw new ErrorDriver(422, "sin_archivo", "No ha llegado ninguna foto");
   if (buf.length > MAX_BYTES_FOTO) throw new ErrorDriver(413, "demasiado_grande", "La foto es demasiado grande");
@@ -615,6 +646,72 @@ export async function responder(token: unknown, clave: unknown, entrada: unknown
     });
   }
   return { ok: true, recibidaAtMs: res.recibidaAtMs, repetida: res.repetida };
+}
+
+/** ¿Contestó sin fotos y todavía puede añadirlas? */
+async function fotosPorCompletar(s: Parameters<typeof admiteComplemento>[0] & { id: number; campos: unknown }): Promise<boolean> {
+  if (!admiteComplemento(s) || !normalizarCampos(s.campos).includes("fotos")) return false;
+  const r = await db.query(`SELECT datos FROM driver_respuestas WHERE "solicitudId" = $1`, [s.id]);
+  return Boolean(r.rows[0]) && camposSinDato(["fotos"], r.rows[0].datos ?? {}).length > 0;
+}
+
+/**
+ * El conductor añade lo que dejó en blanco al enviar.
+ *
+ * Mientras la central no haya incorporado la respuesta y el enlace siga vivo.
+ * Solo se aceptan los campos que estaban vacíos: lo ya contestado no se puede
+ * cambiar por aquí (lo que llegue para esos campos se ignora). Idempotente por
+ * `Idempotency-Key`, como la respuesta.
+ */
+export async function complementar(token: unknown, clave: unknown, entrada: unknown) {
+  if (!claveIdempotenciaValida(clave)) throw new ErrorDriver(400, "falta_clave", "Falta la clave de idempotencia");
+  const res = await enTransaccion(async (c) => {
+    const s = await solicitudPorToken(token, c, true);
+    if (!s) throw ENLACE_NO_VALIDO();
+    await exigirModuloActivo(s, c);
+    const r = await c.query(`SELECT * FROM driver_respuestas WHERE "solicitudId" = $1 FOR UPDATE`, [s.id]);
+    const resp = r.rows[0];
+    const previos: { clave: string; campos: string[]; atMs: number }[] = Array.isArray(resp?.complementos) ? resp.complementos : [];
+    const repetido = previos.find((x) => x.clave === clave);
+    if (resp && repetido) return { s, atMs: Number(repetido.atMs), campos: repetido.campos, n: previos.length, repetida: true };
+    if (!resp) throw new ErrorDriver(409, "sin_respuesta", "Todavía no has enviado tus datos");
+    if (s.estado === "incorporada") throw new ErrorDriver(409, "ya_revisada", "La central ya ha revisado tus datos");
+    if (!admiteComplemento(s)) throw ENLACE_NO_VALIDO();
+
+    const datosPrevios: DatosRespuesta = resp.datos ?? {};
+    const faltan = camposSinDato(normalizarCampos(s.campos), datosPrevios as Record<string, unknown>);
+    if (!faltan.length) throw new ErrorDriver(409, "nada_que_completar", "Ya has enviado todos los datos");
+    const fotos = await c.query(`SELECT id FROM driver_archivos WHERE "solicitudId" = $1`, [s.id]);
+    // Se valida contra lo que falta: lo ya contestado queda fuera (ignorado).
+    const v = validarRespuesta(faltan, entrada, fotos.rows.map((f) => Number(f.id)));
+    if (v.ok === false) throw new ErrorDriver(422, "datos_invalidos", "Revisa los datos", (v as { errores: unknown }).errores);
+    const nuevos = (v as { datos: DatosRespuesta }).datos;
+    const campos = Object.keys(nuevos);
+    if (!campos.length) throw new ErrorDriver(422, "sin_datos", "No has añadido ningún dato");
+
+    const ahora = Date.now();
+    const complementos = [...previos, { clave, campos, atMs: ahora }];
+    await c.query(
+      `UPDATE driver_respuestas SET datos = $2, complementos = $3 WHERE id = $1`,
+      [resp.id, JSON.stringify({ ...datosPrevios, ...nuevos }), JSON.stringify(complementos)],
+    );
+    await evento(c, s.id, "completada", "conductor", { campos });
+    return { s, atMs: ahora, campos, n: complementos.length, repetida: false };
+  });
+
+  if (!res.repetida) {
+    void registrarEvento({
+      system: res.s.sistema,
+      tenantId: res.s.tenantId,
+      assistanceId: Number(res.s.expedienteId),
+      eventType: "DRIVER_INFO_COMPLETED",
+      actorType: "system",
+      actorName: "Conductor (Mobilink Driver)",
+      payload: { solicitudId: res.s.id, campos: res.campos },
+      dedupeKey: `driver:complemento:${res.s.id}:${res.n}`,
+    });
+  }
+  return { ok: true, completadaAtMs: res.atMs, campos: res.campos, repetida: res.repetida };
 }
 
 /**

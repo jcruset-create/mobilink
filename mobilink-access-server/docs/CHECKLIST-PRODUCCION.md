@@ -25,6 +25,8 @@ Activar el hardware real (escalón 2) y pasar a producción (escalón 3) **neces
 ### Pasarela
 
 - [ ] Instalada desde un commit revisado: `cat /opt/mobilink-access-server/actual/COMMIT` es el commit esperado.
+- [ ] Node oficial: `sudo grep '^NODE=' /etc/mobilink-access/pasarela.env` da `NODE=/opt/nodejs/actual/bin/node` y `/opt/nodejs/actual/bin/node -p 'process.features.typescript'` da `strip`. **No** el `nodejs` de Ubuntu (viene sin TypeScript).
+- [ ] Hay alguien encargado de actualizar Node cuando salga un parche de seguridad de la 24.x (`deployment/instalar-node.sh`, [GUIA-VPS.md](GUIA-VPS.md) «1. Node»): no se actualiza con `apt`.
 - [ ] Instalada y arrancada como `mobilink-access-server`: `systemctl is-active mobilink-access-server`. Vuelve sola tras reiniciar.
 - [ ] Corre con el usuario `mobilink-access`: `ps -o user= -C node` no muestra `root`.
 - [ ] Escucha solo en 127.0.0.1: `ss -ltnp | grep 8787` muestra `127.0.0.1:8787`.
@@ -68,7 +70,8 @@ Con **Caddy** (alternativa):
 - [ ] Usuario de servicio en el router en lugar de `admin`, con los permisos mínimos que funcionen. Cada permiso que se quite se comprueba con las órdenes de abajo.
 - [ ] El panel del RUT241 no es accesible desde Internet: ni por la IP de la SIM ni por RMS Connect abierto. Solo por la VPN.
 - [ ] `sudo mobilink-access diagnostico telefonos reus-puerta-01` encuentra el grupo «Puerta» y dice en qué sección está (no se da por hecho «1»).
-- [ ] Los teléfonos administrativos actuales están en `telefonosProtegidos` del registro del VPS.
+- [ ] Los teléfonos administrativos actuales están en `telefonosProtegidos` del registro del VPS, entre comillas.
+- [ ] Si el grupo tiene un número corto corporativo: `numerosCortos` declara **exactamente** su longitud (p. ej. `{"cifras": [5]}`) y el corto está en `telefonosProtegidos`. En Mobilink, cualquier corto registrado tiene esa misma longitud (si no, la sincronización del dispositivo se para con el motivo).
 - [ ] El número de teléfonos que lee la pasarela coincide con el de la web del router.
 
 ### Latencia
