@@ -23,7 +23,7 @@ import { registrarEvento } from "../eventlog/servicio.ts";
 import { type AdaptadorDriver, type Ambito, type Cambio, ADAPTADORES, type Expediente, type SistemaDriver, tenantDeAmbito } from "./adaptadores.ts";
 import { almacen, huella, MAX_BYTES_FOTO, procesarFoto, tipoDeImagen } from "./almacen.ts";
 import {
-  type CampoDriver, type DatosRespuesta, ETIQUETA_CAMPO, MAX_FOTOS, normalizarCampos, normalizarTelefono,
+  type CampoDriver, type DatosRespuesta, ETIQUETA_CAMPO, faltanDeVerdad, MAX_FOTOS, normalizarCampos, normalizarTelefono,
   enmascararTelefono, validarRespuesta, valorLegible, PRESETS, type PuntoCarretera, type Ubicacion,
 } from "./campos.ts";
 import { comparar, type Decision, revisarDecisiones } from "./comparar.ts";
@@ -524,8 +524,10 @@ export async function verPublica(token: unknown) {
   const resp = await db.query(`SELECT "recibidaAtMs", datos, complementos FROM driver_respuestas WHERE "solicitudId" = $1`, [s.id]);
   const ef = estadoEfectivo(s);
   const r0 = resp.rows[0];
-  // Lo que dejó en blanco al enviar. Solo eso se le deja añadir después.
-  const faltan = r0 ? camposSinDato(campos, r0.datos ?? {}) : [];
+  // Lo que dejó en blanco, y de eso lo que de verdad falta (ver faltanDeVerdad).
+  const sinDato = r0 ? camposSinDato(campos, r0.datos ?? {}) : [];
+  const faltan = r0 ? faltanDeVerdad(sinDato, r0.datos ?? {}) : [];
+  const faltaObservaciones = sinDato.includes("observaciones");
   const complementos = Array.isArray(r0?.complementos) ? r0.complementos : [];
   return {
     estado: ef === "incorporada" ? "respondida" : ef,
@@ -539,7 +541,9 @@ export async function verPublica(token: unknown) {
     recibidaAtMs: r0 ? Number(r0.recibidaAtMs) : null,
     maxFotos: MAX_FOTOS,
     faltan,
-    puedeCompletar: faltan.length > 0 && admiteComplemento(s),
+    // «Algo más» va aparte: no es un dato que falte, pero se puede añadir.
+    faltaObservaciones,
+    puedeCompletar: (faltan.length > 0 || faltaObservaciones) && admiteComplemento(s),
     // Solo la ubicación, y solo a quien tiene el enlace con el que la mandó:
     // para que vea dónde dijo que estaba al añadir lo que falta.
     enviado: ubicacionEnviada(r0?.datos),

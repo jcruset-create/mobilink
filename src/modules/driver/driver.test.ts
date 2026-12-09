@@ -148,3 +148,18 @@ describe("dirección aproximada de la ubicación", () => {
     expect(textoCoordenadas(41.139131, 1.2186)).toBe("41.13913, 1.21860");
   });
 });
+
+import { faltanDeVerdad } from "./borrador";
+
+describe("qué falta de verdad antes de enviar", () => {
+  const campos = ["ubicacion", "puntoCarretera", "matricula", "observaciones"];
+  it("«algo más» nunca falta, y con GPS tampoco la carretera", () => {
+    expect(faltanDeVerdad(campos, { ubicacion: { lat: 41.1, lng: 1.2 } })).toEqual(["matricula"]);
+  });
+  it("con la ubicación escrita (sin coordenadas), la carretera sí falta", () => {
+    expect(faltanDeVerdad(campos, { ubicacion: { lat: null, lng: null, direccion: "Riu Clar" } })).toEqual(["puntoCarretera", "matricula"]);
+  });
+  it("si solo queda «algo más», no falta nada", () => {
+    expect(faltanDeVerdad(campos, { ubicacion: { lat: 41.1, lng: 1.2 }, matricula: "1234ABC" })).toEqual([]);
+  });
+});
