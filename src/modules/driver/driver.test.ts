@@ -69,7 +69,7 @@ describe("borrador del conductor", () => {
   });
 
   it("solo se manda lo pedido y con contenido", () => {
-    expect(datosAEnviar(["matricula", "fotos"], { matricula: "X1", heridos: "si", observaciones: "" }, [{ id: 1 }])).toEqual({ matricula: "X1", fotos: [1] });
+    expect(datosAEnviar(["matricula", "fotos"], { matricula: "X1", mercanciasPeligrosas: "si", observaciones: "" }, [{ id: 1 }])).toEqual({ matricula: "X1", fotos: [1] });
   });
 
   it("si solo se pide la ubicación, sin ubicación no se puede enviar", () => {
@@ -100,7 +100,7 @@ describe("revisión en el panel", () => {
   const filas: Fila[] = [
     { campo: "matricula", marca: "discrepancia", actual: "1111AAA", aportado: "2222BBB", tieneColumna: true },
     { campo: "observaciones", marca: "aportado", actual: "", aportado: "x", tieneColumna: false },
-    { campo: "heridos", marca: "pendiente", actual: "", aportado: "", tieneColumna: false },
+    { campo: "vehiculoCargado", marca: "pendiente", actual: "", aportado: "", tieneColumna: false },
   ];
 
   it("la discrepancia arranca SIN decisión; lo no contestado, descartado", () => {
@@ -116,7 +116,7 @@ describe("revisión en el panel", () => {
 
   it("los presets se reconocen; lo demás es personalizada", () => {
     for (const p of PRESETS) if (p.campos) expect(presetDe(p.campos)).toBe(p.id);
-    expect(presetDe(["heridos"])).toBe("personalizada");
+    expect(presetDe(["vehiculoCargado"])).toBe("personalizada");
   });
 });
 

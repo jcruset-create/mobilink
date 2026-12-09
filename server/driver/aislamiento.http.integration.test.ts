@@ -559,7 +559,7 @@ describe.skipIf(!RUN)("Mobilink Driver · aislamiento y seguridad por HTTP", () 
     const c = await crear("central", cpB, centroB, ["puntoCarretera", "tipoVehiculo"]);
     await api(`/pub/respuesta`, {
       method: "POST", token: tokenDe(c.body.enlace), idem: "punto-km-1",
-      body: { datos: { puntoCarretera: { carretera: "AP-7", km: "148,2", sentido: "Barcelona" }, tipoVehiculo: "tractora_semirremolque" } },
+      body: { datos: { puntoCarretera: { carretera: "AP-7", km: "148,2", sentido: "Barcelona" }, tipoVehiculo: "camion" } },
     });
     const rv = await api(`/central/solicitudes/${c.body.solicitud.id}/revision`, { ambito: centroB });
     const fila = rv.body.filas.find((f: any) => f.campo === "puntoCarretera");
@@ -575,7 +575,7 @@ describe.skipIf(!RUN)("Mobilink Driver · aislamiento y seguridad por HTTP", () 
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
     const a = await db.query(`SELECT "locationDetails", description FROM connect_assistances WHERE id = $1`, [cpB]);
     expect(JSON.parse(a.rows[0].locationDetails)).toEqual({ road: "AP-7", km: "148.2", direction: "Barcelona", placeRef: "gasolinera" });
-    expect(a.rows[0].description).toContain("Tipo de vehículo: Tractora con semirremolque");
+    expect(a.rows[0].description).toContain("Tipo de vehículo: Camión");
     // La respuesta original del conductor se conserva tal cual, para trazabilidad.
     const orig = await db.query(`SELECT datos, decisiones FROM driver_respuestas WHERE "solicitudId" = $1`, [c.body.solicitud.id]);
     expect(orig.rows[0].datos.puntoCarretera).toEqual({ carretera: "AP-7", km: 148.2, sentido: "Barcelona" });
