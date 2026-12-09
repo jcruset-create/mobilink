@@ -20,7 +20,7 @@ const MapaUbicacion = lazy(() => import("../components/driver/MapaUbicacion"));
 
 import { API_BASE } from "../modules/driver/apiBase";
 import {
-  barrerBorradores, borrarBorrador, caducidadBorrador, datosAEnviar, guardarBorrador, leerBorrador,
+  barrerBorradores, borrarBorrador, caducidadBorrador, datosAEnviar, faltanDeVerdad, guardarBorrador, leerBorrador,
   nuevaClaveIdempotencia, puedeEnviar, type Valores,
 } from "../modules/driver/borrador";
 import { direccionDe, textoCoordenadas } from "../modules/driver/direccion";
@@ -40,8 +40,10 @@ type Solicitud = {
   expiraAtMs: number;
   recibidaAtMs: number | null;
   maxFotos: number;
-  /** Campos pedidos que se quedaron en blanco al enviar. */
+  /** Lo que de verdad falta de lo enviado (sin «algo más» ni carretera si hubo GPS). */
   faltan?: string[];
+  /** «¿Algo más que debamos saber?» quedó en blanco: se ofrece aparte. */
+  faltaObservaciones?: boolean;
   /** Se pueden añadir todavía (la central no los ha revisado y el enlace vive). */
   puedeCompletar?: boolean;
   /** La central ya ha incorporado la respuesta. */
@@ -342,7 +344,7 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
           // Estaba añadiendo lo que faltaba y se cortó: se recupera.
           const bc = s.puedeCompletar ? leerBorrador(token) : null;
           if (bc && (Object.keys(bc.valores).length || bc.fotos.length)) {
-            setModo("complemento"); setValores(bc.valores); setFotos(bc.fotos); clave.current = bc.clave;
+            setModo("complemento"); setSoloObservaciones(!(s.faltan ?? []).length); setValores(bc.valores); setFotos(bc.fotos); clave.current = bc.clave;
             setRecuperado(true); setFase("formulario"); return;
           }
           setFase("enviado"); return;
@@ -396,14 +398,20 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
     }
   };
 
-  /** Los campos que se ven en el formulario: todos, o solo los que faltaban. */
-  const camposVisibles = sol ? (modo === "complemento" ? (sol.faltan ?? []) : sol.campos) : [];
+  /**
+   * Los campos que se ven en el formulario: todos, o al añadir, lo que falta
+   * más «algo más» si quedó en blanco. Con `soloObservaciones`, solo eso.
+   */
+  const [soloObservaciones, setSoloObservaciones] = useState(false);
+  const camposVisibles = !sol ? [] : modo !== "complemento" ? sol.campos
+    : soloObservaciones ? ["observaciones"]
+    : sol.campos.filter((c) => (sol.faltan ?? []).includes(c) || (c === "observaciones" && sol.faltaObservaciones));
 
   /** Pulsar «Enviar»: si queda algo en blanco, se pregunta antes. */
   const pulsarEnviar = () => {
     if (!sol) return;
-    const enviados = datosAEnviar(camposVisibles, valores, fotos);
-    const sinRellenar = camposVisibles.filter((c) => !(c in enviados));
+    // Ni «algo más» ni carretera con GPS cuentan como que falten (faltanDeVerdad).
+    const sinRellenar = faltanDeVerdad(camposVisibles, datosAEnviar(camposVisibles, valores, fotos));
     if (sinRellenar.length && camposVisibles.length > 1) { setAviso(sinRellenar); return; }
     void enviar();
   };
@@ -416,7 +424,8 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
   };
 
   /** Desde «Datos recibidos»: añadir solo lo que quedó en blanco. */
-  const empezarComplemento = () => {
+  const empezarComplemento = (soloAlgoMas = false) => {
+    setSoloObservaciones(soloAlgoMas);
     setModo("complemento"); setValores({}); setFotos([]); setError(""); setErroresCampo({});
     setMarcarFaltan(false); setRecuperado(false);
     clave.current = nuevaClaveIdempotencia();
@@ -509,7 +518,11 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
           {selectorIdioma}
           <div style={{ width: 72, height: 72, borderRadius: 999, background: "rgba(61,206,168,0.15)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 40, color: C.ok }}>✓</div>
           <h1 style={{ margin: 0, fontSize: 26, fontWeight: 900 }}>{recibida ? t("enviadoTitulo") : t("yaEnviado")}</h1>
-          {recibida && <p style={{ fontSize: 17, lineHeight: 1.5, color: C.suave }}>{t("enviadoTexto", { hora })}</p>}
+          {recibida && (
+            <p style={{ fontSize: 17, lineHeight: 1.5, color: C.suave }}>
+              {sol?.puedeCompletar && (sol.faltan ?? []).length > 0 ? t("enviadoTextoFaltan", { hora }) : t("enviadoTexto", { hora })}
+            </p>
+          )}
           {sol?.enviado?.ubicacion && <UbicacionEnviada t={t} idioma={idioma} u={sol.enviado.ubicacion} />}
           {sol?.completadaAtMs && (
             <p style={{ fontSize: 16, color: C.ok, fontWeight: 700, margin: 0 }}>
@@ -523,8 +536,12 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
                 {(sol.faltan ?? []).map((c) => <li key={c}>{t(`c_${c}` as Clave)}</li>)}
               </ul>
               <div style={{ fontSize: 15, color: C.suave }}>{t("faltanEnviadoTexto")}</div>
-              <Boton tipo="principal" onClick={empezarComplemento}>{t("anadirFaltan")}</Boton>
+              <Boton tipo="principal" onClick={() => empezarComplemento()}>{t("anadirFaltan")}</Boton>
             </div>
+          )}
+          {/* Solo queda «algo más»: nada falta, pero puede añadirlo. Sin recuadro naranja. */}
+          {sol?.puedeCompletar && (sol.faltan ?? []).length === 0 && sol.faltaObservaciones && (
+            <Boton onClick={() => empezarComplemento(true)}>✏️ {t("anadirAlgoMas")}</Boton>
           )}
         </div>
       </main>
@@ -557,7 +574,8 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
   const soloUbicacion = camposVisibles.length === 1 && camposVisibles[0] === "ubicacion";
   const enviadosYa = datosAEnviar(camposVisibles, valores, fotos);
   /** Marca «Falta» en la tarjeta, solo después de que el aviso lo haya pedido. */
-  const falta = (campo: string) => (marcarFaltan && !(campo in enviadosYa) ? t("falta") : undefined);
+  const faltanYa = faltanDeVerdad(camposVisibles, enviadosYa);
+  const falta = (campo: string) => (marcarFaltan && faltanYa.includes(campo) ? t("falta") : undefined);
 
   return (
     <main style={contenedor} dir={dir}>
@@ -565,7 +583,7 @@ function Portal({ modoSol, conmutarSol }: { modoSol: boolean; conmutarSol: () =>
         {selectorIdioma}
         <div>
           <div style={{ fontSize: 13, fontWeight: 800, color: C.acento, textTransform: "uppercase", letterSpacing: 1 }}>{t("referencia", { ref: sol.referencia })}</div>
-          <h1 style={{ margin: "4px 0 0", fontSize: 24, fontWeight: 900 }}>{modo === "complemento" ? t("completarTitulo") : t("tePide", { firma: sol.firma })}</h1>
+          <h1 style={{ margin: "4px 0 0", fontSize: 24, fontWeight: 900 }}>{modo === "complemento" ? (soloObservaciones ? t("anadirAlgoMas") : t("completarTitulo")) : t("tePide", { firma: sol.firma })}</h1>
         </div>
         {sol.mensaje && (
           <div style={{ background: "rgba(77,195,255,0.1)", border: "1px solid rgba(77,195,255,0.4)", borderRadius: 14, padding: 12, fontSize: 16 }}>«{sol.mensaje}»</div>

@@ -113,6 +113,15 @@ async function ok(p: Promise<Respuesta>, estado = 200) {
   expect(r.status, JSON.stringify(r.body)).toBe(estado);
   return r.body;
 }
+/** Un puerto en el que no escucha nadie (la pasarela «parada»). */
+async function puertoLibre(): Promise<number> {
+  const net = await import("node:net");
+  const srv = net.createServer();
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const puerto = (srv.address() as AddressInfo).port;
+  await new Promise<void>((r) => srv.close(() => r()));
+  return puerto;
+}
 const abrir = (auth: string, doorId: string) => portal("/access/open", auth, { method: "POST", body: { doorId } });
 
 
@@ -121,6 +130,8 @@ const CERT = certificadoDePrueba("integracion-app");
 let router: Rut241Simulado;
 let pasarela: Pasarela;
 let datosPasarela = "";
+/** La configuración VIVA de la pasarela: las pruebas de INC-01 le cambian el modo entre aperturas. */
+let cfgPasarela: Parameters<typeof crearPasarela>[0];
 
 async function arrancarPasarela() {
   router = new Rut241Simulado({ clave: CERT.clave, certificado: CERT.certificado, usuario: "mobilink-api", contrasena: "contrasena-de-prueba", telefonos: ADMIN_ROUTER });
@@ -157,7 +168,8 @@ async function arrancarPasarela() {
     salida: "dout1", grupo: d.grupo, formato: opcionesFormato(d), listaVacia: d.listaVacia,
     credenciales: () => ({ usuario: "mobilink-api", contrasena: "contrasena-de-prueba" }),
   });
-  pasarela = crearPasarela({ modo: "simulacion", host: "127.0.0.1", puerto: 0, secretos: [SECRETO_PASARELA], carpetaDatos: datosPasarela, registro, margenFirmaMs: 60_000, redesPermitidas: [], conexionLibreMs: 4_000 }, new Map([[d.clave, rut]]));
+  cfgPasarela = { modo: "simulacion", host: "127.0.0.1", puerto: 0, secretos: [SECRETO_PASARELA], carpetaDatos: datosPasarela, registro, margenFirmaMs: 60_000, redesPermitidas: [], conexionLibreMs: 4_000 };
+  pasarela = crearPasarela(cfgPasarela, new Map([[d.clave, rut]]));
   await new Promise<void>((ok) => pasarela.servidor.listen(0, "127.0.0.1", () => ok()));
   process.env.ACCESS_GATEWAY_URL = `http://127.0.0.1:${(pasarela.servidor.address() as AddressInfo).port}`;
   process.env.ACCESS_GATEWAY_SECRET = SECRETO_PASARELA;
@@ -188,6 +200,11 @@ async function telefonoCliente(customerId: string, phone: string) {
 async function sincronizar() {
   return trabajoAccesos();
 }
+/** Sincronización manual como la hace el panel: primero la VISTA PREVIA y luego se confirma ESE plan (INC-06). */
+async function syncManual(quien: Quien = admin) {
+  const plan = await ok(api(`/devices/${dispositivo.id}/sync-preview`, quien));
+  return ok(api(`/devices/${dispositivo.id}/sync`, quien, { method: "POST", body: { planHash: plan.planHash } }));
+}
 const sync = async () => (await db.query(`SELECT * FROM self_storage_device_syncs WHERE device_id = $1`, [dispositivo.id])).rows[0];
 
 async function limpiar() {
@@ -201,6 +218,7 @@ async function limpiar() {
     await db.query(`ALTER TABLE ${t} DISABLE TRIGGER ${trg}`);
   }
   for (const sql of [
+    `DELETE FROM self_storage_access_incidents WHERE empresa_id = $1`,
     `DELETE FROM self_storage_access_events WHERE empresa_id = $1`,
     `DELETE FROM self_storage_access_permissions WHERE empresa_id = $1`,
     `DELETE FROM self_storage_temporary_access_doors WHERE temporary_access_id IN (SELECT id FROM self_storage_temporary_accesses WHERE empresa_id = $1)`,
@@ -278,6 +296,7 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     router.caducarSesiones();
     // Cada prueba empieza sin la espera entre aperturas de la misma puerta (la de la prueba anterior).
     pasarela.limite.reiniciar();
+    cfgPasarela.modo = "simulacion";
     centro = await ok(api("/centers", admin, { method: "POST", body: { code: "REUS", name: "Reus", city: "Reus" } }), 201);
     zona = await ok(api(`/centers/${centro.id}/zones`, admin, { method: "POST", body: { code: "Z1", name: "Zona 1" } }), 201);
     await ok(api("/settings/billing.issuer", admin, { method: "PUT", body: { value: { name: "Mobilink Storage SL", taxId: "B12345674", address: "Av. Principal 1, Reus", email: "avisos@mobilink.test" } } }));
@@ -411,7 +430,7 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     await sincronizar();
     expect(router.llamadas.filter((l) => l.operacion === "uci.set")).toEqual([]);
     router.nombreGrupo = "Puerta";
-    await ok(api(`/devices/${dispositivo.id}/sync`, admin, { method: "POST", body: {} }));
+    await syncManual();
     expect((await sync()).status).toBe("synced");
     expect(router.telefonos).toContain("611222333");
   });
@@ -490,7 +509,7 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     expect(router.telefonos).toEqual(ADMIN_ROUTER);
     expect(router.llamadas.some((l) => l.operacion === "uci.set" || l.operacion === "uci.delete")).toBe(false);
     // Ni siquiera a mano: en laboratorio la lista deseada no lleva clientes.
-    await ok(api(`/devices/${dispositivo.id}/sync`, admin, { method: "POST", body: {} }));
+    await syncManual();
     expect(router.telefonos).toEqual(ADMIN_ROUTER);
     // El portal no la enseña y, si se intenta, se deniega sin mandar nada.
     expect(await ok(portal("/access/doors", AUTH_ANA))).toEqual([]);
@@ -545,7 +564,10 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     expect(p.buttonState).toBe("available");
     const enviada = await ok(abrir(AUTH_ANA, puerta.id));
     expect(enviada).toMatchObject({ outcome: "sent", activationConfirmed: true });
-    expect(enviada.message).toMatch(/Orden enviada correctamente/);
+    // La pasarela de la prueba está en SIMULACIÓN: el mensaje lo dice y deja claro que no hubo impulso real.
+    expect(enviada).toMatchObject({ executionMode: "simulacion", phase: "impulse_confirmed", physicalOpening: "not_verifiable" });
+    expect(enviada.message).toMatch(/SIMULACIÓN/);
+    expect(enviada.message).toMatch(/No se ha generado ningún impulso eléctrico real/);
     expect(enviada.message).not.toMatch(/puerta abierta/i);
 
     pasarela.limite.reiniciar();
@@ -613,4 +635,271 @@ describe.skipIf(!RUN)("Self Storage · accesos por la pasarela del VPS", () => {
     expect(router.telefonos).toEqual([...ADMIN_ROUTER, "611222333"]);
     expect(router.telefonos).toContain("20999");
   });
+
+  // ── Correcciones de las pruebas de laboratorio del 8/12/2026 ───────────────
+
+  it("15 · INC-01 · el mensaje usa el modo de la OPERACIÓN; una repetición conserva el suyo aunque la pasarela haya cambiado", async () => {
+    await contratoActivo(ana.id);
+    const requestId = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const sim = await ok(portal("/access/open", AUTH_ANA, { method: "POST", body: { doorId: puerta.id, requestId } }));
+    expect(sim).toMatchObject({ outcome: "sent", executionMode: "simulacion" });
+    expect(sim.message).toMatch(/SIMULACIÓN/);
+    // La pasarela pasa a REAL (el panel podría seguir con la página de antes).
+    cfgPasarela.modo = "real";
+    pasarela.limite.reiniciar();
+    const rep = await ok(portal("/access/open", AUTH_ANA, { method: "POST", body: { doorId: puerta.id, requestId } }));
+    expect(rep).toMatchObject({ repeated: true, eventId: sim.eventId, executionMode: "simulacion" });
+    expect(rep.message).toMatch(/SIMULACIÓN/);
+    expect(router.aperturas).toBe(1);
+    // Una apertura NUEVA ya es real, con su mensaje (sin «puerta abierta»).
+    const real = await ok(abrir(AUTH_ANA, puerta.id));
+    expect(real).toMatchObject({ outcome: "sent", executionMode: "real", phase: "impulse_confirmed" });
+    expect(real.message).toMatch(/Orden de apertura confirmada por el dispositivo/);
+    expect(real.message).toMatch(/Impulso confirmado\. Apertura física no verificada/);
+    expect(real.message).not.toMatch(/puerta abierta/i);
+    // Lo guardado en el evento y lo que ve el panel en «última apertura».
+    const { rows } = await db.query(`SELECT device_response->>'mode' AS modo FROM self_storage_access_events WHERE id = ANY($1::uuid[]) ORDER BY requested_at`, [[sim.eventId, real.eventId]]);
+    expect(rows.map((r: { modo: string }) => r.modo)).toEqual(["simulacion", "real"]);
+    const d = (await ok(api("/devices", admin)))[0];
+    expect(d.lastOpen).toMatchObject({ eventId: real.eventId, mode: "real", phase: "impulse_confirmed" });
+  }, 20_000);
+
+  it("16 · INC-07 · otra orden en curso en la MISMA puerta: se deniega sin mandar nada (cerrojo por puerta, vale entre procesos)", async () => {
+    await contratoActivo(ana.id);
+    // Otra instancia del servidor acaba de mandar una orden y aún no tiene resultado.
+    await db.query(
+      `INSERT INTO self_storage_access_events (empresa_id, center_id, door_id, device_id, customer_id, actor_type, method, decision, reason, execution_status, requested_at)
+       VALUES ($1,$2,$3,$4,$5,'customer','app','granted','GRANTED','pending', now() - interval '3 seconds')`,
+      [EMPRESA, centro.id, puerta.id, dispositivo.id, bea.id]
+    );
+    const r = await ok(abrir(AUTH_ANA, puerta.id));
+    expect(r).toMatchObject({ decision: "denied", reason: "DOOR_BUSY", activationConfirmed: false });
+    expect(r.message).toMatch(/otra orden en curso/i);
+    expect(router.aperturas).toBe(0);
+    // Dos personas distintas pulsando a la vez: como mucho UNA orden llega al router.
+    await db.query(`DELETE FROM self_storage_access_events WHERE empresa_id = $1 AND execution_status = 'pending'`, [EMPRESA]).catch(async () => {
+      await db.query(`ALTER TABLE self_storage_access_events DISABLE TRIGGER self_storage_access_events_guard`);
+      await db.query(`DELETE FROM self_storage_access_events WHERE empresa_id = $1 AND execution_status = 'pending'`, [EMPRESA]);
+      await db.query(`ALTER TABLE self_storage_access_events ENABLE TRIGGER self_storage_access_events_guard`);
+    });
+    await contratoActivo(bea.id);
+    const [a, b] = await Promise.all([abrir(AUTH_ANA, puerta.id), abrir(AUTH_BEA, puerta.id)]);
+    expect(router.aperturas).toBe(1);
+    const enviadas = [a.body, b.body].filter((x) => x.outcome === "sent");
+    expect(enviadas).toHaveLength(1);
+  }, 20_000);
+
+  it("17 · INC-07 · una orden que se quedó «pendiente» por un reinicio se cierra como INTERRUMPIDA y no se reenvía nunca", async () => {
+    await contratoActivo(ana.id);
+    const requestId = "1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d";
+    await db.query(
+      `INSERT INTO self_storage_access_events (empresa_id, center_id, door_id, device_id, customer_id, actor_type, method, decision, reason, execution_status, requested_at, client_request_id)
+       VALUES ($1,$2,$3,$4,$5,'customer','app','granted','GRANTED','pending', now() - interval '10 minutes', $6)`,
+      [EMPRESA, centro.id, puerta.id, dispositivo.id, ana.id, requestId]
+    );
+    // El cliente repite la MISMA pulsación tras el reinicio: se le dice la verdad y no se manda nada.
+    const r = await ok(portal("/access/open", AUTH_ANA, { method: "POST", body: { doorId: puerta.id, requestId } }));
+    expect(r).toMatchObject({ repeated: true, executionStatus: "timeout", phase: "interrupted", activationConfirmed: false });
+    expect(r.message).toMatch(/interrumpió/);
+    expect(r).not.toHaveProperty("diagnosis");
+    expect(router.aperturas).toBe(0);
+    // El trabajo periódico recoge las demás.
+    await db.query(
+      `INSERT INTO self_storage_access_events (empresa_id, center_id, door_id, device_id, customer_id, actor_type, method, decision, reason, execution_status, requested_at)
+       VALUES ($1,$2,$3,$4,$5,'customer','app','granted','GRANTED','pending', now() - interval '10 minutes')`,
+      [EMPRESA, centro.id, puerta.id, dispositivo.id, ana.id]
+    );
+    const t = await sincronizar();
+    expect(t.interrumpidas).toBeGreaterThanOrEqual(1);
+    const { rows } = await db.query(`SELECT execution_status, device_response->>'phase' AS fase FROM self_storage_access_events WHERE empresa_id = $1 AND execution_status <> 'not_attempted'`, [EMPRESA]);
+    expect(rows.every((e: { execution_status: string; fase: string }) => e.execution_status === "timeout" && e.fase === "interrupted")).toBe(true);
+    expect(router.aperturas).toBe(0);
+  });
+
+  it("18 · INC-06 · sincronizar a mano exige VISTA PREVIA y confirmar ESE plan; si cambia, se rechaza", async () => {
+    await contratoActivo(ana.id);
+    await ok(api(`/devices/${dispositivo.id}/phones/read`, admin, { method: "POST", body: {} }));
+    // Sin confirmación: 428 con la vista previa, y el router no cambia.
+    const sin = await api(`/devices/${dispositivo.id}/sync`, admin, { method: "POST", body: {} });
+    expect(sin.status).toBe(428);
+    expect(sin.body.code).toBe("CONFIRMACION_REQUERIDA");
+    const plan = await ok(api(`/devices/${dispositivo.id}/sync-preview`, admin));
+    expect(plan).toMatchObject({ requiresConfirmation: true, sensitive: false, toRemove: [], unknown: [] });
+    expect(plan.protected).toEqual(expect.arrayContaining(["+34600000001", "20999"]));
+    expect(plan.planHash).toMatch(/^[0-9a-f]{32}$/);
+    // La vista previa NO escribe en el router.
+    expect(router.llamadas.some((l) => l.operacion === "uci.set" || l.operacion === "uci.delete")).toBe(false);
+    // Cambia algo entre la vista y la confirmación: 409, nada se escribe.
+    await telefonoCliente(ana.id, TEL_ANA);
+    const viejo = await api(`/devices/${dispositivo.id}/sync`, admin, { method: "POST", body: { planHash: plan.planHash } });
+    expect(viejo.status).toBe(409);
+    expect(viejo.body.code).toBe("PLAN_CAMBIADO");
+    const nuevo = await ok(api(`/devices/${dispositivo.id}/sync-preview`, admin));
+    expect(nuevo.toAdd).toContain(TEL_ANA);
+    expect(nuevo.planHash).not.toBe(plan.planHash);
+    await ok(api(`/devices/${dispositivo.id}/sync`, admin, { method: "POST", body: { planHash: nuevo.planHash } }));
+    expect(router.telefonos).toEqual([...ADMIN_ROUTER, "611222333"]);
+    // Defensa en profundidad: aunque llegue a la escritura, un plan que no es el confirmado no se escribe.
+    router.llamadas = [];
+    await db.query(`UPDATE self_storage_device_syncs SET status = 'pending', actual_hash = 'distinto' WHERE device_id = $1`, [dispositivo.id]);
+    const { aplicarSync } = await import("./modules/accesos/sincronizacion.ts");
+    await expect(aplicarSync(dispositivo.id, { manual: true, planConfirmado: "0".repeat(32) })).rejects.toMatchObject({ codigo: "PLAN_CAMBIADO" });
+    expect(router.llamadas.some((l) => l.operacion === "uci.set" || l.operacion === "uci.delete")).toBe(false);
+    expect((await sync()).status).not.toBe("processing");
+    // Un hash mal formado ni siquiera se acepta.
+    expect((await api(`/devices/${dispositivo.id}/sync`, admin, { method: "POST", body: { planHash: "x" } })).status).toBe(422);
+    // Mantenimiento no puede ver el plan (lleva teléfonos).
+    expect((await api(`/devices/${dispositivo.id}/sync-preview`, mant)).status).toBe(403);
+  });
+
+  it("19 · INC-06 · BAJAS MASIVAS: la cola no las aplica (revisión manual + incidencia); sólo con el plan confirmado", async () => {
+    const extra = ["611000001", "611000002", "611000003", "611000004", "611000005", "611000006"];
+    router.telefonos = [...ADMIN_ROUTER, ...extra];
+    await ok(api(`/devices/${dispositivo.id}/phones/read`, admin, { method: "POST", body: {} }));
+    let v = await ok(api(`/devices/${dispositivo.id}/phones/import`, admin, { method: "POST", body: { phones: extra.map((n) => `+34${n}`), kind: "imported" } }));
+    for (const n of extra) {
+      const e = v.registered.find((r: { phone: string }) => r.phone === `+34${n}`);
+      v = await ok(api(`/devices/${dispositivo.id}/phones/${e.id}/remove`, admin, { method: "POST", body: { removeFromDevice: true, reason: "Prueba de bajas masivas" } }));
+    }
+    router.llamadas = [];
+    await sincronizar();
+    expect((await sync()).status).toBe("manual_review");
+    expect(router.telefonos).toEqual([...ADMIN_ROUTER, ...extra]);
+    expect(router.llamadas.some((l) => l.operacion === "uci.set" || l.operacion === "uci.delete")).toBe(false);
+    const inc = await ok(api("/access-incidents/history?state=open", admin));
+    expect(inc.map((i: { kind: string }) => i.kind)).toContain("sync_manual_review");
+    // La vista previa lo explica y pide confirmación expresa.
+    const plan = await ok(api(`/devices/${dispositivo.id}/sync-preview`, admin));
+    expect(plan.sensitive).toBe(true);
+    expect(plan.warnings.map((w: { code: string }) => w.code)).toContain("BAJAS_MASIVAS");
+    expect(plan.toRemove).toHaveLength(6);
+    // Los protegidos NUNCA están entre los que se quitan.
+    expect(plan.toRemove.some((n: string) => plan.protected.includes(n))).toBe(false);
+    await ok(api(`/devices/${dispositivo.id}/sync`, admin, { method: "POST", body: { planHash: plan.planHash } }));
+    expect(router.telefonos).toEqual(ADMIN_ROUTER);
+    expect((await sync()).status).toBe("synced");
+    const abiertas = await ok(api("/access-incidents/history?state=open", admin));
+    expect(abiertas.map((i: { kind: string }) => i.kind)).not.toContain("sync_manual_review");
+  }, 20_000);
+
+  it("20 · INC-06/10 · en LABORATORIO dar de alta un teléfono no escribe en el router; la vista previa lo avisa", async () => {
+    await ok(api(`/devices/${dispositivo.id}`, admin, { method: "PATCH", body: { stage: "lab" } }));
+    router.llamadas = [];
+    await ok(api(`/devices/${dispositivo.id}/phones`, admin, { method: "POST", body: { phone: "+34655000111", kind: "protected", label: "Encargado" } }), 201);
+    // Dar de alta no habla con el router en absoluto (antes se aplicaba solo, también en laboratorio).
+    expect(router.llamadas).toEqual([]);
+    await sincronizar();
+    expect(router.llamadas.some((l) => l.operacion === "uci.set" || l.operacion === "uci.delete")).toBe(false);
+    expect(router.telefonos).toEqual(ADMIN_ROUTER);
+    const plan = await ok(api(`/devices/${dispositivo.id}/sync-preview`, admin));
+    expect(plan.stage).toBe("lab");
+    expect(plan.warnings.map((w: { code: string }) => w.code)).toContain("LABORATORIO");
+    expect(plan.protected).toContain("+34655000111");
+    // Un protegido se CONSERVA si está, pero Mobilink no lo añade ni lo quita.
+    expect(plan.toAdd).not.toContain("+34655000111");
+    expect(plan.toRemove).toEqual([]);
+  });
+
+  it("21 · INC-04/05 · historial de incidencias: abre, agrupa repeticiones, se resuelve con duración y no se ve desde otra empresa", async () => {
+    router.fallos = { sinConexion: true };
+    await ok(api(`/devices/${dispositivo.id}/test`, admin, { method: "POST", body: {} }));
+    await ok(api(`/devices/${dispositivo.id}/test`, admin, { method: "POST", body: {} }));
+    let h = await ok(api("/access-incidents/history", admin));
+    const caida = h.find((i: { kind: string }) => i.kind === "device_offline");
+    expect(caida).toMatchObject({ state: "open", resolvedAt: null, occurrences: 2, deviceName: "Mobilink - Puerta 01", centerName: "Reus" });
+    expect(caida.layer).toBeTruthy();
+    // Estado actual ≠ último error: el panel tiene las dos cosas por separado.
+    let d = (await ok(api("/devices", admin)))[0];
+    expect(d).toMatchObject({ status: "offline", openIncidents: expect.any(Number) });
+    expect(d.lastError).toBeTruthy();
+    // Vuelve: la incidencia queda RESUELTA (no borrada), y el último error sigue como histórico.
+    router.fallos = {};
+    await ok(api(`/devices/${dispositivo.id}/test`, admin, { method: "POST", body: {} }));
+    h = await ok(api("/access-incidents/history?state=resolved", admin));
+    const resuelta = h.find((i: { kind: string }) => i.kind === "device_offline");
+    expect(resuelta).toMatchObject({ state: "resolved", occurrences: 2 });
+    expect(resuelta.resolvedAt).toBeTruthy();
+    expect(resuelta.durationS).toEqual(expect.any(Number));
+    d = (await ok(api("/devices", admin)))[0];
+    expect(d.status).toBe("online");
+    expect(d.openIncidents).toBe(0);
+    expect(await ok(api("/access-incidents/history?state=open", admin))).toEqual([]);
+    // Filtros por dispositivo y fechas.
+    expect(await ok(api(`/access-incidents/history?deviceId=${dispositivo.id}&hasta=2000-01-01T00:00:00Z`, admin))).toEqual([]);
+    // Nada sensible y aislamiento entre empresas.
+    expect(JSON.stringify(h)).not.toMatch(/192\.168|contrasena|\+34/);
+    const otra = { usuario: admin.usuario, empresa: "00000000-0000-4000-a000-0000005544ff", nombre: "Otra" };
+    const ajena = await api("/access-incidents/history", otra);
+    expect(ajena.status === 403 || (ajena.status === 200 && ajena.body.length === 0)).toBe(true);
+  }, 20_000);
+
+  it("22 · INC-02 · la prueba de conexión dice la CAPA: router sin VPN ≠ pasarela caída ≠ token de Cloudflare", async () => {
+    router.fallos = { sinConexion: true };
+    let t = await ok(api(`/devices/${dispositivo.id}/test`, admin, { method: "POST", body: {} }));
+    // El simulador corta el socket: la pasarela contesta y dice que el ROUTER no (capa del lado del router).
+    expect(t.ok).toBe(false);
+    expect(["vpn_rms", "tiempo_agotado"]).toContain(t.diagnosis.capa);
+    expect(["SIN_CONEXION", "SIN_RESPUESTA"]).toContain(t.diagnosis.codigo);
+    expect(t.message).toMatch(/router/);
+    router.fallos = {};
+    // La pasarela, parada (nadie escucha): la culpa NO es del router.
+    const url = process.env.ACCESS_GATEWAY_URL;
+    process.env.ACCESS_GATEWAY_URL = `http://127.0.0.1:${await puertoLibre()}`;
+    try {
+      t = await ok(api(`/devices/${dispositivo.id}/test`, admin, { method: "POST", body: {} }));
+      expect(t).toMatchObject({ ok: false, diagnosis: { capa: "pasarela" } });
+      expect(String(t.message)).not.toMatch(/router no contesta/i);
+    } finally {
+      process.env.ACCESS_GATEWAY_URL = url;
+    }
+  });
+
+  it("23 · INC-03 · pasarela inalcanzable: el panel conserva el último registro marcado como ANTIGUO (no «no está en su registro»)", async () => {
+    const bueno = await ok(api("/access-gateway", admin));
+    expect(bueno).toMatchObject({ registry: "consultado", stale: false });
+    const url = process.env.ACCESS_GATEWAY_URL;
+    process.env.ACCESS_GATEWAY_URL = `http://127.0.0.1:${await puertoLibre()}`;
+    try {
+      const caido = await ok(api("/access-gateway", admin));
+      expect(caido).toMatchObject({ registry: "inalcanzable", reachable: false, stale: true });
+      expect(caido.devices.map((x: { key: string }) => x.key)).toEqual(["reus-puerta-01"]);
+      expect(caido.lastGoodAt).toBeTruthy();
+    } finally {
+      process.env.ACCESS_GATEWAY_URL = url;
+    }
+    expect(await ok(api("/access-gateway", admin))).toMatchObject({ registry: "consultado", stale: false });
+  });
+
+  it("24 · INC-10 · LABORATORIO por las dos llaves: aunque la app diga producción, si la PASARELA dice laboratorio el cliente no abre", async () => {
+    await contratoActivo(ana.id);
+    const etapa = cfgPasarela.registro.dispositivos[0]!.etapa;
+    cfgPasarela.registro.dispositivos[0]!.etapa = "laboratorio";
+    try {
+      const r = await ok(abrir(AUTH_ANA, puerta.id));
+      expect(r).toMatchObject({ opened: false, activationConfirmed: false });
+      expect(r).not.toHaveProperty("diagnosis");
+      expect(router.aperturas).toBe(0);
+      // El panel avisa de la discrepancia (etapa de la pasarela visible).
+      const info = await ok(api("/access-gateway", admin));
+      expect(info.devices[0].stage).toBe("laboratorio");
+    } finally {
+      cfgPasarela.registro.dispositivos[0]!.etapa = etapa;
+    }
+  });
+
+  it("25 · el portal NUNCA recibe el diagnóstico interno por capas; el panel sí", async () => {
+    await contratoActivo(ana.id);
+    router.fallos = { sinConexion: true };
+    const cliente = await ok(abrir(AUTH_ANA, puerta.id));
+    expect(cliente.opened).toBe(false);
+    expect(cliente).not.toHaveProperty("diagnosis");
+    expect(JSON.stringify(cliente)).not.toMatch(/vpn_rms|cloudflare|capa/i);
+    pasarela.limite.reiniciar();
+    const personal = await ok(api(`/doors/${puerta.id}/open`, admin, { method: "POST", body: { reason: "Prueba de laboratorio" } }));
+    expect(personal.diagnosis).toMatchObject({ capa: expect.any(String) });
+    // Un equipo que no contesta a una apertura queda «sin conexión» SÓLO si la orden no salió.
+    const d = (await ok(api("/devices", admin)))[0];
+    expect(d.status).toBe("offline");
+  });
 });
+

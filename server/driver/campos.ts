@@ -150,6 +150,23 @@ export function normalizarCampos(lista: unknown): CampoDriver[] {
   return CAMPOS_DRIVER.filter((c) => pedidos.has(c));
 }
 
+
+/**
+ * Lo que de verdad falta, de entre lo pedido y no contestado (09/12/2026):
+ *
+ *   · «¿Algo más que debamos saber?» nunca «falta»: es un extra. Se ofrece
+ *     aparte, con un botón discreto.
+ *   · «Carretera, km y sentido» no falta si ya hay ubicación con coordenadas:
+ *     el GPS ya dice dónde está.
+ *
+ * La misma regla en el servidor (server/driver/campos.ts) y en el portal.
+ */
+export function faltanDeVerdad(sinDato: readonly CampoDriver[], datos: Partial<Record<string, unknown>>): CampoDriver[] {
+  const u = datos.ubicacion as { lat?: unknown; lng?: unknown } | null | undefined;
+  const conCoordenadas = u != null && u.lat != null && u.lng != null;
+  return sinDato.filter((c) => c !== "observaciones" && !(c === "puntoCarretera" && conCoordenadas));
+}
+
 /* ── Límites ─────────────────────────────────────────────────────────────── */
 
 export const MAX_TEXTO_CORTO = 80;

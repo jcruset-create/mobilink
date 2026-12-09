@@ -123,7 +123,9 @@ describe.skipIf(!RUN)("Mobilink Driver · completar después lo que faltó", () 
     // El portal sabe qué falta y que se puede añadir.
     const v = await api("/pub/solicitud", { token });
     expect(v.body.estado).toBe("respondida");
-    expect(v.body.faltan).toEqual(["matricula", "tipoIncidencia", "fotos", "observaciones"]);
+    // «Algo más» no cuenta como que falte: va aparte.
+    expect(v.body.faltan).toEqual(["matricula", "tipoIncidencia", "fotos"]);
+    expect(v.body.faltaObservaciones).toBe(true);
     expect(v.body.puedeCompletar).toBe(true);
     expect(v.body.revisada).toBe(false);
     // Ve la ubicación que mandó (y solo eso de lo enviado).
@@ -161,12 +163,36 @@ describe.skipIf(!RUN)("Mobilink Driver · completar después lo que faltó", () 
 
     // Lo que queda: observaciones.
     const v2 = await api("/pub/solicitud", { token });
-    expect(v2.body.faltan).toEqual(["observaciones"]);
+    // Solo queda «algo más»: no falta nada, pero se puede añadir.
+    expect(v2.body.faltan).toEqual([]);
+    expect(v2.body.faltaObservaciones).toBe(true);
+    expect(v2.body.puedeCompletar).toBe(true);
     expect(v2.body.completadaAtMs).toBeGreaterThan(0);
 
     // El historial de la asistencia lo anota.
     const ev = await db.query(`SELECT "eventType" FROM assistance_events WHERE "assistanceId" = $1`, [ast]);
     expect(ev.rows.map((x) => x.eventType)).toContain("DRIVER_INFO_COMPLETED");
+  });
+
+  it("con GPS, «carretera, km y sentido» no falta; con la ubicación escrita, sí", async () => {
+    const conGps = await crear(["ubicacion", "puntoCarretera", "matricula"]);
+    await api("/pub/respuesta", { method: "POST", token: conGps.token, idem: "clave-respuesta-gps", body: { datos: { ubicacion: UBI } } });
+    const a = await api("/pub/solicitud", { token: conGps.token });
+    expect(a.body.faltan).toEqual(["matricula"]);
+    // Pero si la quiere poner igualmente, se le acepta.
+    expect((await api("/pub/complemento", {
+      method: "POST", token: conGps.token, idem: "clave-complemento-gps",
+      body: { datos: { puntoCarretera: { carretera: "AP-7", km: "148", sentido: "Barcelona" } } },
+    })).status).toBe(200);
+
+    const escrita = await crear(["ubicacion", "puntoCarretera"]);
+    await api("/pub/respuesta", {
+      method: "POST", token: escrita.token, idem: "clave-respuesta-txt",
+      body: { datos: { ubicacion: { direccion: "Polígono Riu Clar", fuente: "texto", lat: null, lng: null, precisionM: null } } },
+    });
+    const b = await api("/pub/solicitud", { token: escrita.token });
+    expect(b.body.faltan).toEqual(["puntoCarretera"]);
+    expect(b.body.faltaObservaciones).toBe(false);
   });
 
   it("sin nada nuevo que añadir, o con datos no válidos, se rechaza", async () => {

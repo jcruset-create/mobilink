@@ -70,6 +70,18 @@ describe("transporte · conexión reutilizada", () => {
     expect(r.tiempos!.sesionMs).toBeGreaterThanOrEqual(0);
   });
 
+  it("INC-08 · la consulta de estado dice si reutilizó la conexión (para separar TLS de router en `diagnostico latencia`)", async () => {
+    const rut = new Rut241(base(sim));
+    const a = await rut.estado();
+    const b = await rut.estado();
+    expect(a.online).toBe(true);
+    // La primera hace login (conexión nueva) y la consulta va por esa misma conexión.
+    expect(typeof a.conexionReutilizada).toBe("boolean");
+    expect(b.conexionReutilizada).toBe(true);
+    const sinReutilizar = await new Rut241(base(sim, { libreMs: 0 })).estado();
+    expect(sinReutilizar.conexionReutilizada).toBe(false);
+  });
+
   it("con libreMs 0 cada petición abre su conexión", async () => {
     const d = base(sim, { libreMs: 0 });
     await peticion(d, "GET", "/api/io/dout1/status", undefined, {}, 1500);

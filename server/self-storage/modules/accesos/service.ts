@@ -19,7 +19,7 @@ import { normalizarTelefono } from "../../domain/identidad.ts";
 import { evaluateAccess, horarioValido } from "../../domain/accesos.ts";
 import { adapterDe, conTiempo } from "../../integrations/access-devices/index.ts";
 import { cargarActor, cargarPuerta, dispositivoDeFila } from "./contexto.ts";
-import { aplicarSync, marcarCambioAcceso, programarAplicacion, recalcularDeseado, registrarComunicacion, type ObjetivoCambio } from "./sincronizacion.ts";
+import { aplicarSync, marcarCambioAcceso, programarAplicacion, registrarComunicacion, type ObjetivoCambio } from "./sincronizacion.ts";
 import type {
   dispositivoAlta,
   dispositivoCambio,
@@ -60,6 +60,10 @@ const COLUMNAS_DISPOSITIVO = `
   s.device_list AS "deviceList", s.device_list_at AS "deviceListAt", s.unknown_on_device AS "unknownOnDevice",
   s.pending_removals AS "pendingRemovals", s.last_gateway_operation AS "lastGatewayOperation",
   (SELECT count(*)::int FROM self_storage_device_phones dp WHERE dp.device_id = v.id AND dp.active AND dp.kind = 'protected') AS "protectedPhones",
+  (SELECT count(*)::int FROM self_storage_access_incidents i WHERE i.device_id = v.id AND i.state = 'open') AS "openIncidents",
+  (SELECT json_build_object('eventId', e.id, 'at', e.requested_at, 'status', e.execution_status, 'mode', e.device_response->>'mode',
+           'phase', e.device_response->>'phase', 'latencyMs', e.latency_ms, 'code', e.device_response->>'code')
+     FROM self_storage_access_events e WHERE e.device_id = v.id AND e.decision = 'granted' ORDER BY e.requested_at DESC LIMIT 1) AS "lastOpen",
   (SELECT coalesce(json_agg(json_build_object('id', o.id, 'outputNumber', o.output_number, 'name', o.name, 'outputType', o.output_type,
            'pulseDurationMs', o.pulse_duration_ms, 'enabled', o.enabled, 'gatewayDoorKey', o.gateway_door_key,
            'doorId', (SELECT d.id FROM self_storage_doors d WHERE d.device_output_id = o.id),
@@ -190,22 +194,40 @@ export async function probarDispositivo(actor: Actor, id: string) {
   if (!rows.length) throw noExiste("El dispositivo");
   const d = dispositivoDeFila(rows[0]);
   const r = await conTiempo(adapterDe(d).testConnection(d), 15_000).catch((e) => ({ ok: false, latencyMs: 15_000, code: "TIMEOUT" as const, message: String(e?.message ?? e) }));
-  await registrarComunicacion(id, r.ok, r.ok ? null : `${r.code ?? "ERROR"}: ${r.message ?? ""}`, "firmware" in r ? (r.firmware ?? null) : null, r.ok ? r.latencyMs : null);
-  await auditar(pool, actor, { action: "device.tested", entityType: "device", entityId: id, after: { ok: r.ok, code: r.code ?? null, latencyMs: r.latencyMs } });
-  return { ok: r.ok, latencyMs: r.latencyMs, code: r.code ?? null, message: r.message ?? null };
+  const diag = "diagnosis" in r ? (r.diagnosis ?? null) : null;
+  await registrarComunicacion(id, r.ok, r.ok ? null : `${r.code ?? "ERROR"}: ${r.message ?? ""}`, "firmware" in r ? (r.firmware ?? null) : null, r.ok ? r.latencyMs : null, diag);
+  await auditar(pool, actor, { action: "device.tested", entityType: "device", entityId: id, after: { ok: r.ok, code: r.code ?? null, latencyMs: r.latencyMs, layer: diag?.capa ?? null } });
+  return { ok: r.ok, latencyMs: r.latencyMs, code: r.code ?? null, message: r.message ?? null, diagnosis: diag };
 }
 
-/** Sincronizar ahora (botón del panel): recalcula y envía. */
-export async function sincronizarAhora(actor: Actor, id: string) {
+/**
+ * Sincronizar ahora (botón del panel): SÓLO con el plan confirmado. La persona
+ * ve antes la vista previa (`GET /devices/:id/sync-preview`) y manda su
+ * `planHash`; si el plan ha cambiado entretanto, no se escribe nada (INC-06).
+ */
+export async function sincronizarAhora(actor: Actor, id: string, confirmacion: { planHash?: string | null } = {}) {
   await dispositivo(actor.empresaId, id);
-  await enTx((c) => recalcularDeseado(c, actor.empresaId, id));
+  const { vistaPreviaSync } = await import("./telefonos.ts");
+  const vista = await vistaPreviaSync(actor.empresaId, id);
+  if (!confirmacion.planHash) {
+    throw new ErrorSelfStorage("CONFIRMACION_REQUERIDA", "Revisa la vista previa de la sincronización y confírmala.", 428, { preview: vista });
+  }
+  if (confirmacion.planHash !== vista.planHash) {
+    throw new ErrorSelfStorage("PLAN_CAMBIADO", "El plan ha cambiado desde la vista previa: revísalo otra vez antes de confirmar.", 409, { preview: vista });
+  }
   // Lo pide una persona: también saca el dispositivo de «revisión manual».
   await pool.query(
     `UPDATE self_storage_device_syncs SET status = CASE WHEN status IN ('synced','processing') THEN status ELSE 'pending' END, attempts = CASE WHEN status = 'manual_review' THEN 0 ELSE attempts END, next_attempt_at = now() WHERE device_id = $1`,
     [id]
   );
-  const r = await aplicarSync(id, { manual: true });
-  await auditar(pool, actor, { action: "device.sync_requested", entityType: "device", entityId: id, after: { result: r } });
+  const r = await aplicarSync(id, { manual: true, planConfirmado: vista.planHash });
+  await auditar(pool, actor, {
+    action: "device.sync_requested",
+    entityType: "device",
+    entityId: id,
+    // Sin números: sólo cuántos y la huella del plan confirmado.
+    after: { result: r, planHash: vista.planHash, toAdd: vista.toAdd.length, toRemove: vista.toRemove.length, unknown: vista.unknown.length, sensitive: vista.sensitive },
+  });
   return dispositivo(actor.empresaId, id);
 }
 

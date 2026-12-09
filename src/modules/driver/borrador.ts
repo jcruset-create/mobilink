@@ -130,6 +130,22 @@ export function datosAEnviar(campos: readonly string[], valores: Valores, fotos:
 }
 
 /** ¿Se puede pulsar «Enviar»? Si solo se pide la ubicación, hace falta la ubicación. */
+/**
+ * Lo que de verdad falta, de entre lo pedido y no contestado (09/12/2026):
+ *
+ *   · «¿Algo más que debamos saber?» nunca «falta»: es un extra. Se ofrece
+ *     aparte, con un botón discreto.
+ *   · «Carretera, km y sentido» no falta si ya hay ubicación con coordenadas:
+ *     el GPS ya dice dónde está.
+ *
+ * La misma regla en el servidor (server/driver/campos.ts) y en el portal.
+ */
+export function faltanDeVerdad(campos: readonly string[], enviados: Valores): string[] {
+  const u = enviados.ubicacion as { lat?: unknown; lng?: unknown } | null | undefined;
+  const conCoordenadas = u != null && u.lat != null && u.lng != null;
+  return campos.filter((c) => !(c in enviados) && c !== "observaciones" && !(c === "puntoCarretera" && conCoordenadas));
+}
+
 export function puedeEnviar(campos: readonly string[], valores: Valores, fotos: { id: number }[]): boolean {
   const d = datosAEnviar(campos, valores, fotos);
   if (campos.length === 1 && campos[0] === "ubicacion") return d.ubicacion != null;

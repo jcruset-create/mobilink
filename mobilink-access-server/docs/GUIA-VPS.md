@@ -107,6 +107,7 @@ sudo NODE=/opt/nodejs/actual/bin/node COMMIT=<COMMIT> bash "$ORIGEN/deployment/i
 Es idempotente: se puede repetir sin miedo. Hace esto:
 
 - Comprueba Ubuntu, la VPN y la red `192.168.255.0/24`. Solo **avisa**; no cambia nada de eso.
+- **Comprobaciones previas** (desde la 1.2.0), antes de crear nada: el puerto local ocupado por otro proceso con el servicio parado, un `dispositivos.json` que no es JSON válido, `secretos.env` o `pasarela.env` legibles por cualquiera, o comandos que faltan. Si alguna falla, **se para sin instalar nada** y dice cuál.
 - Instala lo mínimo que falte: `curl`, `openssl` y `jq`, con `--no-upgrade`. **No** instala `nodejs` de Ubuntu (viene sin TypeScript).
 - Comprueba que el Node elegido (`NODE=`, o el de `pasarela.env`, o el del `PATH`) ejecuta un fichero `.ts` de prueba. Si no, **se para sin instalar nada** y dice qué hacer (paso 1). Deja `NODE=…` en `pasarela.env`.
 - Crea el usuario de servicio `mobilink-access`, sin shell y sin sudo.
@@ -209,9 +210,12 @@ Las puertas (`puertas[]`) llevan la salida (`dout1`) y el impulso (`impulsoMs`, 
 sudo mobilink-access diagnostico config      # registro, certificados y credenciales; sin red
 sudo systemctl start mobilink-access-server
 systemctl status mobilink-access-server --no-pager
+sudo mobilink-access listo                    # LISTO (contesta /health) ≠ ARRANCADO (systemd lo ve activo)
 curl -s http://127.0.0.1:8787/health         # {"ok":true,"modo":"simulacion",…}
 sudo mobilink-access llamar GET /devices
 ```
+
+`systemctl status` en verde solo dice que el proceso **arrancó**. `mobilink-access listo` espera (30 s por defecto) a que `/health` conteste y dice **PARADO**, **ARRANCADO** (el proceso vive pero no contesta) o **LISTO** con la versión y el modo; solo sale con 0 si está LISTO. No cambia nada.
 
 `diagnostico config` funciona en cualquier modo y no usa la red: comprueba el registro, que cada certificado se puede leer (huella, CA y caducidad), que las credenciales existen y tienen forma (sin enseñarlas) y las redes permitidas. En simulación, que falten las credenciales es solo un aviso.
 
@@ -365,6 +369,13 @@ sudo bash /opt/mobilink-access-server/actual/deployment/actualizar.sh --lista
 
 `/etc/mobilink-access` y `/var/lib/mobilink-access` no se tocan nunca al actualizar.
 
+**De la 1.0.0/1.1.0 a la 1.2.0** (compatible, sin cambios de configuración):
+
+- el registro de operaciones empieza a llevar la cadena de huellas en las líneas nuevas; las antiguas se cuentan como «sin cadena», no como error;
+- el fichero de idempotencia se lee igual; las entradas «en curso» nuevas guardan el modo con que empezaron;
+- tras actualizar: `sudo mobilink-access listo` (debe decir LISTO y `1.2.0`) y `sudo mobilink-access diagnostico registro`;
+- vuelta atrás: `actualizar.sh --volver`. La 1.1.0 ignora los campos nuevos (`cadena`, `m`) de los ficheros.
+
 ## 12. Registros, vigilancia y copias
 
 | Qué | Orden |
@@ -374,9 +385,11 @@ sudo bash /opt/mobilink-access-server/actual/deployment/actualizar.sh --lista
 | VPN | `journalctl -u openvpn-client@mobilink -f` |
 | Operaciones | `sudo tail -f /var/lib/mobilink-access/operaciones-$(date +%Y-%m).jsonl` |
 | Vigilancia (servicio, `/health`, VPN) | `journalctl -t mobilink-access-vigilancia` |
+| ¿Listo de verdad? | `sudo mobilink-access listo` |
+| Integridad del registro de operaciones | `sudo mobilink-access diagnostico registro` |
 | Certificados que caducan | `sudo /usr/local/sbin/mobilink-access-caducidades` |
 
-Los registros nunca llevan contraseñas, tokens ni claves. Los teléfonos aparecen con sus tres últimas cifras.
+Los registros nunca llevan contraseñas, tokens, firmas, cookies ni claves. Los teléfonos aparecen con sus tres últimas cifras, también dentro de mensajes. Si el servicio avisa de líneas ilegibles en `idempotencia.jsonl` (un corte de luz a mitad de escritura), las salta y sigue; no hay que borrar el fichero.
 
 Copias:
 

@@ -75,7 +75,7 @@ export type TiemposApertura = { sesionMs: number; ordenMs: number | null; conexi
 
 export type ResultadoApertura = { estado: EstadoApertura; latenciaMs: number; codigo?: string; mensaje: string; valorSalida?: number | null; tiempos?: TiemposApertura };
 
-export type ResultadoEstado = { online: boolean; latenciaMs: number; valorSalida: number | null; codigo?: string; mensaje?: string };
+export type ResultadoEstado = { online: boolean; latenciaMs: number; valorSalida: number | null; codigo?: string; mensaje?: string; conexionReutilizada?: boolean | null };
 
 export type PasoTelefonos = { paso: "leer" | "set" | "delete" | "commit" | "revert" | "reload" | "releer"; ok: boolean; detalle?: string };
 
@@ -166,8 +166,8 @@ export class Rut241 {
     const t0 = Date.now();
     try {
       const r = await this.rest("GET", `${this.rutaSalida(salida)}/status`);
-      if (r.status >= 300) return { online: true, latenciaMs: Date.now() - t0, valorSalida: null, codigo: "HTTP", mensaje: `HTTP ${r.status} al consultar la salida` };
-      return { online: true, latenciaMs: Date.now() - t0, valorSalida: valorDe(r.json) };
+      if (r.status >= 300) return { online: true, latenciaMs: Date.now() - t0, valorSalida: null, codigo: "HTTP", mensaje: `HTTP ${r.status} al consultar la salida`, conexionReutilizada: r.reutilizada ?? null };
+      return { online: true, latenciaMs: Date.now() - t0, valorSalida: valorDe(r.json), conexionReutilizada: r.reutilizada ?? null };
     } catch (e) {
       const f = describir(e);
       // Cualquier fallo de transporte (sin conexión, sin respuesta, certificado, destino no permitido) = no conectado.
