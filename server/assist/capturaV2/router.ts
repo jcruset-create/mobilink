@@ -38,6 +38,12 @@ import { motivo, type FilaBorrador } from "./filas.ts";
 
 const LIMITE_POR_MINUTO = 240;
 
+/** El número de WhatsApp de Mobilink, solo cifras (para un enlace wa.me). */
+export function numeroDeMobilink(env: NodeJS.ProcessEnv = process.env): string | null {
+  const d = String(env.TWILIO_WHATSAPP_FROM ?? "").replace(/^whatsapp:/i, "").replace(/\D/g, "");
+  return d.length >= 8 ? d : null;
+}
+
 export function createCapturaV2Router(opts: {
   proteger: RequestHandler;
   usuarioDelPanel: (req: Request) => Promise<UsuarioDelPanel | null>;
@@ -58,6 +64,8 @@ export function createCapturaV2Router(opts: {
       supervisor: op?.esSupervisor === true,
       margenMs: margenMs(),
       inactividadMs: inactividadMs(),
+      // Para «Abrir WhatsApp» (wa.me sin texto): el operador escribe o reenvía; nada se manda solo.
+      numeroWhatsapp: numeroDeMobilink(),
     });
   });
 

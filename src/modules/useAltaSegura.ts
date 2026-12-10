@@ -85,8 +85,10 @@ export function useAltaSegura<D>(opts: {
     async (
       draft: D,
       enviar: (draft: D, clave: string) => Promise<unknown>,
-      opciones: { confirmarClaveNueva?: boolean } = {}
+      /** `clave`: la del borrador de la captura v2 (C3b); el servidor exige esa y no otra. */
+      opciones: { confirmarClaveNueva?: boolean; clave?: string } = {}
     ): Promise<ResultadoAltaSegura<D>> => {
+      const clave = opciones.clave;
       const r = await crearAsistenciaSegura<D>(
         draft,
         {
@@ -94,6 +96,7 @@ export function useAltaSegura<D>(opts: {
           usuario,
           retencionMs,
           consultar: consultarAltaPorClave,
+          ...(clave ? { nuevaClave: () => clave } : {}),
           enviar: async (d, clave) => {
             try {
               return { status: 200, cuerpo: (await enviar(d, clave)) as Record<string, unknown> | null };
@@ -103,7 +106,7 @@ export function useAltaSegura<D>(opts: {
             }
           },
         },
-        opciones
+        { confirmarClaveNueva: opciones.confirmarClaveNueva }
       );
       setPendiente(r.tipo === "incierta" || r.tipo === "clave_caducada");
       return r;

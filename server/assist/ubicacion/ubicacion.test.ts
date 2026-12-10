@@ -115,6 +115,6 @@ describe("C1 · ubicación pegada (servidor)", () => {
     expect(api).toContain('export const UBICACION_PEGADA = import.meta.env.VITE_ALTA_RAPIDA_UBICACION === "1";');
     const vista = readFileSync(new URL("../../../src/components/RoadsideAssistanceView.tsx", import.meta.url), "utf8");
     expect(vista.match(/<UbicacionPegada /g)?.length).toBe(1);
-    expect(vista).toMatch(/\{UBICACION_PEGADA && \(\s*<UbicacionPegada /);
+    expect(vista).toMatch(/\{UBICACION_PEGADA && \(\s*(?:<div className=\{o\(4\)\}>)?<UbicacionPegada /);
   });
 });
