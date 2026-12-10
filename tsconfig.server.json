@@ -63,6 +63,9 @@
     "server/citasWhatsapp/**/*.ts",
     // De qué taller es una asistencia al crearla (se añade el día que se escribe).
     "server/assist/tallerAlCrear.ts",
+    // Alta móvil y WhatsApp · C1: ubicación pegada.
+    "server/assist/ubicacion/**/*.ts",
+    "src/modules/ubicacionPegada.ts",
     "server/satisfaction/**/*.ts",
     "server/cierre/**/*.ts",
     "server/core/altaUsuario.ts",
@@ -75,6 +78,11 @@
     // Quién puede qué en el router de empresas. Se añade el día que nace.
     "server/core/adminAcceso.ts",
     "server/dbBackup.ts",
+    // Avisos de WhatsApp de Assist por outbox (Alta móvil y WhatsApp · A1). Se añade el día que nace.
+    "server/assist/notificaciones/**/*.ts",
+    // Alta idempotente de Assist (Alta móvil y WhatsApp · A2).
+    "server/assist/altaIdempotente/**/*.ts",
+    "server/assist/capturaV2/**/*.ts",
     // El grueso del backend. Llevaba sin comprobarse: no estaba aquí y
     // `tsc -b` tampoco lo mira, así que 19.600 líneas pasaban de largo. Es el
     // mismo agujero que dejó `recepcionVehiculos` tres entregas sin mirar y el

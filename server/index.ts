@@ -141,7 +141,28 @@ import { claveDePin, clavesPosibles, LONGITUD_MINIMA_PIN } from "./tyrecontrol/p
 import { cotejarPlano, generarPosiciones } from "./tyrecontrol/posicionesDesdeConfig.ts";
 import { initConnect, mountConnect, startConnectWorker } from "./connect/index.ts";
 import { initDriver, montarDriver, moduloEncendido as driverEncendido, urlPublicaDriver } from "./driver/index.ts";
+// Avisos de WhatsApp de Assist por outbox. Apagado (modo «legado») si no se define ASSIST_WHATSAPP_MODO.
+import {
+  cambiarEstadoConAviso, createAvisosAssistRouter, encolarAvisoEstado, encolarSeguimientoManual,
+  initNotificacionesAssist, outboxActivo as avisosOutboxActivo, procesarCallbackAviso, startAvisosAssist,
+} from "./assist/notificaciones/index.ts";
+// Alta idempotente de Assist (A2). Apagada si no se define ASSIST_ALTA_IDEMPOTENTE=1.
+import {
+  altaIdempotente, altaIdempotenteActiva, createAltaIdempotenteRouter, identidadDelAlta, initAltaIdempotente,
+  marcarAltaCompletada, pasoDeAltaUnaVez, envioDeAlta, registrarCompletarAlta, startAltaIdempotente, type PeticionIdempotente, type EnvioDeAlta,
+  usaIdempotencia,
+} from "./assist/altaIdempotente/index.ts";
+// Captura WhatsApp v2 de Assist (Alta móvil y WhatsApp · C3a). Apagada por defecto.
+import {
+  borradorIdValido, capturaV2Activa, capturaV2Lista, createCapturaV2Router, ErrorVinculo, esCapturaAssistV2, initCapturaV2,
+  marcarEsquemaListo, procesarEntradaV2, registrarDependencias as registrarDependenciasCapturaV2, RESPUESTA_V2,
+  startCapturaV2, vincularEnAlta,
+} from "./assist/capturaV2/index.ts";
+import { anotarPushSimulado, createSimuladorRouter, simuladorPermitido } from "./assist/simulador/index.ts";
+import { respuestaWebfleetSimulada, webfleetSimuladoActivo } from "./assist/simulador/webfleet.ts";
+import { sembrarPiloto } from "./assist/simulador/semilla.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
+import { createUbicacionPegadaRouter, ubicacionPegadaActiva } from "./assist/ubicacion/index.ts";
 import { createRecepcionVehiculosRouter } from "./recepcionVehiculos/router.ts";
 import { decidirConCuentaExistente, type DuenoDeCuenta } from "./core/altaUsuario.ts";
 import { initEventLog } from "./eventlog/schema.ts";
@@ -1331,8 +1352,23 @@ async function getFcmAccessToken(): Promise<string | null> {
   }
 }
 
-async function sendFcmNotification(techName: string, title: string, body: string) {
+async function sendFcmNotification(
+  techName: string,
+  title: string,
+  body: string,
+  // Alta idempotente: el derecho a enviar se reclama justo antes de llamar a
+  // FCM y se anota el resultado (assist/altaIdempotente/alta.ts · envioDeAlta).
+  envio?: EnvioDeAlta,
+) {
+  let reclamado = false;
   try {
+    // Staging con simulador: aviso SIMULADO (se reclama y se anota como uno real; no sale nada).
+    if (simuladorPermitido()) {
+      if (envio && !(await envio.reclamar())) return;
+      anotarPushSimulado(techName, title, body);
+      await envio?.anotar("enviado");
+      return;
+    }
     const result = await db.query(
       `SELECT "fcmToken" FROM techs WHERE name = $1 LIMIT 1`,
       [techName]
@@ -1343,8 +1379,10 @@ async function sendFcmNotification(techName: string, title: string, body: string
     const accessToken = await getFcmAccessToken();
     if (!accessToken) return;
 
+    if (envio && !(await envio.reclamar())) return;
+    reclamado = true;
     const projectId = "sea-tarragona";
-    await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
+    const r = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1358,7 +1396,9 @@ async function sendFcmNotification(techName: string, title: string, body: string
         },
       }),
     });
+    await envio?.anotar(r.ok ? "enviado" : r.status >= 500 ? "incierto" : "rechazado");
   } catch (error) {
+    if (reclamado) await envio?.anotar("incierto");
     console.error("sendFcmNotification error:", error);
   }
 }
@@ -1490,6 +1530,10 @@ async function sendRoadsideStatusWhatsApp(
   status: string,
   extra?: { etaMinutos?: number | null; etaKm?: string | null; trackingUrl?: string; reportUrl?: string }
 ) {
+  // Outbox activo: se encola y se envía desde allí (assist/notificaciones).
+  if (avisosOutboxActivo()) {
+    return encolarAvisoEstado(assistance, status, extra, `${getPublicAppBaseUrl({} as express.Request)}/api/whatsapp/status`);
+  }
   const customerPhone = String(assistance.customerPhone || "").trim();
   if (!customerPhone) return { status: "skipped", reason: "no_phone" };
   if (!process.env.TWILIO_ACCOUNT_SID || !process.env.TWILIO_AUTH_TOKEN) return { status: "skipped", reason: "no_twilio_credentials" };
@@ -1752,8 +1796,13 @@ async function getWebfleetVehiclePosition(vehicleId: string): Promise<{
   speedKmh: number | null;
   moving: boolean | null;
 }> {
-  const { url, headers } = buildWebfleetRequest("showObjectReportExtern", { objectno: vehicleId });
-  const response = await fetch(url, { headers });
+  // Staging con WEBFLEET_SIMULADO=1: posiciones del simulador (nunca Webfleet real). En producción, siempre Webfleet.
+  const response = webfleetSimuladoActivo()
+    ? await respuestaWebfleetSimulada(vehicleId)
+    : await (async () => {
+        const { url, headers } = buildWebfleetRequest("showObjectReportExtern", { objectno: vehicleId });
+        return fetch(url, { headers });
+      })();
 
   if (!response.ok) throw new Error(`Webfleet error HTTP ${response.status}`);
 
@@ -7910,8 +7959,13 @@ app.get("/api/webfleet/debug-odometer", exigirCredencial(requirePanelRole), asyn
 
 app.get("/api/webfleet/vehicles", exigirCredencial(requirePanelRole), async (_req, res) => {
   try {
-    const { url, headers } = buildWebfleetRequest("showObjectReportExtern");
-    const response = await fetch(url, { headers });
+    // Staging con WEBFLEET_SIMULADO=1: furgonetas del simulador (nunca Webfleet real).
+    const response = webfleetSimuladoActivo()
+      ? await respuestaWebfleetSimulada()
+      : await (async () => {
+          const { url, headers } = buildWebfleetRequest("showObjectReportExtern");
+          return fetch(url, { headers });
+        })();
     if (!response.ok) return res.status(502).json({ error: `Webfleet error HTTP ${response.status}` });
 
     const data = await jsonAjeno(response);
@@ -8333,7 +8387,10 @@ async function ponerAsistenciaEnCamino(
     const eta = await calcularETA(origen, destino);
     const now = Date.now();
 
-    const result = await db.query(
+    // Con el outbox activo, el aviso «en camino» se encola en la misma
+    // transacción que el cambio de estado (misma condición que el envío de
+    // abajo). En modo legado es el UPDATE de siempre.
+    const result = await cambiarEstadoConAviso((c) => c.query(
       `
         UPDATE roadside_assistances
         SET
@@ -8346,7 +8403,9 @@ async function ponerAsistenciaEnCamino(
         RETURNING *
       `,
       [id, now, eta.minutos, eta.kilometros]
-    );
+    ), (f) => (f.customerPhone && !row.whatsappEnCaminoEnviado
+      ? { estado: "en_camino", extra: { trackingUrl: buildRoadsideTrackingUrl(req, f) } }
+      : null), `${getPublicAppBaseUrl({} as express.Request)}/api/whatsapp/status`);
 
     const updated = normalizeRoadsideAssistanceRow(result.rows[0]);
 
@@ -8395,7 +8454,7 @@ async function ponerAsistenciaEnCamino(
              WHERE id = $1`,
             [id, now]
           );
-        } else {
+        } else if (waResult?.status !== "queued") {
           whatsappWarning = `WhatsApp no enviado: ${waResult?.reason ?? "desconocido"}`;
         }
       } catch (waErr: any) {
@@ -9513,7 +9572,7 @@ app.post(
         serviceKm = km;
       }
 
-      const result = await db.query(
+      const result = await cambiarEstadoConAviso((c) => c.query(
         `
           UPDATE roadside_assistances
           SET
@@ -9529,7 +9588,9 @@ app.post(
           RETURNING *
         `,
         serviceKm != null ? [id, status, now, serviceKm] : [id, status, now]
-      );
+      ), (f) => (status === "finalizada" && f.customerPhone && !f.whatsappFinalizadaSentAtMs && f.reportToken
+        ? { estado: "finalizada", extra: { reportUrl: `${getPublicAppBaseUrl(req)}/informe/${f.reportToken}` } }
+        : null), `${getPublicAppBaseUrl({} as express.Request)}/api/whatsapp/status`);
 
       await db.query(
         `
@@ -10080,6 +10141,147 @@ app.post("/api/roadside-assistances/:id/cola", requireSupervisorRole, async (req
   }
 });
 
+/**
+ * Lo que necesita el final de un alta (`completarAltaAsistencia`). Con alta
+ * idempotente se guarda junto a la reserva de la clave, en la misma
+ * transacción que el INSERT, para poder terminar el alta si el proceso cae.
+ */
+type ContextoAlta = {
+  tallerDelCreador: number | null;
+  paisMatricula: string | null;
+  backoffice: any;
+  redirectedFromId: number | null;
+  createdBy: string;
+  tenantId: number | null;
+  actorName: string | null;
+  nowMs: number;
+};
+
+/**
+ * Todo lo que el alta hace después del INSERT: taller del creador, país de la
+ * matrícula, diario, Back Office, enlace de redirección, primera línea del
+ * historial, push al operario y ocupación.
+ *
+ * Normalmente lo llama el alta justo después del COMMIT (`recuperacion:
+ * false`), y hace exactamente lo de siempre. Si el proceso cayó entre el
+ * COMMIT y el final, lo vuelve a llamar la recuperación de altas incompletas
+ * (`recuperacion: true`), y entonces cada paso es repetible sin duplicar ni
+ * pisar lo que alguien haya cambiado mientras tanto: solo rellena lo que
+ * sigue vacío, la línea del historial solo si no está, el Back Office solo si
+ * no existe, y el push sale como mucho una vez (`pasoUnaVez`).
+ */
+async function completarAltaAsistencia(
+  assistance: any,
+  ctx: ContextoAlta,
+  modo: { recuperacion: boolean; pasoUnaVez: (paso: string) => Promise<boolean>; envio?: (paso: string) => EnvioDeAlta },
+): Promise<void> {
+  const rec = modo.recuperacion;
+  /*
+   * El taller de quien la crea, si tiene uno fijo (assist/tallerAlCrear.ts).
+   * Aparte, como el país, para no renumerar el INSERT. Admin y token del
+   * panel siguen sin taller: no se adivina.
+   */
+  if (ctx.tallerDelCreador != null) {
+    await db.query(
+      `UPDATE roadside_assistances SET "tallerId" = $2, "tallerOrigen" = 'alta_usuario' WHERE id = $1 AND "tallerId" IS NULL`,
+      [assistance.id, ctx.tallerDelCreador],
+    );
+    if (!rec) assistance.tallerId = ctx.tallerDelCreador;
+  }
+  // País de la matrícula: aparte, para no renumerar el INSERT.
+  if (ctx.paisMatricula) {
+    if (!rec) assistance.paisMatricula = ctx.paisMatricula;
+    await db.query(
+      `UPDATE roadside_assistances SET "paisMatricula" = $2 WHERE id = $1${rec ? ` AND "paisMatricula" IS NULL` : ""}`,
+      [assistance.id, ctx.paisMatricula],
+    );
+  }
+
+  /*
+   * Primera línea del diario. Va aquí y no dentro del INSERT porque anotar
+   * no puede tumbar un alta: `registrarEventoAsistencia` traga sus errores.
+   * Su `dedupeKey` la hace repetible.
+   */
+  void registrarEventoAsistencia({
+    system: "assist",
+    tenantId: ctx.tenantId,
+    assistanceId: assistance.id,
+    eventType: "ASSISTANCE_CREATED",
+    actorType: "user",
+    actorName: ctx.actorName,
+    occurredAtMs: ctx.nowMs,
+    payload: {
+      matricula: assistance.plate || null,
+      cliente: assistance.customerName || null,
+      prioridad: assistance.priority,
+      origen: ctx.redirectedFromId ? "redireccion" : "manual",
+    },
+    dedupeKey: `assist-creada-${assistance.id}`,
+  });
+
+  // Si en la creación se rellenó el Back Office, copiarlo a la nueva asistencia
+  if (ctx.backoffice) {
+    try {
+      const yaTiene = rec
+        ? (await db.query(`SELECT 1 FROM roadside_backoffice WHERE "assistanceId" = $1`, [assistance.id])).rows.length > 0
+        : false;
+      if (!yaTiene) await upsertBackoffice(assistance.id, ctx.backoffice);
+    } catch (e) {
+      console.error("Error guardando backoffice en creación:", e);
+    }
+  }
+
+  // Enlace de redirección: si viene de otra asistencia, vincular ambas
+  if (ctx.redirectedFromId) {
+    await db.query(
+      `UPDATE roadside_assistances SET "redirectedFromId" = $2 WHERE id = $1${rec ? ` AND "redirectedFromId" IS NULL` : ""}`,
+      [assistance.id, ctx.redirectedFromId]
+    );
+    await db.query(
+      `UPDATE roadside_assistances SET "redirectedToId" = $2 WHERE id = $1${rec ? ` AND "redirectedToId" IS NULL` : ""}`,
+      [ctx.redirectedFromId, assistance.id]
+    );
+  }
+
+  // Primera línea del historial. Con NOT EXISTS para que repetirla (la
+  // recuperación de un alta interrumpida) no deje dos; en un alta normal la
+  // asistencia es nueva y se inserta siempre, como antes.
+  await db.query(
+    `INSERT INTO roadside_assistance_events ("assistanceId", status, note, "createdBy", "createdAtMs")
+     SELECT $1, $2, 'Asistencia creada desde oficina', $3, $4
+      WHERE NOT EXISTS (
+        SELECT 1 FROM roadside_assistance_events WHERE "assistanceId" = $1 AND note = 'Asistencia creada desde oficina'
+      )`,
+    [assistance.id, assistance.status, ctx.createdBy, ctx.nowMs]
+  );
+
+  // Notificación push al técnico asignado (como mucho una vez por alta). El
+  // derecho a enviar se reclama justo antes de llamar a FCM: si el proceso cae
+  // antes, la recuperación lo envía; si cae en pleno envío, no se repite.
+  if (assistance.assignedTechName && assistance.status === "asignada") {
+    if (modo.envio) {
+      void sendFcmNotification(
+        assistance.assignedTechName,
+        "Nueva asistencia asignada",
+        `${assistance.plate || "Vehículo"} · ${assistance.address || assistance.customerName}`,
+        modo.envio("push"),
+      );
+    } else if (await modo.pasoUnaVez("push")) {
+      void sendFcmNotification(
+        assistance.assignedTechName,
+        "Nueva asistencia asignada",
+        `${assistance.plate || "Vehículo"} · ${assistance.address || assistance.customerName}`
+      );
+    }
+  }
+
+  await syncTechRoadsideOccupation(
+    assistance.id,
+    assistance.status,
+    assistance.assignedTechName
+  );
+}
+
 app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) => {
   try {
     const body = req.body ?? {};
@@ -10121,7 +10323,62 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
       });
     }
 
-    const result = await db.query(
+    /*
+     * Con los avisos por outbox activos y «enviar seguimiento» marcado, el
+     * INSERT y el aviso van en la misma transacción (assist/notificaciones).
+     * En modo legado (y sin alta idempotente) se ejecuta este INSERT tal cual.
+     */
+    /*
+     * Alta idempotente (A2): con `Idempotency-Key`, una doble pulsación o un
+     * reintento tras perder la respuesta devuelven la MISMA asistencia y no
+     * repiten nada de lo de abajo. Apagada, `altaIdempotente` es el alta de
+     * siempre.
+     */
+    // Lo que necesita el final del alta. Se calcula antes para poder guardarlo
+    // con la reserva de la clave y terminar el alta si el proceso cae a mitad.
+    const usuarioDelPanel = await getAssistPanelUser(req);
+    const contextoAlta: ContextoAlta = {
+      tallerDelCreador: tallerAlCrear(usuarioDelPanel),
+      paisMatricula: paisMatriculaDe(body.paisMatricula) || null,
+      backoffice: backofficeHasData(body.backoffice) ? body.backoffice : null,
+      redirectedFromId: Number.isFinite(Number(body.redirectedFromId)) && Number(body.redirectedFromId) > 0 ? Number(body.redirectedFromId) : null,
+      createdBy: body.createdBy ?? "oficina",
+      tenantId: (req as any).assistPanelUser?.tallerId ?? null,
+      actorName: (req as any).authCtx?.nombre ?? null,
+      nowMs: now,
+    };
+    const peticionIdem: PeticionIdempotente | null = altaIdempotenteActiva()
+      ? {
+          clave: req.get("idempotency-key"),
+          cuerpo: body,
+          identidad: await identidadDelAlta({ adminToken: req.headers["x-admin-token"] }, async () => usuarioDelPanel),
+          contexto: contextoAlta,
+        }
+      : null;
+    /*
+     * Captura v2 (C3a): el alta que viene de un borrador lo deja convertido y
+     * enlazado con sus capturas EN LA MISMA transacción que la asistencia. Solo
+     * por el camino idempotente, con sesión personal y la clave del borrador;
+     * si no, 409 y no se crea nada (nunca una asistencia sin su vínculo).
+     */
+    if (body.borradorCapturaId != null) {
+      const identidadV2 = peticionIdem?.identidad;
+      const claveV2 = String(peticionIdem?.clave ?? "");
+      if (!capturaV2Lista() || !borradorIdValido(body.borradorCapturaId)) {
+        return res.status(409).json({ error: "La captura por WhatsApp no está disponible.", codigo: "CAPTURA_V2_APAGADA" });
+      }
+      if (!usaIdempotencia(peticionIdem) || !identidadV2?.usuario.startsWith("usuario:")) {
+        return res.status(409).json({ error: "Para crear desde un borrador hace falta tu sesión personal y la clave del borrador.", codigo: "ALTA_SIN_CLAVE" });
+      }
+      peticionIdem!.enTransaccion = (c, fila) =>
+        vincularEnAlta(c, identidadV2, String(body.borradorCapturaId), claveV2, Number(fila.id));
+    }
+    const alta = await altaIdempotente(peticionIdem, {
+      quiereSeguimiento: body.sendTrackingWhatsapp === true,
+      autorizadoPor: (req as any).authCtx?.nombre ?? body.createdBy ?? "oficina",
+      urlSeguimiento: (fila) => buildRoadsideTrackingUrl(req, fila, body.trackingBaseUrl),
+      urlEstado: `${getPublicAppBaseUrl(req)}/api/whatsapp/status`,
+    }, (consultor) => consultor.query(
       `
         INSERT INTO roadside_assistances (
           "workshopId",
@@ -10218,108 +10475,33 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
         motivo,
         idOpcional(body.knownPlaceId),
       ]
-    );
+    ));
+    if (alta.tipo === "repetida") {
+      return res.json({ ...normalizeRoadsideAssistanceRow(alta.fila), altaRepetida: true, ...(alta.incompleta ? { altaIncompleta: true } : {}) });
+    }
+    if (alta.tipo === "conflicto") {
+      return res.status(409).json({ error: alta.mensaje, codigo: alta.codigo, asistenciaId: alta.asistenciaId });
+    }
+    const result = alta.resultado;
 
     const assistance = normalizeRoadsideAssistanceRow(result.rows[0]);
-    /*
-     * El taller de quien la crea, si tiene uno fijo (assist/tallerAlCrear.ts).
-     * Aparte, como el país, para no renumerar el INSERT. Admin y token del
-     * panel siguen sin taller: no se adivina.
-     */
-    const tallerDelCreador = tallerAlCrear(await getAssistPanelUser(req));
-    if (tallerDelCreador != null) {
-      await db.query(
-        `UPDATE roadside_assistances SET "tallerId" = $2, "tallerOrigen" = 'alta_usuario' WHERE id = $1 AND "tallerId" IS NULL`,
-        [assistance.id, tallerDelCreador],
-      );
-      (assistance as any).tallerId = tallerDelCreador;
-    }
-    // País de la matrícula: aparte, para no renumerar el INSERT de arriba.
-    if (paisMatriculaDe(body.paisMatricula)) {
-      assistance.paisMatricula = paisMatriculaDe(body.paisMatricula);
-      await db.query(`UPDATE roadside_assistances SET "paisMatricula" = $2 WHERE id = $1`, [assistance.id, assistance.paisMatricula]);
-    }
-
-    /*
-     * Primera línea del diario. Va aquí y no dentro del INSERT porque anotar
-     * no puede tumbar un alta: `registrarEventoAsistencia` traga sus errores.
-     */
-    void registrarEventoAsistencia({
-      system: "assist",
-      tenantId: (req as any).assistPanelUser?.tallerId ?? null,
-      assistanceId: assistance.id,
-      eventType: "ASSISTANCE_CREATED",
-      actorType: "user",
-      actorName: (req as any).authCtx?.nombre ?? null,
-      occurredAtMs: now,
-      payload: {
-        matricula: assistance.plate || null,
-        cliente: assistance.customerName || null,
-        prioridad: assistance.priority,
-        origen: body.redirectedFromId ? "redireccion" : "manual",
-      },
-      dedupeKey: `assist-creada-${assistance.id}`,
+    // Solo con el outbox activo: el panel ya no manda el seguimiento él mismo.
+    if (result.avisoSeguimiento) (assistance as any).avisoSeguimiento = result.avisoSeguimiento;
+    // Lo que va después del INSERT (taller, país, diario, Back Office, push…).
+    // Con alta idempotente, si el proceso cae aquí, se termina solo después.
+    await completarAltaAsistencia(assistance, contextoAlta, {
+      recuperacion: false,
+      pasoUnaVez: (paso) => pasoDeAltaUnaVez(peticionIdem, paso),
+      envio: (paso) => envioDeAlta(peticionIdem, paso),
     });
 
-    // Si en la creación se rellenó el Back Office, copiarlo a la nueva asistencia
-    if (backofficeHasData(body.backoffice)) {
-      try {
-        await upsertBackoffice(assistance.id, body.backoffice);
-      } catch (e) {
-        console.error("Error guardando backoffice en creación:", e);
-      }
-    }
-
-    // Enlace de redirección: si viene de otra asistencia, vincular ambas
-    const redirectedFromId = Number(body.redirectedFromId);
-    if (Number.isFinite(redirectedFromId) && redirectedFromId > 0) {
-      await db.query(
-        `UPDATE roadside_assistances SET "redirectedFromId" = $2 WHERE id = $1`,
-        [assistance.id, redirectedFromId]
-      );
-      await db.query(
-        `UPDATE roadside_assistances SET "redirectedToId" = $2 WHERE id = $1`,
-        [redirectedFromId, assistance.id]
-      );
-    }
-
-    await db.query(
-      `
-        INSERT INTO roadside_assistance_events (
-          "assistanceId",
-          status,
-          note,
-          "createdBy",
-          "createdAtMs"
-        )
-        VALUES ($1, $2, $3, $4, $5)
-      `,
-      [
-        assistance.id,
-        assistance.status,
-        "Asistencia creada desde oficina",
-        body.createdBy ?? "oficina",
-        now,
-      ]
-    );
-
-    // Notificación push al técnico asignado
-    if (assistance.assignedTechName && assistance.status === "asignada") {
-      void sendFcmNotification(
-        assistance.assignedTechName,
-        "Nueva asistencia asignada",
-        `${assistance.plate || "Vehículo"} · ${assistance.address || assistance.customerName}`
-      );
-    }
-
-    await syncTechRoadsideOccupation(
-      assistance.id,
-      assistance.status,
-      assistance.assignedTechName
-    );
-
+    await marcarAltaCompletada(peticionIdem);
     res.json(assistance);
   } catch (error) {
+    if (error instanceof ErrorVinculo) {
+      // El alta se ha deshecho entera: ni asistencia ni vínculo.
+      return res.status(409).json({ error: error.message, codigo: error.codigo, ...(error.extra ?? {}) });
+    }
     console.error("POST /api/roadside-assistances error:", error);
     res.status(500).json({ error: "Error creando asistencia" });
   }
@@ -10533,6 +10715,18 @@ app.post(
         assistanceResult.rows[0]
       );
 
+      // Outbox activo: se encola (una sola vez aunque se pulse dos veces).
+      if (avisosOutboxActivo()) {
+        const trackingUrl = buildRoadsideTrackingUrl(req, assistance, req.body?.trackingBaseUrl);
+        const r = await encolarSeguimientoManual({
+          asistencia: assistance,
+          autorizadoPor: (req as any).authCtx?.nombre ?? req.body?.createdBy ?? "oficina",
+          urlSeguimiento: trackingUrl,
+          urlEstado: `${getPublicAppBaseUrl(req)}/api/whatsapp/status`,
+        });
+        return res.status(r.http).json({ success: r.http === 202, encolado: true, aviso: r.aviso, trackingUrl, assistance });
+      }
+
       const message = await sendRoadsideTrackingWhatsApp(
         req,
         assistance,
@@ -10617,7 +10811,7 @@ app.post(
       const status = normalizeRoadsideAssistanceStatus(body.status);
       const timestampField = getRoadsideStatusTimestampField(status);
 
-      const result = await db.query(
+      const result = await cambiarEstadoConAviso((c) => c.query(
         `
           UPDATE roadside_assistances
           SET
@@ -10632,7 +10826,11 @@ app.post(
           RETURNING *
         `,
         [id, status, now]
-      );
+      ), (f) => (status === "asignada" && f.customerPhone && !f.whatsappAsignadaSentAtMs
+        ? { estado: "asignada" }
+        : status === "finalizada" && f.customerPhone && !f.whatsappFinalizadaSentAtMs && f.reportToken
+          ? { estado: "finalizada", extra: { reportUrl: `${getPublicAppBaseUrl(req)}/informe/${f.reportToken}` } }
+          : null), `${getPublicAppBaseUrl({} as express.Request)}/api/whatsapp/status`);
 
       if (result.rows.length === 0) {
         return res.status(404).json({ error: "Asistencia no encontrada" });
@@ -18782,6 +18980,12 @@ app.post(
         console.error("[Recobros] error registrando respuesta WhatsApp:", e);
       }
 
+      // Captura v2 (C3a): solo si el remitente es un teléfono de reenvío
+      // verificado con una captura v2 en su ventana. Si no, sigue como siempre.
+      if (await procesarEntradaV2({ payload: req.body, whatsappMessageId: msgId, recibidoMs: now })) {
+        return res.status(200).type("text/xml").send("<Response></Response>");
+      }
+
       // ── Route to active capture session if one exists ─────────────────
       const activeSession = await db.query(
         `SELECT id, job_id FROM whatsapp_capture_sessions WHERE status = 'ACTIVE' LIMIT 1`
@@ -19038,6 +19242,20 @@ app.post(
     try {
       const { MessageSid, MessageStatus, ErrorCode } = req.body;
       console.log(`WhatsApp status update: ${MessageSid} → ${MessageStatus}${ErrorCode ? ` (err ${ErrorCode})` : ""}`);
+
+      // Avisos del outbox de Assist: solo con firma válida, y sin tocar lo de abajo.
+      if (avisosOutboxActivo()) {
+        try {
+          await procesarCallbackAviso({
+            firma: req.headers["x-twilio-signature"] as string | undefined,
+            host: req.get("host"),
+            reenviado: req.get("x-forwarded-host"),
+            cuerpo: req.body ?? {},
+          });
+        } catch (e: any) {
+          console.error("[Avisos Assist] callback de estado:", e?.message ?? e);
+        }
+      }
 
       // Actualizar estado del WhatsApp de seguimiento en la asistencia correspondiente.
       // Ranking para no rebajar (p.ej. un 'delivered' tardío no debe pisar 'read').
@@ -19413,6 +19631,8 @@ app.post("/api/whatsapp-capture/sessions", requireAdminRole, async (req, res) =>
 
 // POST close session + trigger AI
 app.post("/api/whatsapp-capture/sessions/:id/close", requireAdminRole, async (req, res) => {
+  // Una captura v2 (C3a) no se toca por las rutas de la v1: tiene dueño, ámbito y sus rutas.
+  if (await esCapturaAssistV2(req.params.id)) return res.status(409).json(RESPUESTA_V2);
   try {
     const id = Number(req.params.id);
     const session = await db.query(
@@ -19534,6 +19754,8 @@ app.post("/api/whatsapp-capture/sessions/:id/close", requireAdminRole, async (re
 
 // POST reopen a closed session to receive more WhatsApp messages
 app.post("/api/whatsapp-capture/sessions/:id/reopen", requireAdminRole, async (req, res) => {
+  // Una captura v2 (C3a) no se toca por las rutas de la v1: tiene dueño, ámbito y sus rutas.
+  if (await esCapturaAssistV2(req.params.id)) return res.status(409).json(RESPUESTA_V2);
   try {
     const id = Number(req.params.id);
 
@@ -19568,6 +19790,8 @@ app.post("/api/whatsapp-capture/sessions/:id/reopen", requireAdminRole, async (r
 // POST relanzar el análisis IA de una sesión ya cerrada, sin tener que
 // reabrirla y volver a cerrarla (que borraría los mensajes del contexto).
 app.post("/api/whatsapp-capture/sessions/:id/reanalyze", requireAdminRole, async (req, res) => {
+  // Una captura v2 (C3a) no se toca por las rutas de la v1: tiene dueño, ámbito y sus rutas.
+  if (await esCapturaAssistV2(req.params.id)) return res.status(409).json(RESPUESTA_V2);
   try {
     const id = Number(req.params.id);
     const session = await db.query(
@@ -19598,6 +19822,8 @@ app.post("/api/whatsapp-capture/sessions/:id/reanalyze", requireAdminRole, async
 
 // POST apply AI suggestion to assistance
 app.post("/api/whatsapp-capture/sessions/:id/apply", requireAdminRole, async (req, res) => {
+  // Una captura v2 (C3a) no se toca por las rutas de la v1: tiene dueño, ámbito y sus rutas.
+  if (await esCapturaAssistV2(req.params.id)) return res.status(409).json(RESPUESTA_V2);
   try {
     const id = Number(req.params.id);
     const session = await db.query(
@@ -24310,6 +24536,37 @@ app.get("/apps/:app", async (req, res) => {
  * central. Antes de Connect porque `/api/connect/bo/driver` es más específico
  * que el backoffice y Express resuelve por orden de montaje.
  */
+// Alta idempotente (A2): recuperar por clave la asistencia cuya respuesta se perdió.
+app.use(
+  "/api/assist/alta-idempotente",
+  createAltaIdempotenteRouter({
+    proteger: requireSupervisorRole,
+    identidad: (req) => identidadDelAlta({ adminToken: req.headers["x-admin-token"] }, () => getAssistPanelUser(req)),
+    normalizar: normalizeRoadsideAssistanceRow,
+  })
+);
+
+// Captura WhatsApp v2 (C3a): borradores, capturas y teléfonos de reenvío. Sesión personal obligatoria.
+app.use(
+  "/api/assist/captura-v2",
+  createCapturaV2Router({ proteger: requireSupervisorRole, usuarioDelPanel: (req) => getAssistPanelUser(req) })
+);
+
+// Simulador de WhatsApp entrante del piloto: SOLO staging (MOBILINK_ENTORNO=staging y ALTA_SIMULADOR=1).
+// En producción ni se monta: no existe la ruta ni la página.
+if (simuladorPermitido()) {
+  app.use(createSimuladorRouter({ proteger: requireSupervisorRole, usuarioDelPanel: (req) => getAssistPanelUser(req) }));
+  console.warn("[simulador] Simulador de WhatsApp entrante activo (entorno de pruebas).");
+  // Datos ficticios del piloto (segundo operador, furgonetas SIM-…): solo en una base marcada como de pruebas.
+  void sembrarPiloto().catch((e) => console.warn("[simulador] semilla del piloto no aplicada:", e instanceof Error ? e.message : e));
+}
+
+// Avisos de WhatsApp de Assist (outbox): estado y resolución de envíos inciertos.
+app.use(
+  "/api/assist/avisos-whatsapp",
+  createAvisosAssistRouter(requireSupervisorRole, (req) => (req as any).authCtx?.nombre ?? null)
+);
+
 if (driverEncendido()) {
   // Solo con DRIVER_ACTIVO=1. Apagado, no se monta ninguna ruta: el servidor se
   // comporta exactamente como antes de existir el módulo.
@@ -24331,6 +24588,8 @@ mountConnect(app, requireLicensesAdmin);
  * módulo que se llama a sí mismo.
  */
 app.use("/api/dispatch", createDispatchRouter(requireSupervisorRole));
+// Alta móvil y WhatsApp · C1: ubicación pegada. Apagada salvo ASSIST_ALTA_RAPIDA_UBICACION=1.
+if (ubicacionPegadaActiva()) app.use("/api/assist/ubicacion", createUbicacionPegadaRouter(requireSupervisorRole));
 
 /*
  * Recepción rápida de vehículos desde el patio.
@@ -24642,7 +24901,7 @@ async function activarEnCaminoAutomatico(
     }
   }
 
-  const result = await db.query(
+  const result = await cambiarEstadoConAviso((c) => c.query(
     `UPDATE roadside_assistances
      SET status = 'en_camino',
          "enCaminoAutomatico" = true,
@@ -24652,7 +24911,9 @@ async function activarEnCaminoAutomatico(
          "updatedAtMs" = $2
      WHERE id = $1 RETURNING *`,
     [assistanceId, now, eta?.minutos ?? null, eta?.kilometros ?? null]
-  );
+  ), (f) => (f.customerPhone && !row.whatsappEnCaminoEnviado
+    ? { estado: "en_camino", extra: { trackingUrl: `${getPublicAppBaseUrl({} as express.Request)}/seguimiento/${f.trackingToken}` } }
+    : null), `${getPublicAppBaseUrl({} as express.Request)}/api/whatsapp/status`);
   const updated = normalizeRoadsideAssistanceRow(result.rows[0]);
 
   await db.query(
@@ -24793,6 +25054,16 @@ initDb()
   // Mobilink Driver: solo tablas driver_*. Apunta a asistencias de Assist y de
   // Central por (sistema, id), sin claves ajenas, así que basta con que exista.
   .then(() => (driverEncendido() ? prepararEsquema("Mobilink Driver", initDriver) : undefined))
+  // Avisos de WhatsApp de Assist: tablas assist_notificacion*, solo fuera del modo legado.
+  .then(() => (avisosOutboxActivo() ? prepararEsquema("Avisos WhatsApp de Assist", () => initNotificacionesAssist()) : undefined))
+  // Alta idempotente de Assist: tabla assist_altas_idempotentes, solo con ASSIST_ALTA_IDEMPOTENTE=1.
+  .then(() => (altaIdempotenteActiva() ? prepararEsquema("Alta idempotente de Assist", initAltaIdempotente) : undefined))
+  // Captura WhatsApp v2: tablas assist_captura*, assist_borradores_alta y
+  // assist_telefonos_reenvio, y el CHECK de whatsapp_capture_sessions con 'V2'.
+  // Solo con ASSIST_CAPTURA_V2=1, y la captura v2 solo se enciende si todo esto salió bien.
+  .then(() => (capturaV2Activa()
+    ? prepararEsquema("Captura WhatsApp v2", async () => { await initCapturaV2(); marcarEsquemaListo(true); })
+    : undefined))
   // Después del diario: registrar un documento anota un evento.
   .then(() => prepararEsquema("Documentos", initDocumentos))
   .then(() => prepararEsquema("Mapeo TyreControl", initMapeoEmpresas))
@@ -24870,6 +25141,14 @@ initDb()
       // Todavía no manda nada; el envío real llega con WhatsApp.
       startSatisfactionWorker();
       startAutoEnCaminoWatcher(); // auto "En camino" al salir la furgoneta del taller
+      startAvisosAssist(); // avisos WhatsApp de Assist por outbox (no hace nada en modo legado)
+      // Alta idempotente: recuperación de altas interrumpidas y limpieza de
+      // claves. Apagada no hace nada.
+      registrarCompletarAlta(completarAltaAsistencia);
+      startAltaIdempotente();
+      // Captura WhatsApp v2: reconciliación, paso al expediente, caducidad y purga. Apagada no hace nada.
+      registrarDependenciasCapturaV2({ transcribir: (id, url) => void transcribeCaptureAudio(id, url) });
+      startCapturaV2();
       startCashErpWorker(); // Mobilink Cash: outbox de cobros/pagos hacia la ERP
       // Mobilink Cash: eventos de dominio hacia MC Central. Sin transporte
       // registrado no hace nada: la cola espera destino (fase 3).

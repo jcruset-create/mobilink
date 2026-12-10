@@ -1,5 +1,6 @@
 import { apiFetch } from "../modules/apiFetch";
 import { getAdminHeaders } from "../modules/adminHeaders";
+import { useAltaSegura } from "../modules/useAltaSegura";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -45,11 +46,11 @@ import MenuOtf from "./MenuOtf";
 import type { RoadsideAssistanceFile } from "../modules/roadsideAssistanceTypes";
 import RoadsideMap from "./RoadsideMap";
 import {
-  geocodeAddress,
   fetchKnownPlaces,
   updateKnownPlace,
   deleteKnownPlace,
   fetchAsistenciasContexto,
+  ErrorEnvioSeguimiento,
 } from "../modules/roadsideAssistanceApi";
 import { avisoTaller } from "../modules/tallerAsistencia";
 
@@ -102,12 +103,22 @@ import RuedasTyreControl from "./tyrecontrol/RuedasTyreControl";
 import { DRIVER_UI } from "../modules/driver/activo";
 import { llamarDriver } from "../modules/driver/llamar";
 import { porRevisar, resumenDe, type ResumenConductor } from "../modules/driver/resumen";
+import { AVISOS_PANEL } from "../modules/avisosWhatsapp/activo";
+import AvisosWhatsapp from "./avisos/AvisosWhatsapp";
 import MovimientosFurgonetaModal from "./MovimientosFurgonetaModal";
 import KilometrosDelRastro from "./KilometrosDelRastro";
 import ExpedienteAdministrativo from "./ExpedienteAdministrativo";
 import TyreControlVehiculo from "./TyreControlVehiculo";
 import SatisfactionSummaryCard from "./SatisfactionSummaryCard";
 import CorreoExpediente from "./CorreoExpediente";
+import { UbicacionPegada } from "./assist/UbicacionPegada";
+import { geocodificarAlta, NOMBRE_FUENTE, pisaCoordenadas } from "../modules/geocodificarAlta";
+import { ALTA_MOVIL_V2, guardadoAlAbrir, useCapturaAlta } from "../modules/capturaV2/useCapturaAlta";
+import { bloqueantes, ETIQUETAS as ETIQUETAS_CAPTURA, lineaObservacion, rellenoDesdeCaptura, seguimientoPideConfirmacion } from "../modules/capturaV2/campos";
+import { BloqueCaptura } from "./altaMovil/BloqueCaptura";
+import { InsigniaCampo, ResultadoIA } from "./altaMovil/ResultadoIA";
+import { useEsMovil, useTecladoAbierto } from "./altaMovil/pantalla";
+import { UBICACION_PEGADA } from "../modules/ubicacionPegadaApi";
 import SelectorSubcontrata, {
   guardarSubcontrata,
   SUBCONTRATA_VACIA,
@@ -277,7 +288,11 @@ function StatusStepper({ status, assistance }: { status: RoadsideAssistanceStatu
     );
   }
   const last = ROADSIDE_ASSISTANCE_STATUS_FLOW.length - 1;
+  // En el móvil no caben ocho rótulos («GestionadaAsignada» se montaban):
+  // allí van solo los círculos y, debajo, una línea con el paso actual.
+  const tsActual = stepTimestamp(status, assistance);
   return (
+    <div>
     <div className="flex items-start">
       {ROADSIDE_ASSISTANCE_STATUS_FLOW.map((st, i) => {
         const done = i < currentIndex;
@@ -301,13 +316,13 @@ function StatusStepper({ status, assistance }: { status: RoadsideAssistanceStatu
               </div>
               <div className={`h-0.5 flex-1 ${i === last ? "opacity-0" : i < currentIndex ? "bg-emerald-500" : "bg-slate-700"}`} />
             </div>
-            <span className={`mt-1 text-center text-[9px] leading-tight ${label}`}>
+            <span className={`mt-1 hidden text-center text-[9px] leading-tight sm:block ${label}`}>
               {STEP_LABELS[st] ?? ROADSIDE_ASSISTANCE_STATUS_LABELS[st]}
             </span>
             {(() => {
               const ts = stepTimestamp(st, assistance);
               return ts ? (
-                <span className={`text-center text-[9px] font-mono leading-tight ${done || current ? "text-slate-400" : "text-slate-600"}`}>
+                <span className={`hidden text-center text-[9px] font-mono leading-tight sm:block ${done || current ? "text-slate-400" : "text-slate-600"}`}>
                   {formatTime(ts)}
                 </span>
               ) : null;
@@ -315,6 +330,21 @@ function StatusStepper({ status, assistance }: { status: RoadsideAssistanceStatu
           </div>
         );
       })}
+    </div>
+    <div className="mt-1 text-center text-xs font-bold text-orange-300 sm:hidden" data-testid="paso-actual">
+      Paso {currentIndex + 1} de {last + 1} · {STEP_LABELS[status] ?? ROADSIDE_ASSISTANCE_STATUS_LABELS[status]}
+      {tsActual ? <span className="ml-1 font-mono font-normal text-slate-400">{formatTime(tsActual)}</span> : null}
+    </div>
+    </div>
+  );
+}
+
+/** De dónde salieron las coordenadas: se enseña siempre que se sabe. */
+function OrigenCoordenadas({ fuente }: { fuente: string | null }) {
+  if (!fuente) return null;
+  return (
+    <div className="-mt-1 text-[11px] font-semibold text-slate-400" data-testid="origen-coordenadas">
+      Origen de las coordenadas: <span className="text-slate-200">{fuente}</span>
     </div>
   );
 }
@@ -556,7 +586,9 @@ type Props = {
   // Devuelve la asistencia creada: hace falta su id para colgarle la
   // subcontratación, que se guarda en una llamada aparte.
   onCreate: (
-    draft: RoadsideAssistanceDraft
+    draft: RoadsideAssistanceDraft,
+    // Alta segura (A2): la clave de idempotencia de esta alta, si está activa.
+    opciones?: { claveIdempotencia?: string }
   ) => Promise<RoadsideAssistance | void>;
   onUpdate: (
     assistance: RoadsideAssistance,
@@ -666,7 +698,11 @@ export default function RoadsideAssistanceView({
   onStatusChange,
 }: Props) {
   const navigate = useNavigate();
-  const [draft, setDraft] = useState<RoadsideAssistanceDraft>(INITIAL_DRAFT);
+  // Alta móvil: si Safari se cerró a mitad de un alta, se recupera lo escrito.
+  const [altaMovilGuardada] = useState(guardadoAlAbrir);
+  const [draft, setDraft] = useState<RoadsideAssistanceDraft>(() =>
+    altaMovilGuardada?.form ? { ...INITIAL_DRAFT, ...altaMovilGuardada.form } : INITIAL_DRAFT
+  );
 
   /*
    * Los contactos del cliente elegido y su código de ERP.
@@ -750,6 +786,27 @@ export default function RoadsideAssistanceView({
   const [editDraft, setEditDraft] =
     useState<RoadsideAssistanceEditDraft>(INITIAL_EDIT_DRAFT);
   const [saving, setSaving] = useState(false);
+  /*
+   * Alta segura (A2). Solo actúa si el servidor la tiene activa; si no, el
+   * formulario es el de siempre. `enviandoAltaRef` corta la doble pulsación
+   * antes de que React llegue a pintar el botón desactivado.
+   */
+  const enviandoAltaRef = useRef(false);
+  const [avisoAlta, setAvisoAlta] = useState<{ texto: string; confirmarClaveNueva?: boolean } | null>(null);
+  const altaSegura = useAltaSegura<RoadsideAssistanceDraft>({
+    alRecuperar: (asistencia, alta) => {
+      setAvisoAlta({ texto: `La asistencia #${asistencia?.id} ya estaba creada: se ha recuperado sin duplicarla. Revisa en su ficha la subcontratación.` });
+      setDraft(INITIAL_DRAFT);
+      onRefresh();
+      void terminarAltaRecuperada(asistencia, alta).then((extra) => {
+        if (extra) setAvisoAlta((prev) => (prev ? { ...prev, texto: prev.texto + extra } : prev));
+      });
+    },
+    alRestaurar: (guardado) => {
+      setDraft((prev) => (JSON.stringify(prev) === JSON.stringify(INITIAL_DRAFT) ? guardado : prev));
+      setAvisoAlta({ texto: "Hay un alta sin confirmar y sus datos están en el formulario. Pulsa «Crear asistencia» para terminarla: si ya se creó, no se creará otra." });
+    },
+  });
   const [savingEdit, setSavingEdit] = useState(false);
   const [localError, setLocalError] = useState("");
   /**
@@ -841,6 +898,91 @@ export default function RoadsideAssistanceView({
     fetchKnownPlaces().then(setKnownPlaces).catch(() => {});
   }, []);
 
+  // De dónde salieron las coordenadas del alta y de la edición (se enseña bajo ellas).
+  const [fuenteUbicacion, setFuenteUbicacion] = useState<{ alta: string | null; edicion: string | null }>(() => ({
+    alta: altaMovilGuardada?.fuenteUbicacion ?? null, edicion: null,
+  }));
+
+  /*
+   * Alta móvil (C2) y captura WhatsApp encima (C3b). Solo con
+   * `VITE_ALTA_MOVIL_V2=1` y en pantalla de teléfono; si no, el alta es la de
+   * siempre. El formulario sigue siendo lo que se envía: la captura propone.
+   */
+  const esMovil = useEsMovil();
+  const modoMovil = ALTA_MOVIL_V2 && esMovil;
+  const capturaAlta = useCapturaAlta(modoMovil, altaSegura.activa);
+  const tecladoAbierto = useTecladoAbierto(modoMovil);
+  const [masDatos, setMasDatos] = useState(false);
+  const [aplicadosCaptura, setAplicadosCaptura] = useState<string[]>(() => altaMovilGuardada?.aplicados ?? []);
+  const [puestosCaptura, setPuestosCaptura] = useState<Record<string, string>>(() => altaMovilGuardada?.puestos ?? {});
+  const [seguimientoConfirmadoPara, setSeguimientoConfirmadoPara] = useState<string | null>(() => altaMovilGuardada?.seguimientoConfirmadoPara ?? null);
+  const draftRef = useRef(draft);
+  const aplicadosRef = useRef(aplicadosCaptura);
+  const puestosRef = useRef(puestosCaptura);
+  useEffect(() => {
+    draftRef.current = draft;
+    aplicadosRef.current = aplicadosCaptura;
+    puestosRef.current = puestosCaptura;
+  }, [draft, aplicadosCaptura, puestosCaptura]);
+
+  // Se guarda en este dispositivo mientras se escribe (se recupera al reabrir Safari).
+  const { guardar: guardarAltaMovil } = capturaAlta;
+  useEffect(() => {
+    if (!modoMovil) return;
+    const t = window.setTimeout(() => guardarAltaMovil({
+      form: draft, aplicados: aplicadosCaptura, puestos: puestosCaptura, fuenteUbicacion: fuenteUbicacion.alta, seguimientoConfirmadoPara,
+    }), 400);
+    return () => window.clearTimeout(t);
+  }, [modoMovil, draft, aplicadosCaptura, puestosCaptura, fuenteUbicacion.alta, seguimientoConfirmadoPara, guardarAltaMovil]);
+
+  // Lo que llega de la captura rellena lo vacío (nunca pisa lo escrito).
+  const datosCaptura = capturaAlta.detalle?.borrador.estado === "abierto" ? capturaAlta.detalle.borrador.datos : null;
+  const revisionCaptura = capturaAlta.detalle?.borrador.revision ?? null;
+  const telefonosOperador = capturaAlta.telefonos.map((t) => t.telefono);
+  const telefonosOperadorClave = telefonosOperador.join(",");
+  useEffect(() => {
+    if (!datosCaptura || revisionCaptura == null) return;
+    const ya = new Set(aplicadosRef.current);
+    const r = rellenoDesdeCaptura(draftRef.current, datosCaptura, telefonosOperadorClave ? telefonosOperadorClave.split(",") : [], ya, puestosRef.current);
+    // Lo que el formulario no tiene (neumático, carga, ADR…) se añade a las observaciones, una vez.
+    const lineas: string[] = [];
+    for (const [campo, dato] of Object.entries(datosCaptura)) {
+      if (ya.has(campo) || dato.estado === "discrepante") continue;
+      const l = lineaObservacion(campo, dato.valor);
+      if (l) { lineas.push(l); r.aplicados.push(campo); }
+    }
+    if (!r.aplicados.length) return;
+    setDraft((prev) => ({
+      ...prev,
+      ...r.cambios,
+      ...(lineas.length ? { notes: [prev.notes.trim(), ...lineas].filter(Boolean).join("\n") } : {}),
+    }));
+    setAplicadosCaptura((prev) => [...new Set([...prev, ...r.aplicados])]);
+    setPuestosCaptura((prev) => ({ ...prev, ...r.puestos }));
+    if (r.fuenteUbicacion) setFuenteUbicacion((f) => ({ ...f, alta: r.fuenteUbicacion }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- solo cuando cambia el borrador (revisión)
+  }, [revisionCaptura, telefonosOperadorClave]);
+
+  // El alta ya se creó (también si se recuperó tras perder la conexión): se olvida lo guardado.
+  const borradorConvertido = capturaAlta.detalle?.borrador.estado === "convertido";
+  const { terminado: terminarCaptura } = capturaAlta;
+  useEffect(() => {
+    if (borradorConvertido && JSON.stringify(draftRef.current) === JSON.stringify(INITIAL_DRAFT)) terminarCaptura();
+  }, [borradorConvertido, terminarCaptura]);
+
+  const distintosCaptura = datosCaptura
+    ? rellenoDesdeCaptura(draft, datosCaptura, telefonosOperador, new Set(aplicadosCaptura), puestosCaptura).distintos
+    : [];
+  const bloqueosCaptura = datosCaptura ? bloqueantes(datosCaptura) : [];
+  const confirmarSeguimiento = modoMovil && seguimientoPideConfirmacion(draft, new Set(aplicadosCaptura), seguimientoConfirmadoPara);
+  /** Insignia del campo (recibido, IA, confirmado…) junto a su etiqueta, solo con captura. */
+  const insignia = (campo: string) =>
+    modoMovil && datosCaptura?.[campo] ? <span className="ml-1 align-middle"><InsigniaCampo campo={datosCaptura[campo]} /></span> : null;
+  /** Orden de los bloques en el móvil (en escritorio, el de siempre). */
+  const ORDEN = ["order-0", "order-1", "order-2", "order-3", "order-4", "order-5", "order-6", "order-7", "order-8", "order-9", "order-10", "order-11", "order-12"];
+  const o = (n: number) => (modoMovil ? ORDEN[n] : "");
+  const oculto = (n: number) => (modoMovil ? `${ORDEN[n]} ${masDatos ? "" : "hidden"}` : "");
+
   function applyKnownPlaceToDraft(placeId: string, edit: boolean) {
     const place = knownPlaces.find((p) => String(p.id) === placeId);
     if (!place) return;
@@ -851,6 +993,7 @@ export default function RoadsideAssistanceView({
     };
     if (edit) setEditDraft((prev) => ({ ...prev, ...patch }));
     else setDraft((prev) => ({ ...prev, ...patch }));
+    setFuenteUbicacion((f) => ({ ...f, [edit ? "edicion" : "alta"]: `lugar conocido «${place.nombre}»` }));
   }
   const [whatsappCaptureId, setWhatsappCaptureId] = useState<number | null>(null);
 
@@ -1235,7 +1378,30 @@ export default function RoadsideAssistanceView({
     }
   }
 
-  async function handleCreate() {
+  /**
+   * Alta recuperada tras perder la respuesta, en modo legado (sin outbox): el
+   * WhatsApp de seguimiento lo manda el panel, y no llegó a mandarlo. Solo se
+   * manda si el servidor lo reserva para esta clave (una vez por alta).
+   */
+  async function terminarAltaRecuperada(
+    asistencia: { id: number; customerPhone?: unknown; avisoSeguimiento?: unknown },
+    alta: { clave: string; draft: RoadsideAssistanceDraft },
+  ): Promise<string> {
+    if (!alta.draft.sendTrackingWhatsapp || !asistencia.customerPhone || asistencia.avisoSeguimiento) return "";
+    if (!(await altaSegura.reclamarSeguimiento(alta.clave))) return "";
+    try {
+      await onSendTrackingWhatsapp(asistencia as unknown as RoadsideAssistance);
+      return " Se ha enviado el WhatsApp de seguimiento.";
+    } catch (e) {
+      // Sin reintento automático: el permiso ya se usó y un reenvío a ciegas podría duplicarlo.
+      return e instanceof ErrorEnvioSeguimiento && e.incierto
+        ? " No sabemos si el WhatsApp de seguimiento ha salido: mira su estado en la ficha antes de reenviarlo."
+        : " No se pudo enviar el WhatsApp de seguimiento: envíalo desde la ficha.";
+    }
+  }
+
+  async function handleCreate(confirmarClaveNueva = false) {
+    if (enviandoAltaRef.current) return;
     setLocalError("");
 
     const hasCustomer =
@@ -1246,10 +1412,55 @@ export default function RoadsideAssistanceView({
       return;
     }
 
+    if (modoMovil && bloqueosCaptura.length) {
+      setLocalError(`Revisa ${bloqueosCaptura.map((k) => ETIQUETAS_CAPTURA[k] ?? k).join(", ")} antes de crear la asistencia.`);
+      return;
+    }
+    if (confirmarSeguimiento) {
+      setLocalError("Confirma a qué teléfono va el seguimiento por WhatsApp (lo ha sacado la captura) o desmárcalo.");
+      return;
+    }
+
+    enviandoAltaRef.current = true;
     setSaving(true);
+    setAvisoAlta(null);
+
+    // Con captura (C3b): el alta va con la clave del borrador y lo vincula en la
+    // MISMA transacción (mensajes, fotos y notas pasan a la asistencia).
+    let conCaptura: { borradorId: string; claveAlta: string } | null = null;
 
     try {
-      const creada = await onCreate(draft);
+      if (modoMovil && capturaAlta.disponible && capturaAlta.borradorId && altaSegura.activa) {
+        conCaptura = await capturaAlta.prepararAlta();
+      }
+      let creada: RoadsideAssistance | void;
+      if (altaSegura.activa) {
+        const paraEnviar = conCaptura ? ({ ...draft, borradorCapturaId: conCaptura.borradorId } as RoadsideAssistanceDraft) : draft;
+        const r = await altaSegura.crear(
+          paraEnviar,
+          (d, clave) => onCreate(d, { claveIdempotencia: clave }),
+          { confirmarClaveNueva, clave: conCaptura?.claveAlta }
+        );
+        if (r.tipo === "creada") {
+          creada = r.asistencia as unknown as RoadsideAssistance;
+          if (r.recuperada) {
+            onRefresh();
+            const extra = await terminarAltaRecuperada(r.asistencia, { clave: r.clave, draft: r.draft });
+            setAvisoAlta({ texto: `La asistencia #${r.asistencia?.id} se había creado aunque no llegó la respuesta: se ha recuperado sin duplicarla.${extra}` });
+          }
+        } else {
+          // Incierta, en conflicto o rechazada: los datos se quedan en el formulario.
+          // Rechazada (no se creó nada): el borrador vuelve a poder editarse. Incierta:
+          // se queda «enviando» hasta saber si se creó; nunca se da por no creada.
+          if (r.tipo === "rechazada" && conCaptura) void capturaAlta.volverAEditar();
+          if (r.tipo === "conflicto") onRefresh();
+          if (r.tipo === "rechazada" || r.tipo === "conflicto") setLocalError(r.mensaje);
+          else setAvisoAlta({ texto: r.mensaje, confirmarClaveNueva: r.tipo === "clave_caducada" });
+          return;
+        }
+      } else {
+        creada = await onCreate(draft);
+      }
       // Si falla solo la subcontratación, la asistencia ya está creada: se avisa
       // pero no se pierde el alta ni se reintenta a ciegas.
       if (creada && subcontrata.proveedorId) {
@@ -1263,8 +1474,25 @@ export default function RoadsideAssistanceView({
           );
         }
       }
+      // El seguimiento por WhatsApp falló después de tener permiso para enviarlo:
+      // no se reintenta solo (podría duplicarse); se dice claro qué hacer.
+      const fallo = creada ? (creada as { seguimientoFallido?: string }).seguimientoFallido : undefined;
+      if (creada && fallo) {
+        setAvisoCola(
+          fallo === "incierto"
+            ? `Asistencia #${creada.id} creada. No sabemos si el WhatsApp de seguimiento ha salido: mira su estado en la ficha antes de reenviarlo.`
+            : `Asistencia #${creada.id} creada, pero el WhatsApp de seguimiento NO se ha enviado: envíalo desde la ficha («Enviar WhatsApp»).`
+        );
+      }
       setDraft(INITIAL_DRAFT);
       setSubcontrata(SUBCONTRATA_VACIA);
+      if (modoMovil) {
+        capturaAlta.terminado();
+        setAplicadosCaptura([]);
+        setPuestosCaptura({});
+        setSeguimientoConfirmadoPara(null);
+        setFuenteUbicacion((f) => ({ ...f, alta: null }));
+      }
       setPanelTab("activas");
     } catch (createError) {
       setLocalError(
@@ -1273,6 +1501,7 @@ export default function RoadsideAssistanceView({
           : "No se pudo crear la asistencia."
       );
     } finally {
+      enviandoAltaRef.current = false;
       setSaving(false);
     }
   }
@@ -1549,20 +1778,27 @@ export default function RoadsideAssistanceView({
   }
 
   async function handleGeocodeCreate() {
-    const query = draft.googleMapsUrl.trim() || draft.address.trim();
-    if (!query) {
+    if (!draft.googleMapsUrl.trim() && !draft.address.trim()) {
       setGeocodeCreateError("Indica una dirección o un enlace de Google Maps primero.");
       return;
     }
     setGeocodingCreate(true);
     setGeocodeCreateError("");
     try {
-      const result = await geocodeAddress(query);
+      // El mismo lector que la ubicación pegada: un enlace corto ya no se busca como dirección.
+      const result = await geocodificarAlta(draft.googleMapsUrl, draft.address);
+      if (
+        pisaCoordenadas(draft.latitude, draft.longitude, result) &&
+        !window.confirm(`Ya hay unas coordenadas distintas. ¿Cambiarlas por las de ${NOMBRE_FUENTE[result.fuente]}?`)
+      ) {
+        return;
+      }
       setDraft((prev) => ({
         ...prev,
         latitude: String(result.lat),
         longitude: String(result.lng),
       }));
+      setFuenteUbicacion((f) => ({ ...f, alta: NOMBRE_FUENTE[result.fuente] }));
     } catch (geoError) {
       setGeocodeCreateError(
         geoError instanceof Error ? geoError.message : "Error geocodificando"
@@ -1573,20 +1809,27 @@ export default function RoadsideAssistanceView({
   }
 
   async function handleGeocodeEdit() {
-    const query = editDraft.googleMapsUrl.trim() || editDraft.address.trim();
-    if (!query) {
+    if (!editDraft.googleMapsUrl.trim() && !editDraft.address.trim()) {
       setGeocodeEditError("Indica una dirección o un enlace de Google Maps primero.");
       return;
     }
     setGeocodingEdit(true);
     setGeocodeEditError("");
     try {
-      const result = await geocodeAddress(query);
+      // El mismo lector que la ubicación pegada: un enlace corto ya no se busca como dirección.
+      const result = await geocodificarAlta(editDraft.googleMapsUrl, editDraft.address);
+      if (
+        pisaCoordenadas(editDraft.latitude, editDraft.longitude, result) &&
+        !window.confirm(`Ya hay unas coordenadas distintas. ¿Cambiarlas por las de ${NOMBRE_FUENTE[result.fuente]}?`)
+      ) {
+        return;
+      }
       setEditDraft((prev) => ({
         ...prev,
         latitude: String(result.lat),
         longitude: String(result.lng),
       }));
+      setFuenteUbicacion((f) => ({ ...f, edicion: NOMBRE_FUENTE[result.fuente] }));
     } catch (geoError) {
       setGeocodeEditError(
         geoError instanceof Error ? geoError.message : "Error geocodificando"
@@ -1820,7 +2063,7 @@ export default function RoadsideAssistanceView({
 
       {/* ── Columna principal ── */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/95 px-4 py-2.5 backdrop-blur">
+        <header className={`sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/95 px-4 backdrop-blur ${modoMovil ? "py-1.5" : "py-2.5"}`}>
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -1831,7 +2074,7 @@ export default function RoadsideAssistanceView({
               <Menu className="h-5 w-5" />
             </button>
             <div className="flex items-center justify-center px-1">
-              <img src="/logo_horizontal.png" alt="Mobilink Assist" className="h-9 md:h-12" />
+              <img src="/logo_horizontal.png" alt="Mobilink Assist" className={modoMovil ? "h-7" : "h-9 md:h-12"} />
             </div>
             <div className="min-w-0">
               <h1 className="truncate text-sm font-bold md:text-base">{tabTitle}</h1>
@@ -1856,10 +2099,10 @@ export default function RoadsideAssistanceView({
           </div>
         </header>
 
-        <main className="flex-1 space-y-4 overflow-auto p-4">
+        <main className={`flex-1 space-y-4 overflow-auto ${modoMovil ? "p-3" : "p-4"}`}>
           {/* Los cuadros SON las pestañas de estado: en móvil no caben ocho
               pestañas de texto, así que no se duplica la navegación. */}
-          <section role="tablist" aria-label="Filtrar por estado" className="grid grid-cols-4 gap-2 sm:grid-cols-8">
+          <section role="tablist" aria-label="Filtrar por estado" className={`grid grid-cols-4 gap-2 sm:grid-cols-8 ${modoMovil && panelTab === "nueva" ? "hidden" : ""}`}>
             {statusCounts.map(({ status, count }) => {
               const activo = estadoFiltro === status && panelTab === "activas";
               return (
@@ -1999,6 +2242,19 @@ export default function RoadsideAssistanceView({
             </div>
           )}
 
+          {avisoAlta && panelTab !== "nueva" && (
+            <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-sm font-semibold text-amber-200">
+              <span>{avisoAlta.texto}</span>
+              <button
+                type="button"
+                onClick={() => setAvisoAlta(null)}
+                className="shrink-0 rounded-lg border border-slate-600 px-2.5 py-1 text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                Entendido
+              </button>
+            </div>
+          )}
+
           {avisoCola && panelTab !== "nueva" && (
             <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-sm font-semibold text-amber-200">
               <span>{avisoCola}</span>
@@ -2030,8 +2286,8 @@ export default function RoadsideAssistanceView({
         <div className="space-y-5">
           {panelTab === "nueva" && (
           <div className="mx-auto w-full max-w-3xl">
-          <section className="rounded-xl border border-slate-700 bg-slate-800 p-4 shadow-sm">
-            <div className="mb-4 flex items-center justify-between">
+          <section className={`rounded-xl border border-slate-700 bg-slate-800 shadow-sm ${modoMovil ? `alta-movil p-3 ${tecladoAbierto ? "" : "pb-28"}` : "p-4"}`} data-testid="formulario-alta">
+            <div className={modoMovil ? "hidden" : "mb-4 flex items-center justify-between"}>
               <h2 className="text-sm font-bold uppercase tracking-wide text-slate-300">
                 Nueva asistencia
               </h2>
@@ -2055,12 +2311,40 @@ export default function RoadsideAssistanceView({
               </div>
             )}
 
-            <div className="space-y-3">
+            <div className={modoMovil ? "flex flex-col gap-3" : "space-y-3"}>
+              {modoMovil && capturaAlta.disponible && (
+                <div className={o(0)}><BloqueCaptura c={capturaAlta} /></div>
+              )}
+              {modoMovil && capturaAlta.disponible && (
+                <div className={o(1)}><ResultadoIA c={capturaAlta} distintos={distintosCaptura} /></div>
+              )}
+              {modoMovil && (
+                <button
+                  type="button"
+                  onClick={() => setMasDatos((x) => !x)}
+                  className={`${o(7)} flex min-h-11 items-center justify-between rounded-lg border border-slate-700 bg-slate-900/60 px-3 text-sm font-bold text-slate-200`}
+                  aria-expanded={masDatos}
+                  data-testid="mas-datos"
+                >
+                  <span>Más datos: subcontratación, observaciones{draft.backoffice ? ", Back Office ✓" : ""}</span>
+                  <span className="text-slate-400">{masDatos ? "Ocultar" : "Ver"}</span>
+                </button>
+              )}
+              {modoMovil && (
+                <button
+                  type="button"
+                  onClick={() => setShowNewBackoffice(true)}
+                  className={`${oculto(8)} inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 text-sm font-bold text-indigo-300`}
+                >
+                  <Briefcase className="h-4 w-4" />
+                  {draft.backoffice ? "Back Office ✓" : "Back Office"}
+                </button>
+              )}
               {/* ── Quién SOLICITA la asistencia ── */}
-              <div className="text-[11px] font-black uppercase tracking-wide text-slate-500">
+              <div className={`${o(2)} text-[11px] font-black uppercase tracking-wide text-slate-500`}>
                 Solicitante de la asistencia
               </div>
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className={`${o(2)} grid gap-3 md:grid-cols-2`}>
                 <div className="block">
                   <BuscadorCliente
                     valor={draft.solicitanteEmpresa}
@@ -2092,7 +2376,7 @@ export default function RoadsideAssistanceView({
                 </div>
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
-                    Persona que solicita
+                    Persona que solicita{insignia("solicitanteNombre")}
                   </span>
                   {/* Con varios contactos en la ficha, un desplegable: Encatrans
                       tiene a Ricart y a quien llame el sábado. Con uno o
@@ -2131,13 +2415,13 @@ export default function RoadsideAssistanceView({
                   )}
                 </label>
               </div>
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className={`${o(2)} grid gap-3 md:grid-cols-2`}>
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
-                    Teléfono del solicitante
+                    Teléfono del solicitante{insignia("solicitanteTelefono")}
                   </span>
                   <input
-                    value={draft.solicitanteTelefono}
+                    value={draft.solicitanteTelefono} type="tel" inputMode="tel" autoComplete="off"
                     onChange={(event) =>
                       setDraft((prev) => ({ ...prev, solicitanteTelefono: event.target.value }))
                     }
@@ -2146,7 +2430,7 @@ export default function RoadsideAssistanceView({
                 </label>
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
-                    Autorización o cita
+                    Autorización o cita{insignia("referencia")}
                   </span>
                   <input
                     value={draft.solicitanteAutorizacion}
@@ -2159,7 +2443,7 @@ export default function RoadsideAssistanceView({
                 </label>
               </div>
 
-              <label className="flex items-center gap-3 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2">
+              <label className={`${o(2)} flex items-center gap-3 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2`}>
                 <input
                   type="checkbox"
                   onChange={(event) => {
@@ -2181,13 +2465,13 @@ export default function RoadsideAssistanceView({
               </label>
 
               {/* ── A quién se REALIZA el servicio ── */}
-              <div className="pt-1 text-[11px] font-black uppercase tracking-wide text-slate-500">
+              <div className={`${o(2)} pt-1 text-[11px] font-black uppercase tracking-wide text-slate-500`}>
                 Servicio a realizar
               </div>
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className={`${o(2)} grid gap-3 md:grid-cols-2`}>
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
-                    Cliente (empresa del servicio)
+                    Cliente (empresa del servicio){insignia("customerName")}
                   </span>
                   <input
                     value={draft.customerName}
@@ -2203,10 +2487,10 @@ export default function RoadsideAssistanceView({
 
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
-                    Telefono WhatsApp (conductor)
+                    Telefono WhatsApp (conductor){insignia("conductorTelefono")}
                   </span>
                   <input
-                    value={draft.customerPhone}
+                    value={draft.customerPhone} type="tel" inputMode="tel" autoComplete="off"
                     onChange={(event) =>
                       setDraft((prev) => ({
                         ...prev,
@@ -2218,9 +2502,9 @@ export default function RoadsideAssistanceView({
                 </label>
               </div>
 
-              <label className="block">
+              <label className={`${o(2)} block`}>
                 <span className="mb-1 block text-xs font-semibold text-slate-400">
-                  Conductor{" "}
+                  Conductor{" "}{insignia("conductorNombre")}
                   <span className="font-normal text-slate-400">(opcional · la IA puede rellenarlo)</span>
                 </span>
                 <input
@@ -2236,7 +2520,7 @@ export default function RoadsideAssistanceView({
                 />
               </label>
 
-              <label className="flex items-center gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2">
+              <label className={`${o(6)} flex items-center gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2`}>
                 <input
                   type="checkbox"
                   checked={draft.sendTrackingWhatsapp}
@@ -2252,9 +2536,22 @@ export default function RoadsideAssistanceView({
                   Enviar WhatsApp con enlace privado al crear
                 </span>
               </label>
+              {confirmarSeguimiento && (
+                <label className={`${o(6)} flex items-start gap-3 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2`} data-testid="confirmar-seguimiento">
+                  <input
+                    type="checkbox"
+                    className="mt-1 h-5 w-5 accent-amber-500"
+                    checked={false}
+                    onChange={(e) => { if (e.target.checked) setSeguimientoConfirmadoPara(draft.customerPhone); }}
+                  />
+                  <span className="text-sm font-bold text-amber-200">
+                    El teléfono {draft.customerPhone} lo ha sacado la captura. Confirmo que el seguimiento va a ese número (conductor).
+                  </span>
+                </label>
+              )}
 
               {knownPlaces.length > 0 && (
-                <label className="block">
+                <label className={`${o(4)} block`}>
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
                     📍 Lugar conocido{" "}
                     <span className="font-normal text-slate-400">(parking, base de cliente…)</span>
@@ -2274,9 +2571,13 @@ export default function RoadsideAssistanceView({
                 </label>
               )}
 
-              <label className="block">
+              {UBICACION_PEGADA && (
+                <div className={o(4)}><UbicacionPegada actual={draft} onAplicar={(c, origen) => { setDraft((prev) => ({ ...prev, ...c })); if (origen && (c.latitude || c.longitude)) setFuenteUbicacion((f) => ({ ...f, alta: origen })); }} /></div>
+              )}
+
+              <label className={`${o(4)} block`}>
                 <span className="mb-1 block text-xs font-semibold text-slate-400">
-                  Direccion{" "}
+                  Direccion{" "}{insignia("ubicacion")}
                   <span className="font-normal text-slate-400">(opcional · se puede recibir por WhatsApp)</span>
                 </span>
                 <input
@@ -2291,12 +2592,12 @@ export default function RoadsideAssistanceView({
                 />
               </label>
 
-              <label className="block">
+              <label className={`${o(4)} block`}>
                 <span className="mb-1 block text-xs font-semibold text-slate-400">
                   Enlace Google Maps
                 </span>
                 <input
-                  value={draft.googleMapsUrl}
+                  value={draft.googleMapsUrl} type="url" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false}
                   onChange={(event) =>
                     setDraft((prev) => ({
                       ...prev,
@@ -2307,7 +2608,7 @@ export default function RoadsideAssistanceView({
                 />
               </label>
 
-              <div className="grid gap-2 md:grid-cols-2">
+              <div className={`${o(4)} grid gap-2 md:grid-cols-2`}>
                 <button
                   type="button"
                   onClick={handleGeocodeCreate}
@@ -2327,18 +2628,18 @@ export default function RoadsideAssistanceView({
                 </button>
               </div>
               {geocodeCreateError && (
-                <div className="text-xs font-bold text-red-400">{geocodeCreateError}</div>
+                <div className={`${o(4)} text-xs font-bold text-red-400`}>{geocodeCreateError}</div>
               )}
 
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className={`${o(4)} grid gap-3 md:grid-cols-2`}>
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
                     Latitud
                   </span>
                   <input
-                    value={draft.latitude}
+                    value={draft.latitude} autoCorrect="off" spellCheck={false}
                     onChange={(event) =>
-                      setDraft((prev) => ({ ...prev, latitude: event.target.value }))
+                      { setDraft((prev) => ({ ...prev, latitude: event.target.value })); setFuenteUbicacion((f) => ({ ...f, alta: "escritas a mano" })); }
                     }
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40"
                   />
@@ -2349,22 +2650,23 @@ export default function RoadsideAssistanceView({
                     Longitud
                   </span>
                   <input
-                    value={draft.longitude}
+                    value={draft.longitude} autoCorrect="off" spellCheck={false}
                     onChange={(event) =>
-                      setDraft((prev) => ({ ...prev, longitude: event.target.value }))
+                      { setDraft((prev) => ({ ...prev, longitude: event.target.value })); setFuenteUbicacion((f) => ({ ...f, alta: "escritas a mano" })); }
                     }
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40"
                   />
                 </label>
               </div>
+              <div className={o(4)}><OrigenCoordenadas fuente={draft.latitude.trim() || draft.longitude.trim() ? fuenteUbicacion.alta : null} /></div>
 
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className={`${o(3)} grid gap-3 md:grid-cols-2`}>
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
-                    Matricula camión
+                    Matricula camión{insignia("plate")}
                   </span>
                   <input
-                    value={draft.plate}
+                    value={draft.plate} autoCapitalize="characters" autoCorrect="off" spellCheck={false}
                     onChange={(event) =>
                       setDraft((prev) => ({
                         ...prev,
@@ -2377,10 +2679,10 @@ export default function RoadsideAssistanceView({
 
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
-                    Matrícula remolque
+                    Matrícula remolque{insignia("plateRemolque")}
                   </span>
                   <input
-                    value={draft.plateRemolque}
+                    value={draft.plateRemolque} autoCapitalize="characters" autoCorrect="off" spellCheck={false}
                     onChange={(event) =>
                       setDraft((prev) => ({
                         ...prev,
@@ -2431,7 +2733,7 @@ export default function RoadsideAssistanceView({
 
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
-                    Vehiculo
+                    Vehiculo{insignia("vehicleDescription")}
                   </span>
                   <input
                     value={draft.vehicleDescription}
@@ -2446,7 +2748,7 @@ export default function RoadsideAssistanceView({
                 </label>
               </div>
 
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className={`${o(5)} grid gap-3 md:grid-cols-2`}>
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
                     Operario
@@ -2497,7 +2799,7 @@ export default function RoadsideAssistanceView({
               </div>
 
               {webfleetVehicles.length > 0 && (
-                <label className="block">
+                <label className={`${o(5)} block`}>
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
                     Furgoneta Webfleet
                   </span>
@@ -2521,7 +2823,7 @@ export default function RoadsideAssistanceView({
                 </label>
               )}
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className={`${o(3)} grid grid-cols-2 gap-2`}>
                 {(["normal", "urgente"] as const).map((priority) => (
                   <button
                     key={priority}
@@ -2543,9 +2845,9 @@ export default function RoadsideAssistanceView({
                 ))}
               </div>
 
-              <label className="block">
+              <label className={`${o(3)} block`}>
                 <span className="mb-1 block text-xs font-semibold text-slate-400">
-                  Descripción de la avería
+                  Descripción de la avería{insignia("descripcionAveria")}
                 </span>
                 <textarea
                   value={draft.descripcionAveria}
@@ -2557,9 +2859,9 @@ export default function RoadsideAssistanceView({
                 />
               </label>
 
-              <label className="block">
+              <label className={`${o(3)} block`}>
                 <span className="mb-1 block text-xs font-semibold text-slate-400">
-                  Trabajos a realizar (instrucciones para el técnico)
+                  Trabajos a realizar (instrucciones para el técnico){insignia("trabajosARealizar")}
                 </span>
                 <textarea
                   value={draft.trabajosARealizar}
@@ -2571,7 +2873,7 @@ export default function RoadsideAssistanceView({
                 />
               </label>
 
-              <div className="rounded-lg border border-slate-700 bg-slate-900/50 p-3">
+              <div className={`${oculto(8)} rounded-lg border border-slate-700 bg-slate-900/50 p-3`}>
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <span className="text-xs font-bold uppercase tracking-wide text-slate-300">
                     Subcontratación (opcional)
@@ -2583,7 +2885,7 @@ export default function RoadsideAssistanceView({
                 <SelectorSubcontrata valor={subcontrata} onChange={setSubcontrata} />
               </div>
 
-              <label className="block">
+              <label className={`${oculto(8)} block`}>
                 <span className="mb-1 block text-xs font-semibold text-slate-400">
                   Observaciones
                 </span>
@@ -2600,21 +2902,69 @@ export default function RoadsideAssistanceView({
                 />
               </label>
 
-              {(localError || error) && (
-                <div className="rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-2 text-sm font-semibold text-red-300">
+              {(localError || error) && !modoMovil && (
+                <div className={`${o(9)} rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-2 text-sm font-semibold text-red-300`}>
                   {localError || error}
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleCreate}
-                disabled={saving}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-orange-600 px-4 py-3 text-sm font-bold text-white hover:bg-orange-500 disabled:opacity-60"
+              {avisoAlta && (
+                <div className={`${o(9)} space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm font-semibold text-amber-200`}>
+                  <p>{avisoAlta.texto}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {avisoAlta.confirmarClaveNueva && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCreate(true)}
+                        className="rounded-lg border border-amber-500/60 px-3 py-2 text-xs font-bold text-amber-100"
+                      >
+                        No está en la lista: crearla
+                      </button>
+                    )}
+                    {altaSegura.pendiente && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void altaSegura.descartar().then((r) => setAvisoAlta(r.ok ? null : { texto: r.mensaje }))
+                        }
+                        className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-bold text-slate-300"
+                      >
+                        Descartar alta pendiente
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div
+                className={
+                  modoMovil
+                    ? `${o(12)} ${tecladoAbierto ? "-mx-3" : "fixed inset-x-0 bottom-0 z-30 shadow-[0_-4px_12px_rgba(0,0,0,0.35)]"} border-t border-slate-700 bg-slate-800/95 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur`
+                    : ""
+                }
+                data-testid="barra-crear"
               >
-                <Plus className="h-4 w-4" />
-                {saving ? "Guardando..." : "Crear asistencia"}
-              </button>
+                {modoMovil && (localError || error) && (
+                  <div className="mb-1.5 max-h-24 overflow-y-auto rounded-lg border border-red-500/40 bg-red-500/15 px-2 py-1.5 text-xs font-bold text-red-200" role="alert" data-testid="error-alta">
+                    {localError || error}
+                  </div>
+                )}
+                {modoMovil && bloqueosCaptura.length > 0 && (
+                  <div className="mb-1 text-center text-xs font-bold text-red-300">
+                    Revisa {bloqueosCaptura.map((k) => ETIQUETAS_CAPTURA[k] ?? k).join(", ")} antes de crear.
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleCreate()}
+                  disabled={saving || (modoMovil && bloqueosCaptura.length > 0)}
+                  className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-orange-600 px-4 py-3 text-sm font-bold text-white hover:bg-orange-500 disabled:opacity-60"
+                  data-testid="crear-asistencia"
+                >
+                  <Plus className="h-4 w-4" />
+                  {saving ? "Guardando..." : "Crear asistencia"}
+                </button>
+              </div>
             </div>
           </section>
           </div>
@@ -2986,17 +3336,22 @@ export default function RoadsideAssistanceView({
                         </div>
                       </div>
 
-                      <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-300">
-                        WhatsApp seguimiento:{" "}
-                        {assistance.trackingWhatsappSentAtMs
-                          ? `enviado ${formatTime(
-                              assistance.trackingWhatsappSentAtMs
-                            )}`
-                          : "pendiente"}
-                        {assistance.trackingWhatsappSentAtMs && (
-                          <span className="ml-2">{renderWaStatus(assistance.waStatus, assistance.waStatusAtMs)}</span>
-                        )}
-                      </div>
+                      {/* A3: el estado real de los avisos (con VITE_AVISOS_PANEL=1). */}
+                      {AVISOS_PANEL ? (
+                        <AvisosWhatsapp asistencia={assistance} onReenviar={() => onSendTrackingWhatsapp(assistance)} />
+                      ) : (
+                        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-300">
+                          WhatsApp seguimiento:{" "}
+                          {assistance.trackingWhatsappSentAtMs
+                            ? `enviado ${formatTime(
+                                assistance.trackingWhatsappSentAtMs
+                              )}`
+                            : "pendiente"}
+                          {assistance.trackingWhatsappSentAtMs && (
+                            <span className="ml-2">{renderWaStatus(assistance.waStatus, assistance.waStatusAtMs)}</span>
+                          )}
+                        </div>
+                      )}
 
                       {/*
                         Avería, trabajos y fotos: lo que hasta ahora solo se
@@ -3850,11 +4205,13 @@ export default function RoadsideAssistanceView({
                   <input
                     value={editDraft.latitude}
                     onChange={(event) =>
+                    {
                       setEditDraft((prev) => ({
                         ...prev,
                         latitude: event.target.value,
-                      }))
-                    }
+                      }));
+                      setFuenteUbicacion((f) => ({ ...f, edicion: "escritas a mano" }));
+                    }}
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40"
                   />
                 </label>
@@ -3866,14 +4223,19 @@ export default function RoadsideAssistanceView({
                   <input
                     value={editDraft.longitude}
                     onChange={(event) =>
+                    {
                       setEditDraft((prev) => ({
                         ...prev,
                         longitude: event.target.value,
-                      }))
-                    }
+                      }));
+                      setFuenteUbicacion((f) => ({ ...f, edicion: "escritas a mano" }));
+                    }}
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40"
                   />
                 </label>
+                <div className="md:col-span-2">
+                  <OrigenCoordenadas fuente={editDraft.latitude.trim() || editDraft.longitude.trim() ? fuenteUbicacion.edicion : null} />
+                </div>
 
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
@@ -4672,6 +5034,7 @@ export default function RoadsideAssistanceView({
           }
           onClose={() => setMapPickerTarget(null)}
           onPick={(lat, lng, direccion) => {
+            setFuenteUbicacion((f) => ({ ...f, [mapPickerTarget === "create" ? "alta" : "edicion"]: "marcada en el mapa" }));
             if (mapPickerTarget === "create") {
               setDraft((prev) => ({
                 ...prev,

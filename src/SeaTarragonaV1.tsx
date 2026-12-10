@@ -5123,7 +5123,7 @@ if (view === "whatsapp_inbox" && canView("whatsapp_inbox")) {
   return (
     <WhatsAppInboxView
       onBack={() => setView("operativo")}
-      onCreateAssistance={(extracted, fromPhone) => {
+      onCreateAssistance={(extracted, fromPhone, claveAlta) => {
         const draft: import("./modules/roadsideAssistanceTypes").RoadsideAssistanceDraft = {
           solicitanteEmpresa: extracted.empresaSolicitante ?? "",
           // Lo que llega de un WhatsApp es texto, no una ficha: sin enlace.
@@ -5163,7 +5163,17 @@ if (view === "whatsapp_inbox" && canView("whatsapp_inbox")) {
           ].filter(Boolean).join("\n"),
           sendTrackingWhatsapp: Boolean(extracted.telefonoWhatsapp ?? fromPhone),
         };
-        void roadside.createRoadsideAssistance(draft).then(() => {
+        // Clave estable por borrador: dos pulsaciones (o dos pestañas) no crean dos.
+        void roadside.createRoadsideAssistance(draft, { claveIdempotencia: claveAlta }).then(() => {
+          setView("asistencias");
+          void roadside.reloadRoadsideAssistancesFromBackend();
+        }).catch((e: unknown) => {
+          // Antes el error se perdía en silencio. Puede que se haya creado
+          // (corte de red): se mira la lista antes de repetir, no se reintenta solo.
+          window.alert(
+            `No se ha podido confirmar el alta desde la bandeja (${e instanceof Error ? e.message : "error"}). ` +
+            "Revisa Asistencias antes de repetir: volver a pulsar no la duplica."
+          );
           setView("asistencias");
           void roadside.reloadRoadsideAssistancesFromBackend();
         });

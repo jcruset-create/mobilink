@@ -407,27 +407,135 @@ export async function deleteRoadsideOperatorCodeInBackend(techName: string) {
   return (await response.json()) as RoadsideOperatorCode;
 }
 
+/** El servidor contestó al alta con un error: lleva el código y el cuerpo. */
+export class ErrorAltaHttp extends Error {
+  status: number;
+  cuerpo: Record<string, unknown> | null;
+  constructor(status: number, cuerpo: Record<string, unknown> | null) {
+    super(typeof cuerpo?.error === "string" && cuerpo.error ? cuerpo.error : "No se pudo crear la asistencia.");
+    this.status = status;
+    this.cuerpo = cuerpo;
+  }
+}
+
 export async function createRoadsideAssistanceInBackend(
-  draft: RoadsideAssistanceDraft & { workshopId?: string | null }
+  draft: RoadsideAssistanceDraft & { workshopId?: string | null },
+  opciones: { claveIdempotencia?: string } = {}
 ) {
-  const response = await fetchWithTimeout(`${API_BASE}/api/roadside-assistances`, {
-    method: "POST",
-    headers: getAdminHeaders({
-      "Content-Type": "application/json",
-    }),
-    body: JSON.stringify({
-      ...draft,
-      latitude: draft.latitude.trim() ? Number(draft.latitude) : null,
-      longitude: draft.longitude.trim() ? Number(draft.longitude) : null,
-    }),
-  });
+  const extra: Record<string, string> = { "Content-Type": "application/json" };
+  // Alta segura (A2): la misma clave en todos los reintentos de esta alta.
+  if (opciones.claveIdempotencia) extra["Idempotency-Key"] = opciones.claveIdempotencia;
+  const response = await fetchWithTimeout(
+    `${API_BASE}/api/roadside-assistances`,
+    {
+      method: "POST",
+      headers: getAdminHeaders(extra),
+      body: JSON.stringify({
+        ...draft,
+        latitude: draft.latitude.trim() ? Number(draft.latitude) : null,
+        longitude: draft.longitude.trim() ? Number(draft.longitude) : null,
+      }),
+    },
+    // Con clave, reintentar es seguro y se puede esperar más a una red lenta.
+    opciones.claveIdempotencia ? 25_000 : undefined
+  );
 
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new Error(error?.error || "No se pudo crear la asistencia.");
+    throw new ErrorAltaHttp(response.status, error);
   }
 
-  return (await response.json()) as RoadsideAssistance;
+  return (await response.json()) as RoadsideAssistance & { altaRepetida?: boolean; altaIncompleta?: boolean };
+}
+
+/** ¿Está activa el alta segura en el servidor? `false` si no contesta o está apagada. */
+/** ¿Tiene el servidor activa el alta idempotente? Y cuánto guarda las claves. */
+export async function estadoAltaSeguraEnServidor(): Promise<{ activa: boolean; retencionMs: number | null }> {
+  try {
+    const r = await fetchWithTimeout(`${API_BASE}/api/assist/alta-idempotente/estado`, { headers: getAdminHeaders() });
+    if (!r.ok) return { activa: false, retencionMs: null };
+    const j = await r.json();
+    const ret = Number(j?.retencionMs);
+    return { activa: j?.activa === true, retencionMs: Number.isFinite(ret) && ret > 0 ? ret : null };
+  } catch {
+    return { activa: false, retencionMs: null };
+  }
+}
+
+/**
+ * Descartar un alta de resultado incierto: el servidor reserva la clave como
+ * anulada, de modo que si la petición original llega tarde no crea nada. Si
+ * ya se creó, devuelve la asistencia.
+ */
+export async function anularAltaPorClave(
+  clave: string
+): Promise<
+  | { estado: "anulada" }
+  | { estado: "creada"; asistencia: RoadsideAssistance }
+  | { estado: "apagada" }
+  | { estado: "sin_conexion" }
+> {
+  try {
+    const r = await fetchWithTimeout(
+      `${API_BASE}/api/assist/alta-idempotente/clave/${encodeURIComponent(clave)}/anular`,
+      { method: "POST", headers: getAdminHeaders() },
+      10_000
+    );
+    if (r.ok) {
+      const j = await r.json();
+      return j?.estado === "creada" ? { estado: "creada", asistencia: j.asistencia } : { estado: "anulada" };
+    }
+    const cuerpo = await r.json().catch(() => null);
+    if (r.status === 404 && cuerpo?.codigo === "IDEMPOTENCIA_APAGADA") return { estado: "apagada" };
+    return { estado: "sin_conexion" };
+  } catch {
+    return { estado: "sin_conexion" };
+  }
+}
+
+/**
+ * Modo legado: ¿mando yo el WhatsApp de seguimiento de esta alta? El servidor
+ * contesta que sí solo una vez por clave, aunque el alta se repita o se
+ * recupere. Ante cualquier duda, no (y la ficha permite mandarlo a mano).
+ */
+export async function reclamarSeguimientoDeAlta(clave: string): Promise<boolean> {
+  try {
+    const r = await fetchWithTimeout(
+      `${API_BASE}/api/assist/alta-idempotente/clave/${encodeURIComponent(clave)}/seguimiento`,
+      { method: "POST", headers: getAdminHeaders() },
+      10_000
+    );
+    if (!r.ok) return false;
+    return (await r.json())?.enviar === true;
+  } catch {
+    return false;
+  }
+}
+
+/** La asistencia creada con esta clave, si el servidor la tiene. */
+export async function consultarAltaPorClave(
+  clave: string
+): Promise<
+  | { estado: "creada"; asistencia: RoadsideAssistance }
+  | { estado: "no_consta" }
+  | { estado: "apagada" }
+  | { estado: "sin_conexion" }
+> {
+  try {
+    const r = await fetchWithTimeout(
+      `${API_BASE}/api/assist/alta-idempotente/clave/${encodeURIComponent(clave)}`,
+      { headers: getAdminHeaders() },
+      10_000
+    );
+    if (r.ok) return { estado: "creada", asistencia: (await r.json()).asistencia };
+    if (r.status === 404) {
+      const cuerpo = await r.json().catch(() => null);
+      return cuerpo?.codigo === "IDEMPOTENCIA_APAGADA" ? { estado: "apagada" } : { estado: "no_consta" };
+    }
+    return { estado: "sin_conexion" };
+  } catch {
+    return { estado: "sin_conexion" };
+  }
 }
 
 export async function updateRoadsideAssistanceInBackend(
@@ -480,11 +588,27 @@ export async function updateRoadsideAssistanceStatusInBackend(
   return (await response.json()) as RoadsideAssistance;
 }
 
+/**
+ * El envío del seguimiento falló. `incierto`: no hubo respuesta, o el
+ * servidor falló a medias (5xx), así que pudo salir: NO se reintenta solo;
+ * se mira su estado en la ficha. Si no es incierto (4xx), no salió seguro.
+ */
+export class ErrorEnvioSeguimiento extends Error {
+  readonly incierto: boolean;
+  constructor(mensaje: string, incierto: boolean) {
+    super(mensaje);
+    this.name = "ErrorEnvioSeguimiento";
+    this.incierto = incierto;
+  }
+}
+
 export async function sendRoadsideTrackingWhatsappInBackend(id: number) {
   const trackingBaseUrl =
     typeof window === "undefined" ? undefined : window.location.origin;
 
-  const response = await fetchWithTimeout(
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
     `${API_BASE}/api/roadside-assistances/${id}/send-tracking-whatsapp`,
     {
       method: "POST",
@@ -497,11 +621,15 @@ export async function sendRoadsideTrackingWhatsappInBackend(id: number) {
     },
     15000
   );
+  } catch {
+    throw new ErrorEnvioSeguimiento("No hubo respuesta al enviar el WhatsApp.", true);
+  }
 
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new Error(
-      error?.message || error?.error || "No se pudo enviar el WhatsApp."
+    throw new ErrorEnvioSeguimiento(
+      error?.message || error?.error || "No se pudo enviar el WhatsApp.",
+      response.status >= 500
     );
   }
 
@@ -515,6 +643,8 @@ export async function sendRoadsideTrackingWhatsappInBackend(id: number) {
     sid: string;
     trackingUrl: string;
     assistance: RoadsideAssistance;
+    /** Con el outbox activo: el aviso encolado y su estado (no «enviado»). */
+    aviso?: { etiqueta: string; motivo: string | null };
   };
 }
 

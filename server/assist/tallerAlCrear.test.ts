@@ -28,10 +28,17 @@ describe("index.ts aplica la regla al crear, sin tocar lo que ya existe", () => 
   const src = readFileSync(path.resolve(__dirname, "../index.ts"), "utf8");
   const i = src.indexOf('app.post("/api/roadside-assistances", requireSupervisorRole');
   const cuerpo = src.slice(i, src.indexOf("\napp.", i + 10));
+  // Lo que va tras el INSERT vive en `completarAltaAsistencia` (para poder
+  // repetirlo si el proceso cae a mitad del alta, ver A2).
+  const j = src.indexOf("async function completarAltaAsistencia(");
+  const completar = src.slice(j, src.indexOf("\napp.", j));
   it("usa tallerAlCrear con el usuario del panel", () => {
-    expect(cuerpo).toContain("tallerAlCrear(await getAssistPanelUser(req))");
+    expect(cuerpo).toContain("const usuarioDelPanel = await getAssistPanelUser(req);");
+    expect(cuerpo).toContain("tallerDelCreador: tallerAlCrear(usuarioDelPanel)");
+    expect(cuerpo).toContain("await completarAltaAsistencia(assistance, contextoAlta");
   });
   it("solo escribe si la recién creada no tiene taller", () => {
-    expect(cuerpo).toMatch(/SET "tallerId" = \$2, "tallerOrigen" = 'alta_usuario' WHERE id = \$1 AND "tallerId" IS NULL/);
+    expect(j).toBeGreaterThan(-1);
+    expect(completar).toMatch(/SET "tallerId" = \$2, "tallerOrigen" = 'alta_usuario' WHERE id = \$1 AND "tallerId" IS NULL/);
   });
 });
