@@ -87,14 +87,18 @@ export default function HojaRueda(p: PropsHoja) {
   const cambiarForm = (f: (x: FormHoja) => FormHoja) => cambiar(activa, (x) => ({ ...x, form: f(x.form), error: null, aviso: null }));
 
   // Fotos ya subidas (editar una operación existente).
+  // Depende del clientOpId y no del objeto `existente`, que el padre crea de
+  // nuevo en cada render: si no, la petición se relanzaba sin parar y se
+  // descartaba la respuesta en curso (la hoja podía quedarse sin sus fotos).
+  const clientOpIdExistente = p.existente?.op.clientOpId ?? null;
   useEffect(() => {
-    if (!p.existente) return;
+    if (!clientOpIdExistente) return;
     let vivo = true;
-    void hojaApi.evidencias(p.assistanceId, p.existente.op.clientOpId).then((r) => {
+    void hojaApi.evidencias(p.assistanceId, clientOpIdExistente).then((r) => {
       if (vivo && r.ok) setHojas((xs) => xs.map((x) => ({ ...x, fotos: r.body.evidencias ?? [] })));
     });
     return () => { vivo = false; };
-  }, [p.assistanceId, p.existente]);
+  }, [p.assistanceId, clientOpIdExistente]);
 
   // El almacén de la empresa del vehículo, solo si se va a sustituir.
   useEffect(() => {
