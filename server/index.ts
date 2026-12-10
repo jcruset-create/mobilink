@@ -180,7 +180,7 @@ import { createHistorialAsistenciasRouter } from "./tyrecontrol/routerHistorialA
 import { historialAsistenciasEncendido, initHistorialAsistencias, usuarioConPanelTc } from "./tyrecontrol/historialAsistencias.ts";
 import { apagarVinculos, arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
 import { initRuedas } from "./tyrecontrol/operacionesRuedas/esquema.ts";
-import { montarRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
+import { montarOperacionesRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
 import { almacenSupabase as almacenEvidenciasTc, asegurarBucketUnaVez, evidenciasEncendidas, initEvidencias } from "./tyrecontrol/evidenciasTc.ts";
 import { asignarValidadorNeumaticos, initPermisosRuedas } from "./tyrecontrol/permisosRuedas.ts";
 import { createEvidenciasRouter } from "./tyrecontrol/routerEvidencias.ts";
@@ -24484,7 +24484,7 @@ app.use("/api/tyrecontrol/vehiculos", createHistorialAsistenciasRouter({
 if (vinculoEmpresaEncendido()) {
   app.use("/api/tyrecontrol", createVinculosRouter({ guarda: requireSupervisorRole, usuario: getAssistPanelUser }));
   // Fase 2 · unidad 1: operaciones de ruedas. Exige además TC_RUEDAS_OPERACIONES=1.
-  montarRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser });
+  montarOperacionesRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser });
 }
 // Fase 2 · F2-2: evidencias de neumáticos en un bucket PRIVADO con URL firmada
 // tras comprobar permisos (tyrecontrol/routerEvidencias.ts). Solo con

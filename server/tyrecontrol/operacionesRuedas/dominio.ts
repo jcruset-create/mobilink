@@ -4,12 +4,16 @@
  *
  * Decisiones que aplica (ver decisiones definitivas del 10/12/2026):
  *
- *   D1  Identidad: cada operación es (asistencia, ROL, POSICIÓN, tipo) y tiene
- *       su `client_op_id`. La correlación nueva lleva el rol:
- *       `assist:<id>:tc:<repair|replace|remove>:<rol>:<codigo>`. La antigua de
- *       la cola (`outbox.ts`, sin rol) solo existió para la tractora y se
- *       sigue reconociendo para no duplicar lo que la «marca» de Fase 0
- *       hubiera encolado.
+ *   D1  Identidad: cada operación es (asistencia, ROL, POSICIÓN, SECUENCIA) y
+ *       tiene su `client_op_id`. Sobre una misma rueda caben varias
+ *       operaciones SUCESIVAS, numeradas por (asistencia, rol, posición). La
+ *       correlación nueva lleva rol y secuencia:
+ *       `assist:<id>:tc:<repair|replace|remove>:<rol>:<codigo>:<secuencia>`.
+ *       La antigua de la cola (`outbox.ts`, sin rol) solo existió para la
+ *       tractora y se sigue reconociendo para no duplicar lo que la «marca»
+ *       de Fase 0 hubiera encolado. A la vez, en una rueda, solo una viva por
+ *       grupo: la reparación por un lado; sustitución y desmontaje, que las
+ *       dos retiran el neumático, son excluyentes entre sí.
  *   D4  Procedencia del neumático que ENTRA (cuatro, con sus datos).
  *   D5  Destino real del que SALE (seis). Nunca se da por hecha una entrada
  *       en almacén: `almacen_cliente` exige confirmación expresa.
@@ -23,6 +27,7 @@
 import { RESULTADOS_REPARACION, TIPOS_REPARACION } from "../reparacion.ts";
 import { MOTIVOS_DESMONTAJE, CONDICIONES } from "../sustitucion.ts";
 import { createHash } from "node:crypto";
+import { codigoPosicionLimpio } from "../ruedas.ts";
 import type { Rol } from "../vinculoEmpresa.ts";
 
 /* ── Vocabulario ─────────────────────────────────────────────────────────── */
@@ -86,8 +91,24 @@ export const esUuid = (v: unknown): v is string => typeof v === "string" && UUID
 
 /** `E2_IZQ_EXT`. Mayúsculas, dígitos y guion bajo; nada que rompa la correlación. */
 const CODIGO = /^[A-Z0-9][A-Z0-9_]{0,39}$/;
+
+/**
+ * Normalización TOLERANTE (espacios y guiones a `_`). SOLO para reconocer
+ * referencias del formato antiguo de la cola, que Fase 0 escribía así. Nunca
+ * para decidir en qué rueda se opera: para eso, `codigoPosicionExacto`.
+ */
 export function normalizarCodigoPosicion(v: unknown): string | null {
   const s = String(v ?? "").trim().toUpperCase().replace(/[\s-]+/g, "_");
+  return CODIGO.test(s) ? s : null;
+}
+
+/**
+ * El código tal como lo manda el cliente, solo con trim y mayúsculas (la
+ * misma regla que `posicionDelPlano`). `E1IZQ` sigue siendo `E1IZQ`: si no
+ * existe en el plano, la operación no se crea.
+ */
+export function codigoPosicionExacto(v: unknown): string | null {
+  const s = codigoPosicionLimpio(v);
   return CODIGO.test(s) ? s : null;
 }
 
@@ -320,7 +341,7 @@ export const validarProfundidad = (v: unknown): Resultado<number | null> => {
 
 /* ── Máquina de estados ──────────────────────────────────────────────────── */
 
-export type Accion = "editar" | "enviar_validar" | "devolver" | "validar" | "rechazar" | "anular" | "revalidar";
+export type Accion = "editar" | "recomprobar" | "enviar_validar" | "devolver" | "validar" | "rechazar" | "anular" | "revalidar";
 
 export type Transicion = { ok: true; estado: Estado; limpiaSync: boolean; motivo?: undefined } | { ok: false; motivo: string; estado?: undefined };
 
@@ -336,6 +357,7 @@ const SYNC_ANULABLE: (EstadoSync | null)[] = [null, "SIMULADA", "CONFLICTO"];
  *                               └─anular (oficina)→ ANULADA
  *   VALIDADA ─revalidar (solo en CONFLICTO)→ PENDIENTE_VALIDAR
  *   VALIDADA ─anular (oficina, nada enviado)→ ANULADA
+ *   BORRADOR ─recomprobar→ BORRADOR (vuelve a leer vehículo, rueda y neumático de TC)
  *
  * El técnico solo toca BORRADOR. VALIDADA es inmutable: corregir = anular + crear.
  */
@@ -349,6 +371,8 @@ export function transicion(estado: Estado, sync: EstadoSync | null, accion: Acci
       if (estado === "BORRADOR") return si(estado);
       if (estado === "PENDIENTE_VALIDAR" && oficina) return si(estado);
       return no(estado === "VALIDADA" ? "validada_inmutable" : "solo_oficina");
+    case "recomprobar":
+      return estado === "BORRADOR" ? si(estado) : no("no_es_borrador");
     case "enviar_validar":
       return estado === "BORRADOR" ? si("PENDIENTE_VALIDAR") : no("no_es_borrador");
     case "devolver":
@@ -384,6 +408,59 @@ const SYNC_PERMITIDAS: Record<string, (EstadoSync)[]> = {
 export function transicionSyncPermitida(desde: EstadoSync | null, hacia: EstadoSync): boolean {
   return (SYNC_PERMITIDAS[String(desde)] ?? []).includes(hacia);
 }
+
+/* ── D1 · operaciones vivas y compatibles en una misma rueda ─────────────── */
+
+/**
+ * Sincronización con la que la operación ya está APLICADA en TC: deja de
+ * contar como viva y en la misma rueda puede venir la siguiente.
+ */
+export const SYNC_APLICADA: EstadoSync[] = ["ENVIADA", "CONFIRMADA"];
+
+/** ¿Sigue viva (ni terminal ni aplicada en TC)? La misma regla que el índice `uq_tc_op_rueda_viva_grupo`. */
+export function esViva(op: { estado: Estado; estadoSync: EstadoSync | null }): boolean {
+  if (op.estado === "RECHAZADA" || op.estado === "ANULADA") return false;
+  return !(op.estadoSync && SYNC_APLICADA.includes(op.estadoSync));
+}
+
+/**
+ * Grupo de incompatibilidad: en una rueda solo puede haber UNA viva por grupo.
+ * Sustitución y desmontaje retiran los dos el neumático: o una o la otra.
+ * La reparación va aparte (reparar y, si no se puede, sustituir: dos filas).
+ */
+export type GrupoRueda = "REPARACION" | "RETIRADA";
+export const grupoDeTipo = (t: TipoOperacion): GrupoRueda => (t === "REPARACION" ? "REPARACION" : "RETIRADA");
+
+/** El choque con las vivas de la rueda, si lo hay: la misma (`operacion_viva_en_rueda`) u otra del grupo (`operacion_incompatible_en_rueda`). */
+export function choqueEnRueda(tipo: TipoOperacion, vivas: { id: number; tipo: TipoOperacion }[]):
+  { codigo: "operacion_viva_en_rueda" | "operacion_incompatible_en_rueda"; operacionId: number } | null {
+  const mismo = vivas.find((v) => v.tipo === tipo);
+  if (mismo) return { codigo: "operacion_viva_en_rueda", operacionId: mismo.id };
+  const otro = vivas.find((v) => grupoDeTipo(v.tipo) === grupoDeTipo(tipo));
+  return otro ? { codigo: "operacion_incompatible_en_rueda", operacionId: otro.id } : null;
+}
+
+/**
+ * D4 · qué le pasa a una operación cuando el vínculo de su rol cambia de
+ * vehículo (o se queda sin él):
+ *   · terminal (rechazada, anulada): nada;
+ *   · ya aplicada en TC (ENVIADA, CONFIRMADA): NO se toca; se marca que
+ *     requiere rectificación (la gestiona la unidad 6);
+ *   · el resto (borrador, pendiente de validar, validada sin enviar, en la
+ *     cola, con error o conflicto): vuelve a BORRADOR con el aviso
+ *     `vehiculo_cambiado`, se invalida la validación y no se puede enviar a
+ *     validar (ni, por tanto, sincronizar) hasta recomprobar vehículo, rueda y
+ *     neumático.
+ */
+export function efectoCambioVehiculo(op: { estado: Estado; estadoSync: EstadoSync | null; requiereRectificacion?: boolean }):
+  "nada" | "rectificar" | "a_revision" {
+  if (op.estado === "RECHAZADA" || op.estado === "ANULADA") return "nada";
+  if (op.estadoSync && SYNC_APLICADA.includes(op.estadoSync)) return op.requiereRectificacion ? "nada" : "rectificar";
+  return "a_revision";
+}
+
+/** Aviso que bloquea el envío a validar hasta recomprobar. */
+export const AVISO_VEHICULO_CAMBIADO = "vehiculo_cambiado";
 
 /* ── Cola → estado de sincronización ─────────────────────────────────────── */
 
@@ -432,13 +509,18 @@ export const OPERACION_COLA: Record<TipoOperacion, "TC_TYRE_REPAIR" | "TC_TYRE_R
   REPARACION: "TC_TYRE_REPAIR", SUSTITUCION: "TC_TYRE_REPLACE", DESMONTAJE: "TC_TYRE_REMOVE",
 };
 
-/** `assist:1234:tc:replace:remolque:E2_IZQ_EXT`. `identidad` ya resuelta (Assist o Central). */
-export function correlacionOperacion(identidad: string, tipo: TipoOperacion, rol: Rol, codigo: string): string {
-  const c = normalizarCodigoPosicion(codigo);
-  if (!c) throw new Error("Código de posición no válido");
+/**
+ * `assist:1234:tc:replace:remolque:E2_IZQ_EXT:2`. `identidad` ya resuelta
+ * (Assist o Central). El código va TAL CUAL (ya comprobado contra el plano) y
+ * la secuencia distingue operaciones sucesivas sobre la misma rueda.
+ */
+export function correlacionOperacion(identidad: string, tipo: TipoOperacion, rol: Rol, codigo: string, secuencia: number): string {
+  if (!CODIGO.test(String(codigo))) throw new Error("Código de posición no válido");
   if (!esRol(rol)) throw new Error("Rol no válido");
+  if (!esTipoOperacion(tipo)) throw new Error("Tipo no válido");
+  if (!Number.isSafeInteger(secuencia) || secuencia < 1) throw new Error("Secuencia no válida");
   if (!/^(assist|central):[^:]+$/.test(identidad)) throw new Error("Identidad no válida");
-  return `${identidad}:tc:${SUFIJO_TIPO[tipo]}:${rol}:${c}`;
+  return `${identidad}:tc:${SUFIJO_TIPO[tipo]}:${rol}:${codigo}:${secuencia}`;
 }
 
 /** Misma regla que `identidadAssist` (identidadIntervencion.ts), sin importar la base: el dominio es puro. */
@@ -448,8 +530,8 @@ export function identidadAssistPura(assistanceId: number | string): string {
   return `assist:${id}`;
 }
 
-export const correlacionOperacionAssist = (assistanceId: number | string, tipo: TipoOperacion, rol: Rol, codigo: string) =>
-  correlacionOperacion(identidadAssistPura(assistanceId), tipo, rol, codigo);
+export const correlacionOperacionAssist = (assistanceId: number | string, tipo: TipoOperacion, rol: Rol, codigo: string, secuencia: number) =>
+  correlacionOperacion(identidadAssistPura(assistanceId), tipo, rol, codigo, secuencia);
 
 /**
  * Correlaciones del formato ANTERIOR que describen el mismo hecho, para no
@@ -474,7 +556,8 @@ export function correlacionesAntiguas(p: {
 }
 
 export type CorrelacionLeida =
-  | { formato: "nuevo"; identidad: string; tipo: TipoOperacion; rol: Rol; codigo: string }
+  /** `secuencia` null: formato nuevo sin secuencia (solo existió en staging antes de D1). */
+  | { formato: "nuevo"; identidad: string; tipo: TipoOperacion; rol: Rol; codigo: string; secuencia: number | null }
   | { formato: "antiguo"; identidad: string; sufijo: string; ref: string | null }
   | null;
 
@@ -484,8 +567,9 @@ export function leerCorrelacion(s: string): CorrelacionLeida {
   if (!m) return null;
   const partes = m[2].split(":");
   const tipo = (Object.keys(SUFIJO_TIPO) as TipoOperacion[]).find((t) => SUFIJO_TIPO[t] === partes[0]);
-  if (tipo && partes.length === 3 && esRol(partes[1]) && normalizarCodigoPosicion(partes[2]) === partes[2]) {
-    return { formato: "nuevo", identidad: m[1], tipo, rol: partes[1], codigo: partes[2] };
+  const secuencia = partes.length === 4 && /^[1-9]\d{0,8}$/.test(partes[3]) ? Number(partes[3]) : null;
+  if (tipo && (partes.length === 3 || secuencia != null) && esRol(partes[1]) && CODIGO.test(partes[2])) {
+    return { formato: "nuevo", identidad: m[1], tipo, rol: partes[1], codigo: partes[2], secuencia };
   }
   return { formato: "antiguo", identidad: m[1], sufijo: partes[0], ref: partes.length > 1 ? partes.slice(1).join(":") : null };
 }
@@ -511,23 +595,36 @@ const TIPO_FASE0: Record<string, TipoOperacion> = {
 };
 /**
  * Destino antiguo (estado de `tc_neumaticos`) → destino real (D5). `almacen`
- * pasa a almacén del cliente SIN confirmar; `reparacion` no dice quién se lo
- * lleva: pendiente. El valor original se guarda en `fase0`.
+ * pasa a almacén del cliente SIN confirmar (lo pide `confirmaAlmacenCliente`
+ * al enviar); `reparacion` no dice quién se lo lleva: pendiente; `descartado`
+ * pasa a reciclaje o desecho solo PROPUESTO: hay que confirmarlo antes de
+ * enviar a validar (`destinoPorConfirmar`). El valor original se conserva
+ * siempre (`destinoOriginal` y la copia literal en `fase0`).
  */
 const DESTINO_FASE0: Record<string, DestinoRetiradoF2> = {
   almacen: "almacen_cliente", reparacion: "pendiente", descartado: "reciclaje_desecho",
 };
+/** Destinos antiguos cuya traducción es solo una propuesta que una persona tiene que confirmar. */
+const DESTINO_FASE0_POR_CONFIRMAR = new Set(["descartado"]);
 
 export type Conversion =
-  | { convertible: true; tipo: TipoOperacion; codigo: string; neumaticoEsperado: string | null; datos: Datos; motivo?: undefined }
-  | { convertible: false; motivo: "sin_marca" | "operacion_no_soportada" | "sin_posicion"; tipo?: undefined; codigo?: undefined; neumaticoEsperado?: undefined; datos?: undefined };
+  | {
+      convertible: true; tipo: TipoOperacion; codigo: string; neumaticoEsperado: string | null; datos: Datos;
+      /** D3: el destino tal como lo guardó Fase 0 (o null). */
+      destinoOriginal: string | null;
+      /** D3: el destino traducido es una propuesta; bloquea el envío a validar hasta confirmarlo. */
+      destinoPorConfirmar: boolean;
+      motivo?: undefined;
+    }
+  | { convertible: false; motivo: "sin_marca" | "operacion_no_soportada" | "sin_posicion"; tipo?: undefined; codigo?: undefined; neumaticoEsperado?: undefined; datos?: undefined; destinoOriginal?: undefined; destinoPorConfirmar?: undefined };
 
 /** Pura: qué fila BORRADOR saldría de una marca de Fase 0. Lo que no encaja se deja fuera, no se adivina. */
 export function convertirMarca(m: MarcaFase0): Conversion {
   if (!m.tcOperacion) return { convertible: false, motivo: "sin_marca" };
   const tipo = TIPO_FASE0[m.tcOperacion];
   if (!tipo) return { convertible: false, motivo: "operacion_no_soportada" };
-  const codigo = normalizarCodigoPosicion(m.tcPosicionCodigo);
+  // El código de Fase 0 se eligió en el plano de TC: tal cual, sin «arreglarlo».
+  const codigo = codigoPosicionExacto(m.tcPosicionCodigo);
   if (!codigo) return { convertible: false, motivo: "sin_posicion" };
   const neumaticoEsperado = esUuid(m.tcNeumaticoId) ? m.tcNeumaticoId : null;
   const enLista = <T extends string>(lista: readonly T[], v: string | null) => (incluye(lista, v) ? v : undefined);
@@ -556,5 +653,8 @@ export function convertirMarca(m: MarcaFase0): Conversion {
   // Lo convertido tiene que pasar la validación de borrador; si no, no se convierte a medias.
   const v = validarDatos(tipo, datos, false);
   if (!v.ok) throw new Error(`Conversión de Fase 0 inválida: ${JSON.stringify(v.errores)}`);
-  return { convertible: true, tipo, codigo, neumaticoEsperado, datos: v.valor };
+  const destinoOriginal = tipo === "REPARACION" ? null : m.tcDestinoRetirado?.trim() || null;
+  const destinoPorConfirmar = destinoOriginal != null && DESTINO_FASE0_POR_CONFIRMAR.has(destinoOriginal)
+    && (v.valor as DatosRetirada).destinoRetirado != null;
+  return { convertible: true, tipo, codigo, neumaticoEsperado, datos: v.valor, destinoOriginal, destinoPorConfirmar };
 }

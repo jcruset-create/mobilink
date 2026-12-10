@@ -4,8 +4,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  comprobarTestigo, convertirMarca, correlacionesAntiguas, correlacionOperacion, correlacionOperacionAssist,
-  descuentaStockTc, ESTADOS, estadoSyncDeCola, kmParaEnvio, leerCorrelacion, normalizarCodigoPosicion,
+  choqueEnRueda, codigoPosicionExacto, comprobarTestigo, convertirMarca, correlacionesAntiguas, correlacionOperacion,
+  correlacionOperacionAssist, descuentaStockTc, efectoCambioVehiculo, ESTADOS, estadoSyncDeCola, esViva, grupoDeTipo,
+  kmParaEnvio, leerCorrelacion, normalizarCodigoPosicion,
   rpcDelEntrante, transicion, transicionSyncPermitida, validarDatos, validarKm, clientOpIdFase0, identidadAssistPura,
   type Accion, type MarcaFase0,
 } from "./dominio.ts";
@@ -148,16 +149,72 @@ describe("D9 · testigo de cambio", () => {
   });
 });
 
-describe("D1 · correlación con rol", () => {
-  it("formato nuevo, distinto entre tractora y remolque", () => {
-    expect(correlacionOperacionAssist(1234, "SUSTITUCION", "remolque", "e2 izq ext")).toBe("assist:1234:tc:replace:remolque:E2_IZQ_EXT");
-    expect(correlacionOperacionAssist(1234, "REPARACION", "tractora", "E1_IZQ"))
-      .not.toBe(correlacionOperacionAssist(1234, "REPARACION", "remolque", "E1_IZQ"));
-    expect(correlacionOperacion("central:AS-9", "DESMONTAJE", "tractora", "E3_DER")).toBe("central:AS-9:tc:remove:tractora:E3_DER");
-    expect(() => correlacionOperacion("assist:1", "REPARACION", "tractora", "E1:IZQ")).toThrow();
-    expect(() => correlacionOperacion("otra:1", "REPARACION", "tractora", "E1")).toThrow();
+describe("D1 · código de posición exacto", () => {
+  it("solo trim y mayúsculas: E1IZQ no se convierte en E1_IZQ", () => {
+    expect(codigoPosicionExacto(" e1_izq ")).toBe("E1_IZQ");
+    expect(codigoPosicionExacto("E1IZQ")).toBe("E1IZQ");
+    expect(codigoPosicionExacto("E1-IZQ")).toBeNull();
+    expect(codigoPosicionExacto("E1 IZQ")).toBeNull();
+    expect(codigoPosicionExacto("")).toBeNull();
+    expect(codigoPosicionExacto(7)).toBeNull();
+    // La tolerante queda solo para reconocer el formato antiguo de la cola.
     expect(normalizarCodigoPosicion("e2-izq ext")).toBe("E2_IZQ_EXT");
-    expect(normalizarCodigoPosicion("")).toBeNull();
+  });
+});
+
+describe("D1 · operaciones vivas y compatibles en una rueda", () => {
+  it("viva = ni terminal ni aplicada en TC", () => {
+    expect(esViva({ estado: "BORRADOR", estadoSync: null })).toBe(true);
+    expect(esViva({ estado: "VALIDADA", estadoSync: "SIMULADA" })).toBe(true);
+    expect(esViva({ estado: "VALIDADA", estadoSync: "ERROR" })).toBe(true);
+    expect(esViva({ estado: "VALIDADA", estadoSync: "ENVIADA" })).toBe(false);
+    expect(esViva({ estado: "VALIDADA", estadoSync: "CONFIRMADA" })).toBe(false);
+    expect(esViva({ estado: "ANULADA", estadoSync: null })).toBe(false);
+  });
+  it("una viva por tipo; sustitución y desmontaje excluyentes; reparación aparte", () => {
+    expect(grupoDeTipo("SUSTITUCION")).toBe(grupoDeTipo("DESMONTAJE"));
+    expect(grupoDeTipo("REPARACION")).not.toBe(grupoDeTipo("SUSTITUCION"));
+    expect(choqueEnRueda("REPARACION", [])).toBeNull();
+    expect(choqueEnRueda("REPARACION", [{ id: 1, tipo: "REPARACION" }])).toEqual({ codigo: "operacion_viva_en_rueda", operacionId: 1 });
+    expect(choqueEnRueda("DESMONTAJE", [{ id: 2, tipo: "SUSTITUCION" }])).toEqual({ codigo: "operacion_incompatible_en_rueda", operacionId: 2 });
+    expect(choqueEnRueda("SUSTITUCION", [{ id: 3, tipo: "DESMONTAJE" }])).toEqual({ codigo: "operacion_incompatible_en_rueda", operacionId: 3 });
+    expect(choqueEnRueda("SUSTITUCION", [{ id: 4, tipo: "REPARACION" }])).toBeNull();
+  });
+});
+
+describe("D4 · el vínculo cambia de vehículo", () => {
+  it("lo aplicado en TC se marca para rectificar; lo demás vuelve a revisión; lo terminal, nada", () => {
+    expect(efectoCambioVehiculo({ estado: "BORRADOR", estadoSync: null })).toBe("a_revision");
+    expect(efectoCambioVehiculo({ estado: "PENDIENTE_VALIDAR", estadoSync: null })).toBe("a_revision");
+    for (const s of ["SIMULADA", "PENDIENTE", "ERROR", "CONFLICTO"] as const) {
+      expect(efectoCambioVehiculo({ estado: "VALIDADA", estadoSync: s })).toBe("a_revision");
+    }
+    expect(efectoCambioVehiculo({ estado: "VALIDADA", estadoSync: "ENVIADA" })).toBe("rectificar");
+    expect(efectoCambioVehiculo({ estado: "VALIDADA", estadoSync: "CONFIRMADA" })).toBe("rectificar");
+    expect(efectoCambioVehiculo({ estado: "VALIDADA", estadoSync: "CONFIRMADA", requiereRectificacion: true })).toBe("nada");
+    expect(efectoCambioVehiculo({ estado: "ANULADA", estadoSync: null })).toBe("nada");
+    expect(efectoCambioVehiculo({ estado: "RECHAZADA", estadoSync: null })).toBe("nada");
+  });
+  it("recomprobar solo en BORRADOR", () => {
+    expect(transicion("BORRADOR", null, "recomprobar", "tecnico")).toMatchObject({ ok: true, estado: "BORRADOR" });
+    expect(transicion("PENDIENTE_VALIDAR", null, "recomprobar", "oficina")).toEqual({ ok: false, motivo: "no_es_borrador" });
+  });
+});
+
+describe("D1 · correlación con rol y secuencia", () => {
+  it("formato nuevo, distinto entre tractora y remolque y entre operaciones sucesivas", () => {
+    expect(correlacionOperacionAssist(1234, "SUSTITUCION", "remolque", "E2_IZQ_EXT", 1)).toBe("assist:1234:tc:replace:remolque:E2_IZQ_EXT:1");
+    expect(correlacionOperacionAssist(1234, "REPARACION", "tractora", "E1_IZQ", 1))
+      .not.toBe(correlacionOperacionAssist(1234, "REPARACION", "remolque", "E1_IZQ", 1));
+    expect(correlacionOperacionAssist(1234, "REPARACION", "tractora", "E1_IZQ", 1))
+      .not.toBe(correlacionOperacionAssist(1234, "REPARACION", "tractora", "E1_IZQ", 2));
+    expect(correlacionOperacion("central:AS-9", "DESMONTAJE", "tractora", "E3_DER", 3)).toBe("central:AS-9:tc:remove:tractora:E3_DER:3");
+    // El código no se normaliza aquí: ya viene comprobado contra el plano.
+    expect(() => correlacionOperacionAssist(1234, "SUSTITUCION", "remolque", "e2 izq ext", 1)).toThrow();
+    expect(() => correlacionOperacion("assist:1", "REPARACION", "tractora", "E1:IZQ", 1)).toThrow();
+    expect(() => correlacionOperacion("otra:1", "REPARACION", "tractora", "E1", 1)).toThrow();
+    expect(() => correlacionOperacion("assist:1", "REPARACION", "tractora", "E1", 0)).toThrow();
+    expect(() => correlacionOperacion("assist:1", "REPARACION", "tractora", "E1", 1.5)).toThrow();
   });
 
   it("la identidad pura coincide con la de identidadIntervencion.ts", async () => {
@@ -181,7 +238,12 @@ describe("D1 · correlación con rol", () => {
   });
 
   it("distingue el formato al leerla", () => {
-    expect(leerCorrelacion("assist:7:tc:repair:tractora:E1_IZQ")).toEqual({ formato: "nuevo", identidad: "assist:7", tipo: "REPARACION", rol: "tractora", codigo: "E1_IZQ" });
+    expect(leerCorrelacion("assist:7:tc:repair:tractora:E1_IZQ:2"))
+      .toEqual({ formato: "nuevo", identidad: "assist:7", tipo: "REPARACION", rol: "tractora", codigo: "E1_IZQ", secuencia: 2 });
+    // Sin secuencia: solo existió en staging antes de D1 (la migración la añade).
+    expect(leerCorrelacion("assist:7:tc:repair:tractora:E1_IZQ"))
+      .toEqual({ formato: "nuevo", identidad: "assist:7", tipo: "REPARACION", rol: "tractora", codigo: "E1_IZQ", secuencia: null });
+    expect(leerCorrelacion("assist:7:tc:repair:tractora:E1_IZQ:0")).toMatchObject({ formato: "antiguo" });
     expect(leerCorrelacion("assist:7:tc:repair:E1_IZQ")).toEqual({ formato: "antiguo", identidad: "assist:7", sufijo: "repair", ref: "E1_IZQ" });
     expect(leerCorrelacion("assist:7:tc:sustitucion")).toEqual({ formato: "antiguo", identidad: "assist:7", sufijo: "sustitucion", ref: null });
     expect(leerCorrelacion("otf:1:tc:trabajo:2")).toBeNull();
@@ -209,8 +271,17 @@ describe("D7 · conversión pura de la marca de Fase 0", () => {
       entrante: { procedencia: "almacen_empresa_tc", productoAlmacenId: "prod-9", condicion: "nuevo", identidad: { numeroSerie: "SER1" } },
     } });
     expect((s.datos as { confirmaAlmacenCliente?: boolean }).confirmaAlmacenCliente).toBeUndefined();
-    expect(convertirMarca({ ...vacia, tcOperacion: "desmontaje_neumatico", tcPosicionCodigo: "E1", tcDestinoRetirado: "descartado" }).datos)
-      .toEqual({ destinoRetirado: "reciclaje_desecho" });
+    expect(s).toMatchObject({ destinoOriginal: "almacen", destinoPorConfirmar: false });
+    const d = convertirMarca({ ...vacia, tcOperacion: "desmontaje_neumatico", tcPosicionCodigo: "E1", tcDestinoRetirado: "descartado" });
+    expect(d.datos).toEqual({ destinoRetirado: "reciclaje_desecho" });
+    // D3: descartado → reciclaje o desecho PROPUESTO; el original se conserva.
+    expect(d).toMatchObject({ destinoOriginal: "descartado", destinoPorConfirmar: true });
+    expect(convertirMarca({ ...vacia, tcOperacion: "desmontaje_neumatico", tcPosicionCodigo: "E1", tcDestinoRetirado: "reparacion" }))
+      .toMatchObject({ datos: { destinoRetirado: "pendiente" }, destinoOriginal: "reparacion", destinoPorConfirmar: false });
+  });
+  it("el código de Fase 0 va tal cual: lo que no es un código no se arregla", () => {
+    expect(convertirMarca({ ...vacia, tcOperacion: "reparacion_neumatico", tcPosicionCodigo: "e1_izq" })).toMatchObject({ codigo: "E1_IZQ" });
+    expect(convertirMarca({ ...vacia, tcOperacion: "reparacion_neumatico", tcPosicionCodigo: "E1 IZQ" })).toEqual({ convertible: false, motivo: "sin_posicion" });
   });
   it("client_op_id determinista y con forma de UUID", () => {
     expect(clientOpIdFase0(5)).toBe(clientOpIdFase0(5));

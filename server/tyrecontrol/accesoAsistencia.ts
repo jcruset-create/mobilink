@@ -8,6 +8,8 @@
  *     confirmar que exista (mismo `contextoDeAsistencia`/`puedeVerAsistencia` de #897).
  *   · `rolRestringido`: el vínculo es de una empresa de TC fuera del ámbito de la
  *     asistencia y quien mira no tiene permiso sobre ella: no se enseña nada suyo.
+ *   · `fueraDePiloto` (#913, `TC_VINCULO_CLIENTES`): ninguno de los clientes de
+ *     la asistencia está en el piloto. Cada router decide qué hace con ello.
  */
 
 import type { Request, RequestHandler, Response } from "express";
@@ -15,7 +17,7 @@ import type { Request, RequestHandler, Response } from "express";
 import db from "../db.ts";
 import { alcanceDePanel, contextoDeAsistencia, puedeVerAsistencia, type UsuarioPanel } from "./contextoVehiculo.ts";
 import { perfilTc, puedeConsultarVehiculos, type PerfilTc, type Quien } from "./permisosVinculo.ts";
-import type { Ambito, FilaVinculo } from "./vinculoEmpresa.ts";
+import { dentroDelPiloto, type Ambito, type FilaVinculo } from "./vinculoEmpresa.ts";
 
 export type UsuarioDelPanel = (UsuarioPanel & { userId?: string | null; username?: string | null }) | null;
 
@@ -28,6 +30,8 @@ export type AsistenciaVisible = {
   a: { id: number; solicitanteClienteId: number | null; clienteFacturacionId: number | null };
   quien: Quien;
   perfil: PerfilTc;
+  /** Ninguno de sus clientes está en el piloto de `TC_VINCULO_CLIENTES` (sin piloto, siempre false). */
+  fueraDePiloto: boolean;
 };
 
 export function accesoAsistencia(deps: DepsAcceso) {
@@ -51,7 +55,7 @@ export function accesoAsistencia(deps: DepsAcceso) {
       return null;
     }
     const a = (await db.query(`SELECT id, "solicitanteClienteId", "clienteFacturacionId" FROM roadside_assistances WHERE id = $1`, [id])).rows[0];
-    return { id, a, quien, perfil };
+    return { id, a, quien, perfil, fueraDePiloto: !dentroDelPiloto(a?.solicitanteClienteId, a?.clienteFacturacionId) };
   }
 
   return { quienDe, visible };
