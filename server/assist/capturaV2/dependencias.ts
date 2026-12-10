@@ -19,6 +19,7 @@ import { firmarEnFilas } from "../../core/fotosFirmadas.ts";
 import { descargarMedioTwilio } from "../../core/medioTwilio.ts";
 import { registrarFicheroDeAssist } from "../../documentos/servicio.ts";
 import { supabase, SUPABASE_ROADSIDE_BUCKET } from "../../supabase.ts";
+import { descargarMedioSimulado, medioSimulado } from "../simulador/index.ts";
 import { dependenciasReales as ubicacionReal } from "../ubicacion/index.ts";
 import { motivo } from "./filas.ts";
 
@@ -45,7 +46,9 @@ function rutaEnBucket(url: string): string | null {
 export const dependenciasReales: Dependencias = {
   guardarAdjunto: async (mediaUrl, ruta) => {
     try {
-      const medio = await descargarMedioTwilio(mediaUrl);
+      // Staging: los adjuntos del simulador se leen del almacén de pruebas (en producción, siempre null).
+      const simulado = medioSimulado(mediaUrl);
+      const medio = simulado ? { ok: true, status: 200, ...(await descargarMedioSimulado(simulado)) } : await descargarMedioTwilio(mediaUrl);
       if (!medio.ok) return { url: null, sha256: null, error: `Twilio contesta ${medio.status} al descargar el adjunto` };
       const contentType = medio.contentType || "application/octet-stream";
       const ext = contentType.split("/")[1]?.split(";")[0]?.replace(/[^a-z0-9]/gi, "") || "bin";

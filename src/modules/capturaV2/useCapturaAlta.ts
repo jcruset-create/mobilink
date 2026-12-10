@@ -20,7 +20,7 @@ import type { RoadsideAssistanceDraft } from "../roadsideAssistanceTypes";
 import { tokenSesionActual } from "../sesionToken";
 import {
   capturaV2Api, ErrorCaptura,
-  type Accion, type DetalleBorrador, type EstadoCapturaV2, type MensajeCaptura, type ResumenCaptura, type TelefonoReenvio,
+  type Accion, type DetalleBorrador, type EstadoCapturaV2, type MensajeCaptura, type MensajeSinAsignar, type ResumenCaptura, type TelefonoReenvio,
 } from "./api";
 
 /** Interruptor del panel: apagado salvo `VITE_ALTA_MOVIL_V2=1`. */
@@ -118,7 +118,7 @@ export function useCapturaAlta(activo: boolean, conAltaSegura: boolean) {
   const [detalle, setDetalle] = useState<DetalleBorrador | null>(null);
   const [captura, setCaptura] = useState<ResumenCaptura | null>(null);
   const [mensajes, setMensajes] = useState<MensajeCaptura[]>([]);
-  const [sinAsignar, setSinAsignar] = useState(0);
+  const [pendientesAsignar, setPendientesAsignar] = useState<MensajeSinAsignar[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState(false);
   const [conexion, setConexion] = useState(true);
@@ -153,7 +153,7 @@ export function useCapturaAlta(activo: boolean, conAltaSegura: boolean) {
         capturaV2Api.sinAsignar().catch(() => null),
       ]);
       if (tels) setTelefonos(tels);
-      if (sa) setSinAsignar(sa.length);
+      if (sa) setPendientesAsignar(sa);
       const id = borradorRef.current;
       if (id) {
         const d = await capturaV2Api.borrador(id);
@@ -337,6 +337,24 @@ export function useCapturaAlta(activo: boolean, conAltaSegura: boolean) {
     await refrescar();
   }, [refrescar]);
 
+  /**
+   * Un mensaje sin asignar, a la captura de ESTE alta. Solo lo hace el operador,
+   * mensaje a mensaje: nada ambiguo se asigna solo. El servidor comprueba que el
+   * mensaje y la captura son suyos, lo registra y no lo duplica.
+   */
+  const asignarPendiente = useCallback((messageSid: string) => accion(async () => {
+    const sesionId = sesionRef.current;
+    if (!sesionId) throw new Error("Empieza o abre la captura de este alta para añadirle el mensaje.");
+    await capturaV2Api.asignarSinAsignar(messageSid, sesionId);
+    setPendientesAsignar((l) => l.filter((m) => m.messageSid !== messageSid));
+  }), [accion]);
+
+  /** Descartar un sin asignar: no se borra, queda registrado como descartado. */
+  const descartarPendiente = useCallback((messageSid: string) => accion(async () => {
+    await capturaV2Api.descartarSinAsignar(messageSid);
+    setPendientesAsignar((l) => l.filter((m) => m.messageSid !== messageSid));
+  }), [accion]);
+
   /** Alta creada: se olvida lo guardado en el dispositivo. La captura ya está en la asistencia. */
   const terminado = useCallback(() => {
     borrarGuardado(a, usuario);
@@ -360,12 +378,17 @@ export function useCapturaAlta(activo: boolean, conAltaSegura: boolean) {
     disponible,
     estado,
     numeroWhatsapp: estado?.activa ? estado.numeroWhatsapp : null,
+    /** Solo staging: la página del simulador de mensajes entrantes. */
+    simulador: estado?.activa ? (estado.simulador ?? null) : null,
     telefonos,
     telefonosVerificados: telefonos.filter((t) => t.estado === "verificado"),
     detalle,
     captura,
     mensajes,
-    sinAsignar,
+    sinAsignar: pendientesAsignar.length,
+    pendientesAsignar,
+    asignarPendiente,
+    descartarPendiente,
     error,
     ocupado,
     conexion,

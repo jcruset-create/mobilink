@@ -30,6 +30,7 @@ import {
 } from "./capturas.ts";
 import { capturaV2Lista } from "./entrada.ts";
 import { operadorDe, type Operador, type UsuarioDelPanel } from "./identidad.ts";
+import { simuladorPermitido } from "../simulador/index.ts";
 import { apuntarLectura } from "./registro.ts";
 import { altaTelefono, ErrorTelefono, listarTelefonos, revocarTelefono, textoVerificacion } from "./telefonos.ts";
 import { ErrorVinculo, reintentarArchivado } from "./vinculo.ts";
@@ -66,6 +67,8 @@ export function createCapturaV2Router(opts: {
       inactividadMs: inactividadMs(),
       // Para «Abrir WhatsApp» (wa.me sin texto): el operador escribe o reenvía; nada se manda solo.
       numeroWhatsapp: numeroDeMobilink(),
+      // Solo staging: en lugar de WhatsApp, la pantalla ofrece abrir el simulador de mensajes entrantes.
+      simulador: simuladorPermitido() ? "/pruebas/simulador-whatsapp" : null,
     });
   });
 

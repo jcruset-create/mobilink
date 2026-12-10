@@ -7,6 +7,14 @@
 --   Authentication → Users → Add user → «operador.assist2@usuarios.sea»,
 --   contraseña propia seguida de «#SEA», «Auto Confirm User» marcado.
 --
+-- Además, para probar el alta completa con Webfleet SIMULADO (WEBFLEET_SIMULADO=1):
+--   · las furgonetas «PRUEBAS Furgoneta 1..3» reciben un identificador
+--     Webfleet ficticio «SIM-0001..3» (solo si no tienen ninguno);
+--   · los técnicos «PRUEBAS Técnico …» quedan aptos para carretera.
+-- Nada de esto existe en Webfleet: las posiciones las da el simulador.
+--
+-- La ejecuta sola el servidor de STAGING al arrancar con ALTA_SIMULADOR=1
+-- (server/assist/simulador/semilla.ts). También se puede pegar a mano.
 -- Se para si la base no lleva la marca de pruebas del #877. Repetible.
 
 -- Todo en UN bloque: si la base no está marcada, la excepción lo para todo
@@ -36,7 +44,21 @@ begin
          (extract(epoch from now()) * 1000)::bigint
   from app_usuarios a where a.username = 'operador.assist2'
   on conflict ("userId") do nothing;
+
+  -- Furgonetas con identificador Webfleet FICTICIO (el simulador da su posición).
+  update roadside_vehicles v
+     set "webfleetVehicleId" = 'SIM-000' || substring(v.name from 'PRUEBAS Furgoneta ([0-9])$'),
+         "updatedAtMs" = (extract(epoch from now()) * 1000)::bigint
+   where v.name ~ '^PRUEBAS Furgoneta [0-9]$' and v."webfleetVehicleId" is null;
+
+  -- Técnicos de pruebas aptos para carretera (para elegirlos en el alta).
+  update techs set "roadsideCapable" = true
+   where name like 'PRUEBAS Técnico %' and coalesce("roadsideCapable", false) = false;
 end $$;
 
 select 'operador.assist2 enlazado' as que, count(*)::text as cuantos
-from app_usuarios where username = 'operador.assist2';
+from app_usuarios where username = 'operador.assist2'
+union all
+select 'furgonetas con Webfleet simulado', count(*)::text from roadside_vehicles where "webfleetVehicleId" like 'SIM-%'
+union all
+select 'técnicos de pruebas aptos para carretera', count(*)::text from techs where name like 'PRUEBAS Técnico %' and "roadsideCapable";

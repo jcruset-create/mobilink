@@ -61,6 +61,24 @@ export type DetalleBorrador = {
   analisis: Analisis[];
 };
 
+/** Un mensaje de un teléfono del operador que llegó sin captura clara. */
+export type MensajeSinAsignar = {
+  messageSid: string;
+  telefono: string;
+  recibidoAtMs: number;
+  motivo: "tras_cierre" | "ambiguo" | "captura_no_activa" | string;
+  /** Capturas a las que podría pertenecer. Es una pista: nunca se asigna sola. */
+  candidatas: number[];
+  tipo: string;
+  texto: string | null;
+  latitud: number | null;
+  longitud: number | null;
+  direccion: string | null;
+  contacto: string | null;
+  media_stored_url: string | null;
+  mediaError: string | null;
+};
+
 export type MensajeCaptura = {
   id: number;
   message_sid: string;
@@ -100,7 +118,7 @@ export type ResumenCaptura = {
 
 export type EstadoCapturaV2 =
   | { activa: false }
-  | { activa: true; sesionPersonal: boolean; supervisor: boolean; margenMs: number; inactividadMs: number; numeroWhatsapp: string | null };
+  | { activa: true; sesionPersonal: boolean; supervisor: boolean; margenMs: number; inactividadMs: number; numeroWhatsapp: string | null; simulador?: string | null };
 
 export type TelefonoReenvio = { id: number; telefono: string; etiqueta: string | null; estado: "pendiente" | "verificado" | "revocado"; codigoCaducaAtMs?: number | null };
 
@@ -163,5 +181,9 @@ export const capturaV2Api = {
   pausar: (sesionId: number) => pedir<{ ok: true }>(`/capturas/${sesionId}/pausar`, { metodo: "POST" }),
   reanudar: (sesionId: number, pausarOtra = false) => pedir<{ ok: true }>(`/capturas/${sesionId}/reanudar`, { metodo: "POST", cuerpo: { pausarOtra } }),
   cerrar: (sesionId: number) => pedir<{ ok: true }>(`/capturas/${sesionId}/cerrar`, { metodo: "POST" }),
-  sinAsignar: () => pedir<{ mensajes: unknown[] }>("/sin-asignar").then((r) => r.mensajes),
+  sinAsignar: () => pedir<{ mensajes: MensajeSinAsignar[] }>("/sin-asignar").then((r) => r.mensajes),
+  asignarSinAsignar: (messageSid: string, sesionId: number) =>
+    pedir<{ ok: true; mensajeId: number }>(`/sin-asignar/${encodeURIComponent(messageSid)}/asignar`, { metodo: "POST", cuerpo: { captura: sesionId } }),
+  descartarSinAsignar: (messageSid: string) =>
+    pedir<{ ok: true }>(`/sin-asignar/${encodeURIComponent(messageSid)}/descartar`, { metodo: "POST" }),
 };

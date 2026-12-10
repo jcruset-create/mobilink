@@ -367,6 +367,10 @@ export async function sinAsignarDe(op: Operador): Promise<Record<string, unknown
       candidatas: (s.candidatas ?? []).map(Number),
       tipo: f.message_type,
       texto: f.text_content,
+      latitud: f.latitude,
+      longitud: f.longitude,
+      direccion: f.address,
+      contacto: f.contact_name,
       media_stored_url: s.mediaStoredUrl,
       mediaError: s.mediaError,
     };

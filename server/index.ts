@@ -152,6 +152,9 @@ import {
   marcarEsquemaListo, procesarEntradaV2, registrarDependencias as registrarDependenciasCapturaV2, RESPUESTA_V2,
   startCapturaV2, vincularEnAlta,
 } from "./assist/capturaV2/index.ts";
+import { anotarPushSimulado, createSimuladorRouter, simuladorPermitido } from "./assist/simulador/index.ts";
+import { respuestaWebfleetSimulada, webfleetSimuladoActivo } from "./assist/simulador/webfleet.ts";
+import { sembrarPiloto } from "./assist/simulador/semilla.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
 import { createUbicacionPegadaRouter, ubicacionPegadaActiva } from "./assist/ubicacion/index.ts";
 import { createRecepcionVehiculosRouter } from "./recepcionVehiculos/router.ts";
@@ -1342,6 +1345,13 @@ async function sendFcmNotification(
 ) {
   let reclamado = false;
   try {
+    // Staging con simulador: aviso SIMULADO (se reclama y se anota como uno real; no sale nada).
+    if (simuladorPermitido()) {
+      if (envio && !(await envio.reclamar())) return;
+      anotarPushSimulado(techName, title, body);
+      await envio?.anotar("enviado");
+      return;
+    }
     const result = await db.query(
       `SELECT "fcmToken" FROM techs WHERE name = $1 LIMIT 1`,
       [techName]
@@ -1769,8 +1779,13 @@ async function getWebfleetVehiclePosition(vehicleId: string): Promise<{
   speedKmh: number | null;
   moving: boolean | null;
 }> {
-  const { url, headers } = buildWebfleetRequest("showObjectReportExtern", { objectno: vehicleId });
-  const response = await fetch(url, { headers });
+  // Staging con WEBFLEET_SIMULADO=1: posiciones del simulador (nunca Webfleet real). En producción, siempre Webfleet.
+  const response = webfleetSimuladoActivo()
+    ? await respuestaWebfleetSimulada(vehicleId)
+    : await (async () => {
+        const { url, headers } = buildWebfleetRequest("showObjectReportExtern", { objectno: vehicleId });
+        return fetch(url, { headers });
+      })();
 
   if (!response.ok) throw new Error(`Webfleet error HTTP ${response.status}`);
 
@@ -7891,8 +7906,13 @@ app.get("/api/webfleet/debug-odometer", exigirCredencial(requirePanelRole), asyn
 
 app.get("/api/webfleet/vehicles", exigirCredencial(requirePanelRole), async (_req, res) => {
   try {
-    const { url, headers } = buildWebfleetRequest("showObjectReportExtern");
-    const response = await fetch(url, { headers });
+    // Staging con WEBFLEET_SIMULADO=1: furgonetas del simulador (nunca Webfleet real).
+    const response = webfleetSimuladoActivo()
+      ? await respuestaWebfleetSimulada()
+      : await (async () => {
+          const { url, headers } = buildWebfleetRequest("showObjectReportExtern");
+          return fetch(url, { headers });
+        })();
     if (!response.ok) return res.status(502).json({ error: `Webfleet error HTTP ${response.status}` });
 
     const data = await jsonAjeno(response);
@@ -24694,6 +24714,15 @@ app.use(
   "/api/assist/captura-v2",
   createCapturaV2Router({ proteger: requireSupervisorRole, usuarioDelPanel: (req) => getAssistPanelUser(req) })
 );
+
+// Simulador de WhatsApp entrante del piloto: SOLO staging (MOBILINK_ENTORNO=staging y ALTA_SIMULADOR=1).
+// En producción ni se monta: no existe la ruta ni la página.
+if (simuladorPermitido()) {
+  app.use(createSimuladorRouter({ proteger: requireSupervisorRole, usuarioDelPanel: (req) => getAssistPanelUser(req) }));
+  console.warn("[simulador] Simulador de WhatsApp entrante activo (entorno de pruebas).");
+  // Datos ficticios del piloto (segundo operador, furgonetas SIM-…): solo en una base marcada como de pruebas.
+  void sembrarPiloto().catch((e) => console.warn("[simulador] semilla del piloto no aplicada:", e instanceof Error ? e.message : e));
+}
 
 // Avisos de WhatsApp de Assist (outbox): estado y resolución de envíos inciertos.
 app.use(

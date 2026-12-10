@@ -11,6 +11,7 @@ import { CircleDot, Copy, FileText, Image as ImageIcon, MapPin, MessageCircle, M
 
 import type { CapturaAlta } from "../../modules/capturaV2/useCapturaAlta";
 import { enlaceWhatsapp } from "../../modules/capturaV2/useCapturaAlta";
+import { PanelSinAsignar } from "./SinAsignar";
 
 const ESTADO: Record<string, { texto: string; clase: string }> = {
   sin_captura: { texto: "Sin empezar", clase: "border-slate-600 bg-slate-800 text-slate-300" },
@@ -77,11 +78,7 @@ export function BloqueCaptura({ c }: { c: CapturaAlta }) {
         </div>
       )}
 
-      {c.sinAsignar > 0 && (
-        <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs font-bold text-amber-300" data-testid="sin-asignar">
-          {c.sinAsignar === 1 ? "1 mensaje pendiente de asignar" : `${c.sinAsignar} mensajes pendientes de asignar`} (llegaron sin captura clara).
-        </div>
-      )}
+      <PanelSinAsignar c={c} />
 
       {analisis && (
         <div className="mt-2 flex items-center gap-2 text-xs text-slate-400" data-testid="estado-analisis">
@@ -97,6 +94,12 @@ export function BloqueCaptura({ c }: { c: CapturaAlta }) {
           <button type="button" className={`${BOTON} col-span-2 border-emerald-500/50 bg-emerald-600 text-white`} disabled={c.ocupado || sinTelefono} onClick={() => void c.empezar().catch(() => {})} data-testid="empezar-captura">
             <CircleDot className="h-4 w-4" /> Empezar captura
           </button>
+        )}
+        {!wa && c.simulador && ev !== "convertida" && ev !== "caducada" && (
+          // Staging: no hay número de WhatsApp; los mensajes se simulan desde esta página.
+          <a href={c.simulador} target="_blank" rel="noopener" className={`${BOTON} ${ev === "activa" || ev === "pausada" || ev === "cerrada" ? "" : "col-span-2"} border-orange-500/50 bg-orange-500/10 text-orange-300`} data-testid="abrir-simulador">
+            <MessageCircle className="h-4 w-4" /> Abrir simulador (pruebas)
+          </a>
         )}
         {wa && ev !== "convertida" && ev !== "caducada" && (
           // Solo abre la conversación. No lleva texto: nada se envía sin que la persona lo haga.
@@ -183,6 +186,11 @@ function RegistroTelefono({ c, wa }: { c: CapturaAlta; wa: string | null }) {
             {wa && (
               <a href={wa} target="_blank" rel="noopener noreferrer" className={`${BOTON} border-emerald-500/40 bg-emerald-500/10 text-emerald-300`}>
                 <MessageCircle className="h-4 w-4" /> Abrir WhatsApp
+              </a>
+            )}
+            {!wa && c.simulador && (
+              <a href={c.simulador} target="_blank" rel="noopener" className={`${BOTON} border-orange-500/50 bg-orange-500/10 text-orange-300`} data-testid="abrir-simulador-codigo">
+                <MessageCircle className="h-4 w-4" /> Simulador
               </a>
             )}
           </div>
