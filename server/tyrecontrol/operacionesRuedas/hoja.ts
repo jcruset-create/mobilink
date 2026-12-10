@@ -13,7 +13,8 @@
  *  1. Fotos obligatorias al enviar a validar (diseño §6): se engancha al punto
  *     de extensión `registrarComprobacionEnvio` de la unidad 1. Cuentan las
  *     evidencias del bucket privado (unidad 2) subidas con el `clientOpId` de
- *     la operación, del mismo papel y de la misma empresa de TC.
+ *     la operación, del mismo papel y de la misma empresa de TC. La regla es
+ *     `fotosObligatorias.ts`, compartida con la validación de oficina.
  *
  *  2. Panel: `GET /api/tyrecontrol/asistencias/:id/ruedas/stock?rol=` — el
  *     almacén de LA EMPRESA DEL VEHÍCULO (D4) para elegir el neumático que
@@ -36,12 +37,12 @@
 import { json, Router, type Express, type Request, type RequestHandler, type Response } from "express";
 
 import db from "../../db.ts";
-import { FOTOS_OBLIGATORIAS, fotosQueFaltan, type KindFoto } from "../../../shared/hojaRuedas.ts";
 import { accesoAsistencia, rolRestringido, type DepsAcceso } from "../accesoAsistencia.ts";
 import { evidenciasEncendidas } from "../evidenciasTc.ts";
 import { ruedasEncendido } from "../ruedas.ts";
 import { ambitoDeClientes, dentroDelPiloto, leerVinculos } from "../vinculoEmpresa.ts";
 import { esRol } from "./dominio.ts";
+import { FOTOS_OBLIGATORIAS, fotosQueFaltanDe, type KindFoto } from "./fotosObligatorias.ts";
 import { ruedasOperacionesEncendido } from "./esquema.ts";
 import {
   crearOperacion, editarOperacion, enviarAValidar, ErrorOperacion, listarOperaciones, registrarComprobacionEnvio,
@@ -58,19 +59,12 @@ export function hojaEncendida(env: Record<string, string | undefined> = process.
 /* ── 1 · Fotos obligatorias ──────────────────────────────────────────────── */
 
 /**
- * Las fotos que faltan para enviar a validar. Valen las del `clientOpId` de la
- * operación, de su papel (tractora o remolque) y de su empresa de TC: una foto
- * subida con el vehículo de antes de un cambio de vínculo no cuenta.
+ * Las fotos que faltan para enviar a validar. La regla (tabla y filtro: mismo
+ * `clientOpId`, papel y empresa de TC) es la de `fotosObligatorias.ts`, la
+ * misma que aplica la validación de oficina.
  */
-export const comprobarFotos: ComprobacionEnvio = async (op, c) => {
-  const r = await c.query(
-    `SELECT DISTINCT kind FROM asistencia_tc_evidencias
-      WHERE assistance_id = $1 AND client_op_id = $2 AND rol = $3
-        AND (tc_empresa_id IS NULL OR tc_empresa_id = $4)`,
-    [op.assistanceId, op.clientOpId, op.rol, op.tcEmpresaId]);
-  return fotosQueFaltan(op.tipo, r.rows.map((x) => String(x.kind)))
-    .map((k: KindFoto) => ({ campo: `fotos.${k}`, codigo: "foto_obligatoria" }));
-};
+export const comprobarFotos: ComprobacionEnvio = async (op, c) =>
+  (await fotosQueFaltanDe(op, c)).map((k: KindFoto) => ({ campo: `fotos.${k}`, codigo: "foto_obligatoria" }));
 
 export { FOTOS_OBLIGATORIAS };
 
