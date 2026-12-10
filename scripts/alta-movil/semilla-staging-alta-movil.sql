@@ -20,8 +20,14 @@
 -- Todo en UN bloque: si la base no está marcada, la excepción lo para todo
 -- (en psql un error suelto no detiene las sentencias siguientes).
 do $$
+declare marca text := coalesce(current_setting('mobilink.entorno', true), '');
 begin
-  if coalesce(current_setting('mobilink.entorno', true), '') <> 'pruebas' then
+  -- La marca, como en el arranque de staging (#877): parámetro de la base o
+  -- del rol, o la tabla mobilink_meta.entorno.
+  if marca <> 'pruebas' and to_regclass('mobilink_meta.entorno') is not null then
+    execute 'select coalesce((select valor from mobilink_meta.entorno limit 1), '''')' into marca;
+  end if;
+  if marca <> 'pruebas' then
     raise exception 'Esta base no está marcada como de pruebas (mobilink.entorno). No se siembra nada.';
   end if;
 
