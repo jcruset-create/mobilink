@@ -36,7 +36,8 @@ const vinculo = async (id: number, rol: string) => (await V.leerVinculos(id)).fi
 
 type Como = { userId?: string | null; esAdmin?: boolean; tallerId?: number | null } | null;
 /** Cuerpo JSON de una respuesta: en una prueba se lee campo a campo. */
-type Json = { [k: string]: Json } & Json[] & string & number & boolean;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- JSON de respuesta en una prueba
+type Json = any;
 async function api(ruta: string, como: Como, opts: { method?: string; body?: unknown } = {}) {
   const res = await fetch(`${base}${ruta}`, {
     method: opts.method ?? "GET",
