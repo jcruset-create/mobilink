@@ -6599,7 +6599,7 @@ app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
              -- F2-2: por JSON para no fallar en bases sin la columna todavía.
              COALESCE((to_jsonb(p)->>'validadorNeumaticos')::boolean, false) AS "validadorNeumaticos"
       FROM app_usuarios u
-      LEFT JOIN assist_panel_users p ON p."userId" = u.id
+      LEFT JOIN assist_panel_users p ON p."userId" = u.id::text
       WHERE u.activo = true
       ORDER BY u.nombre ASC NULLS LAST, u.username ASC
     `);
