@@ -17,6 +17,10 @@
  *   mobilink-access diagnostico telefonos <dispositivo>
  *       cuántos números tiene el grupo y en qué sección está (enmascarados).
  *
+ *   mobilink-access diagnostico registro
+ *       comprueba la cadena de huellas del registro de operaciones (líneas
+ *       borradas, cambiadas o ilegibles). Sin red, no toca el router.
+ *
  * Lee la misma configuración que el servicio (pasarela.env y secretos.env,
  * cargados por el lanzador `mobilink-access`). Funciona aunque el servicio
  * esté en SIMULACIÓN: así se comprueba el router real (TLS, latencia, lista)
@@ -28,6 +32,7 @@ import fs from "node:fs";
 import net from "node:net";
 import { analizarPem } from "../src/adapters/teltonika/certificado.ts";
 import { enmascarar } from "../src/adapters/teltonika/telefonos.ts";
+import { verificarCadena } from "../src/audit/auditoria.ts";
 import { cerrarConexiones, enRedes } from "../src/adapters/teltonika/transporte.ts";
 import { cargarConfig, credencialesDe, type Config } from "../src/config/config.ts";
 import { prepararReal } from "../src/devices/dispositivos.ts";
@@ -89,6 +94,19 @@ async function main() {
     process.exitCode = ok || cfg.modo !== "real" ? 0 : 1;
     return;
   }
+  if (accion === "registro") {
+    const ficheros = fs.existsSync(cfg.carpetaDatos) ? fs.readdirSync(cfg.carpetaDatos).filter((f) => /^operaciones-\d{4}-\d{2}\.jsonl$/.test(f)).sort() : [];
+    let ok = true;
+    for (const f of ficheros) {
+      const r = verificarCadena(`${cfg.carpetaDatos}/${f}`);
+      const bien = r.rota === null && r.ilegibles === 0;
+      if (!bien) ok = false;
+      console.log(`${bien ? "OK   " : "FALLA"} ${f}: ${r.lineas} líneas${r.sinCadena ? ` (${r.sinCadena} de versiones sin cadena)` : ""}${r.ilegibles ? ` · ${r.ilegibles} ilegibles` : ""}${r.rota !== null ? ` · cadena rota en la línea ${r.rota}` : ""}`);
+    }
+    if (!ficheros.length) console.log("No hay registros de operaciones todavía.");
+    process.exitCode = ok ? 0 : 1;
+    return;
+  }
   if (cfg.modo !== "real") {
     // El servicio sigue en SIMULACIÓN; estas comprobaciones son de SÓLO LECTURA y
     // hablan con el router real desde esta herramienta, no desde el servicio.
@@ -115,13 +133,18 @@ async function main() {
   if (accion === "latencia") {
     const veces = Math.min(Math.max(Number(extra ?? 10) || 10, 2), 50);
     const tiempos: number[] = [];
+    const reutilizadas: number[] = [];
+    const nuevas: number[] = [];
     let fallos = 0;
     for (let i = 0; i < veces; i++) {
       const e = await rut.estado();
       if (!e.online || e.codigo) {
         fallos++;
         console.log(`  #${i + 1}: FALLA ${e.codigo ?? ""} ${e.mensaje ?? ""}`);
-      } else tiempos.push(e.latenciaMs);
+      } else {
+        tiempos.push(e.latenciaMs);
+        if (i > 0) (e.conexionReutilizada ? reutilizadas : nuevas).push(e.latenciaMs);
+      }
       await new Promise((ok) => setTimeout(ok, 300));
     }
     cerrarConexiones();
@@ -134,6 +157,9 @@ async function main() {
     console.log(`Estado de la salida, ${veces} consultas (sin activarla):`);
     console.log(`  primera (saludo TLS + sesión): ${primera} ms`);
     if (resto.length) console.log(`  siguientes: mín ${Math.min(...resto)} · mediana ${percentil(resto, 50)} · p95 ${percentil(resto, 95)} · máx ${Math.max(...resto)} ms`);
+    // INC-08: si las «siguientes» no reutilizan la conexión, cada una paga un saludo TLS completo (2 viajes más).
+    console.log(`  siguientes con conexión TLS REUTILIZADA: ${reutilizadas.length}${reutilizadas.length ? ` (mediana ${percentil(reutilizadas, 50)} ms)` : ""} · con conexión NUEVA: ${nuevas.length}${nuevas.length ? ` (mediana ${percentil(nuevas, 50)} ms)` : ""}`);
+    if (nuevas.length > reutilizadas.length) console.log("  AVISO: la mayoría de consultas abren conexión nueva (el router no la mantiene o PASARELA_CONEXION_LIBRE_MS=0). Ver LATENCIA.md.");
     console.log(`  fallos: ${fallos}`);
     console.log("Una apertura cuesta como una consulta «siguiente» con la sesión abierta, o como la primera si lleva un rato parada.");
     return;
@@ -144,7 +170,7 @@ async function main() {
     console.log(`Grupo «${d.grupo.nombre}»: ${lista.length} números: ${lista.map(enmascarar).join(", ")}`);
     return;
   }
-  console.error("Uso: diagnostico.ts config | tls <dispositivo> | latencia <dispositivo> [veces] | telefonos <dispositivo>");
+  console.error("Uso: diagnostico.ts config | registro | tls <dispositivo> | latencia <dispositivo> [veces] | telefonos <dispositivo>");
   process.exitCode = 2;
 }
 

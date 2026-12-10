@@ -22,9 +22,13 @@
  */
 
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { clasificarErrorDeRed, clasificarRespuestaAjena, diagnosticoDeCodigo, esDeLaPasarela, type Clasificacion } from "./diagnostico.ts";
 import {
   ErrorDispositivo,
   type AccessDeviceAdapter,
+  type Diagnostico,
+  type Entrega,
+  type ModoEjecucion,
   type DispositivoAcceso,
   type PlanTelefonos,
   type ResultadoConexion,
@@ -63,39 +67,36 @@ export function firmaPasarela(secreto: string, ts: string, metodo: string, ruta:
   return `v1=${createHmac("sha256", secreto).update(base).digest("hex")}`;
 }
 
-type Respuesta = { status: number; j: Record<string, unknown> };
+type Respuesta = { status: number; j: Record<string, unknown>; requestId: string };
+
+/**
+ * Error hablando con la pasarela, con su clasificación por capas. Es un
+ * `ErrorDispositivo` (mismo `code`), así que quien sólo mira el código sigue
+ * funcionando igual.
+ */
+export class ErrorPasarela extends ErrorDispositivo {
+  readonly diagnosis: Diagnostico;
+  readonly delivery: Entrega;
+  constructor(c: Clasificacion) {
+    super(c.code, c.message);
+    this.diagnosis = c.diagnosis;
+    this.delivery = c.delivery;
+  }
+}
 
 /** Errores de red en los que la petición no llegó a salir (no hay conexión). */
-const SIN_CONECTAR = new Set([
-  "ECONNREFUSED",
-  "ENOTFOUND",
-  "EAI_AGAIN",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-  "UND_ERR_CONNECT_TIMEOUT",
-  // El certificado de la pasarela no se pudo verificar: se cortó antes de mandar nada.
-  "CERT_HAS_EXPIRED",
-  "DEPTH_ZERO_SELF_SIGNED_CERT",
-  "SELF_SIGNED_CERT_IN_CHAIN",
-  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
-  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
-  "ERR_TLS_CERT_ALTNAME_INVALID",
-]);
-/**
- * Respuestas de Cloudflare cuando NO llegó a conectar con el origen (521: el
- * origen rechaza, 522/523: no se alcanza, 530: túnel sin conectar). En esos
- * casos es seguro que la orden no salió hacia la pasarela.
- */
-const PROXY_SIN_ORIGEN = new Set([521, 522, 523, 530]);
-
 export function sinConectar(e: unknown): boolean {
-  const causa = (e as { cause?: { code?: unknown; cause?: { code?: unknown } } })?.cause;
-  const codigo = causa?.code ?? causa?.cause?.code;
-  return typeof codigo === "string" && SIN_CONECTAR.has(codigo);
+  return clasificarErrorDeRed(e).delivery === "no_enviada";
 }
 
 async function llamar(metodo: "GET" | "POST" | "DELETE", ruta: string, cuerpo?: unknown, idem?: string): Promise<Respuesta> {
-  const d = destino();
+  let d: Destino;
+  try {
+    d = destino();
+  } catch (e) {
+    const m = e instanceof Error ? e.message : "La pasarela no está configurada.";
+    throw new ErrorPasarela({ code: "NOT_CONFIGURED", delivery: "no_enviada", diagnosis: { capa: "config_mobilink", certeza: "confirmada", codigo: "SIN_CONFIGURAR" }, message: m });
+  }
   const texto = cuerpo === undefined ? "" : JSON.stringify(cuerpo);
   const requestId = randomUUID();
   const ts = String(Date.now());
@@ -116,21 +117,19 @@ async function llamar(metodo: "GET" | "POST" | "DELETE", ruta: string, cuerpo?: 
     // Sin seguir redirecciones: la firma y el token no se reenvían a otro sitio.
     r = await fetch(`${d.url}${ruta}`, { method: metodo, headers: cab, body: texto || undefined, redirect: "manual", signal: AbortSignal.timeout(TIEMPO_MS) });
   } catch (e) {
-    // «OFFLINE» sólo si es seguro que la petición NO salió (no se pudo conectar).
-    // Cualquier otro corte (tiempo agotado, conexión cerrada a mitad) puede
-    // haber llegado: «TIMEOUT», resultado desconocido, y no se reintenta.
-    if (sinConectar(e)) throw new ErrorDispositivo("OFFLINE", "No se llega a la pasarela de accesos.");
-    const tiempo = (e as Error).name === "TimeoutError";
-    throw new ErrorDispositivo("TIMEOUT", tiempo ? "La pasarela de accesos no contesta." : "Se cortó la conexión con la pasarela: no se sabe si la orden llegó.");
+    // «no enviada» sólo si es seguro que la petición NO salió. Cualquier otro
+    // corte (tiempo agotado, conexión cerrada a mitad) puede haber llegado:
+    // resultado desconocido, y no se reintenta.
+    throw new ErrorPasarela(clasificarErrorDeRed(e));
   }
   const j = ((await r.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
-  if (r.status === 401) throw new ErrorDispositivo("AUTH_FAILED", "La pasarela rechazó la firma del servidor (secreto o reloj).");
-  // Cloudflare Access corta ANTES de llegar a la pasarela (token de servicio
-  // ausente o malo): no salió ninguna orden.
-  if ((r.status === 302 || r.status === 403) && !("ok" in j) && !("estado" in j)) {
-    throw new ErrorDispositivo("AUTH_FAILED", "El acceso a la pasarela (Cloudflare Access) rechazó al servidor: revisa el token de servicio.");
+  // Contestó algo que NO es la pasarela (Cloudflare u otro proxy): se clasifica
+  // por capas y NUNCA se interpreta como una respuesta de la pasarela (INC-03).
+  if (!esDeLaPasarela(j)) throw new ErrorPasarela(clasificarRespuestaAjena(r.status));
+  if (r.status === 401) {
+    throw new ErrorPasarela({ code: "AUTH_FAILED", delivery: "no_enviada", diagnosis: diagnosticoDeCodigo("FIRMA_NO_VALIDA"), message: "La pasarela rechazó la firma del servidor (secreto o reloj)." });
   }
-  return { status: r.status, j };
+  return { status: r.status, j, requestId };
 }
 
 function clave(d: DispositivoAcceso): string {
@@ -139,14 +138,19 @@ function clave(d: DispositivoAcceso): string {
 }
 
 const sinPrefijoEs = (n: string) => (/^[6789]\d{8}$/.test(n) ? `+34${n}` : n);
+const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? Math.round(x) : null);
+export const modoDeRespuesta = (j: Record<string, unknown>): ModoEjecucion | null => (j.modo === "real" ? "real" : j.modo === "simulacion" ? "simulacion" : null);
 
 export class GatewayAdapter implements AccessDeviceAdapter {
   async testConnection(d: DispositivoAcceso): Promise<ResultadoConexion> {
     const t0 = Date.now();
     try {
       const { status, j } = await llamar("GET", `/devices/${clave(d)}/status`);
-      if (status === 404) return { ok: false, latencyMs: Date.now() - t0, code: "NOT_CONFIGURED", message: "La pasarela no tiene ese dispositivo en su registro." };
-      if (j.online !== true) return { ok: false, latencyMs: Date.now() - t0, code: "OFFLINE", message: String(j.mensaje ?? "El router no contesta a la pasarela.") };
+      // Es JSON de la propia pasarela (llamar lo garantiza): aquí sí es «no está en su registro».
+      if (status === 404) return { ok: false, latencyMs: Date.now() - t0, code: "NOT_CONFIGURED", message: "La pasarela no tiene ese dispositivo en su registro.", diagnosis: diagnosticoDeCodigo("NO_EXISTE") };
+      if (status !== 200) return { ok: false, latencyMs: Date.now() - t0, code: "ERROR", message: String(j.mensaje ?? `La pasarela contestó ${status}.`), diagnosis: diagnosticoDeCodigo(j.codigo, "pasarela") };
+      // La pasarela contesta y dice que el ROUTER no: ahora sí es el router (o la VPN).
+      if (j.online !== true) return { ok: false, latencyMs: Date.now() - t0, code: "OFFLINE", message: String(j.mensaje ?? "El router no contesta a la pasarela."), diagnosis: diagnosticoDeCodigo(j.codigo, "vpn_rms") };
       return { ok: true, latencyMs: Date.now() - t0 };
     } catch (e) {
       return fallo(e, t0);
@@ -155,38 +159,51 @@ export class GatewayAdapter implements AccessDeviceAdapter {
 
   async getStatus(d: DispositivoAcceso) {
     const r = await this.testConnection(d);
-    return { online: r.ok, latencyMs: r.latencyMs, code: r.code, message: r.message };
+    return { online: r.ok, latencyMs: r.latencyMs, code: r.code, message: r.message, diagnosis: r.diagnosis };
   }
 
   async activateOutput(d: DispositivoAcceso, s: SalidaAcceso): Promise<ResultadoSalida> {
     const t0 = Date.now();
-    if (!s.gatewayDoorKey) return { ok: false, latencyMs: 0, code: "NOT_CONFIGURED", message: "La salida no tiene clave de puerta de la pasarela." };
+    if (!s.gatewayDoorKey) {
+      return { ok: false, latencyMs: 0, code: "NOT_CONFIGURED", delivery: "no_enviada", message: "La salida no tiene clave de puerta de la pasarela.", diagnosis: { capa: "config_mobilink", certeza: "confirmada", codigo: "SIN_CLAVE_PUERTA" } };
+    }
     try {
-      const { status, j } = await llamar(
+      const { status, j, requestId } = await llamar(
         "POST",
         `/doors/${encodeURIComponent(s.gatewayDoorKey)}/open`,
         { caducaEn: Date.now() + CADUCIDAD_APERTURA_MS, solicitante: s.solicitante ?? null },
         s.idempotencyKey ?? randomUUID()
       );
       const estado = String(j.estado ?? "");
-      const base = { latencyMs: Date.now() - t0, httpStatus: status, message: typeof j.mensaje === "string" ? j.mensaje : undefined };
-      // Contestó algo que NO es la pasarela (un proxy delante, p. ej. Cloudflare).
-      if (typeof j.estado !== "string" && typeof j.ok !== "boolean") {
-        // El proxy no llegó a conectar con el origen: la orden no salió.
-        if (PROXY_SIN_ORIGEN.has(status)) return { ok: false, ...base, code: "OFFLINE", message: "No se llega a la pasarela de accesos." };
-        // Cualquier otra cosa (502, 504, 524…): puede haber llegado. Sin confirmar, y no se repite.
-        return { ok: false, ...base, code: "TIMEOUT", message: "Respuesta inesperada entre Mobilink y la pasarela: no se sabe si la orden llegó." };
-      }
-      if (status === 200 && j.ok === true && estado === "impulso_confirmado") return { ok: true, ...base };
+      const tiempos = (j.tiempos ?? null) as { conexionReutilizada?: unknown } | null;
+      const base = {
+        latencyMs: Date.now() - t0,
+        httpStatus: status,
+        message: typeof j.mensaje === "string" ? j.mensaje : undefined,
+        // El modo lo dice QUIEN EJECUTÓ la orden, en su respuesta (INC-01).
+        mode: modoDeRespuesta(j),
+        requestId,
+        operationId: typeof j.operacion === "string" ? j.operacion : null,
+        gatewayMs: num(j.enPasarelaMs),
+        routerMs: num(j.latenciaMs),
+        sessionReused: typeof tiempos?.conexionReutilizada === "boolean" ? tiempos.conexionReutilizada : null,
+      };
+      if (status === 200 && j.ok === true && estado === "impulso_confirmado") return { ok: true, ...base, delivery: "enviada" };
       // Se mandó y no se sabe si se ejecutó: NO se reintenta (la pasarela tampoco).
-      if (estado === "desconocido") return { ok: false, ...base, code: "TIMEOUT" };
-      if (estado === "error_comunicacion") return { ok: false, ...base, code: "OFFLINE" };
-      if (status === 404) return { ok: false, ...base, code: "NOT_CONFIGURED", message: "La pasarela no tiene esa puerta en su registro." };
-      if (status === 429) return { ok: false, ...base, code: "ERROR", message: String(j.mensaje ?? "Demasiadas órdenes seguidas a esta puerta.") };
-      return { ok: false, ...base, code: "OUTPUT_FAILED" };
+      if (estado === "desconocido") return { ok: false, ...base, code: "TIMEOUT", delivery: "desconocida", diagnosis: diagnosticoDeCodigo(j.codigo ?? "SIN_CONFIRMAR", "apertura_incierta") };
+      // La orden no llegó a salir hacia el router.
+      if (estado === "error_comunicacion") return { ok: false, ...base, code: "OFFLINE", delivery: "no_enviada", diagnosis: diagnosticoDeCodigo(j.codigo, "vpn_rms") };
+      if (status === 404) return { ok: false, ...base, code: "NOT_CONFIGURED", delivery: "no_enviada", message: "La pasarela no tiene esa puerta en su registro.", diagnosis: diagnosticoDeCodigo("NO_EXISTE") };
+      // La misma clave sigue en curso en la pasarela: no se sabe todavía; no se manda otra.
+      if (status === 409) return { ok: false, ...base, code: "TIMEOUT", delivery: "desconocida", diagnosis: { capa: "apertura_incierta", certeza: "confirmada", codigo: String(j.codigo ?? "EN_CURSO") } };
+      if (status === 429) return { ok: false, ...base, code: "ERROR", delivery: "no_enviada", message: String(j.mensaje ?? "Demasiadas órdenes seguidas a esta puerta."), diagnosis: { capa: "pasarela", certeza: "confirmada", codigo: String(j.codigo ?? "DEMASIADO_SEGUIDO") } };
+      if (status === 410) return { ok: false, ...base, code: "ERROR", delivery: "no_enviada", diagnosis: { capa: "tiempo_agotado", certeza: "confirmada", codigo: "CADUCADA" } };
+      // Rechazada por el router (llegó) o por la pasarela antes de mandarla (423 laboratorio, 422…).
+      return { ok: false, ...base, code: "OUTPUT_FAILED", delivery: estado === "rechazada" && status !== 423 ? "enviada" : "no_enviada", diagnosis: diagnosticoDeCodigo(j.codigo, "api_rutos") };
     } catch (e) {
-      // Sin respuesta de la pasarela: puede que la orden llegara. Resultado desconocido.
-      return fallo(e, t0);
+      // Sin respuesta de la pasarela: si pudo llegar, resultado desconocido (TIMEOUT), nunca se repite.
+      const f = fallo(e, t0);
+      return f.delivery === "desconocida" ? { ...f, code: "TIMEOUT" } : f;
     }
   }
 
@@ -225,9 +242,26 @@ export class GatewayAdapter implements AccessDeviceAdapter {
 }
 
 function fallo(e: unknown, t0: number) {
-  const err = e instanceof ErrorDispositivo ? e : new ErrorDispositivo("ERROR", "Error inesperado hablando con la pasarela de accesos.");
-  return { ok: false as const, latencyMs: Date.now() - t0, code: err.code, message: err.message };
+  const latencyMs = Date.now() - t0;
+  if (e instanceof ErrorPasarela) return { ok: false as const, latencyMs, code: e.code, message: e.message, diagnosis: e.diagnosis, delivery: e.delivery };
+  if (e instanceof ErrorDispositivo) {
+    return { ok: false as const, latencyMs, code: e.code, message: e.message, delivery: "no_enviada" as Entrega, diagnosis: { capa: e.code === "NOT_CONFIGURED" ? ("config_mobilink" as const) : ("desconocida" as const), certeza: "probable" as const, codigo: e.code } };
+  }
+  return { ok: false as const, latencyMs, code: "ERROR" as const, message: "Error inesperado hablando con la pasarela de accesos.", delivery: "desconocida" as Entrega, diagnosis: { capa: "desconocida" as const, certeza: "probable" as const, codigo: "INESPERADO" } };
 }
+
+/**
+ * Estado del REGISTRO de la pasarela tal y como se ha podido consultar (INC-03):
+ *   consultado          la pasarela contestó con su registro (presente/ausente es fiable)
+ *   inalcanzable        no se llegó a la pasarela (red, túnel, servicio parado…)
+ *   error_autenticacion Cloudflare Access o la firma HMAC rechazaron al servidor
+ *   error_servidor      la pasarela contestó con un error
+ *   sin_configurar      faltan las variables en el servidor de Mobilink
+ *   desconocido         cualquier otra cosa
+ * Un fallo de comunicación NUNCA se convierte en una lista vacía: se devuelve
+ * el último registro bueno, marcado como ANTIGUO (`stale`).
+ */
+export type EstadoRegistro = "consultado" | "inalcanzable" | "error_autenticacion" | "error_servidor" | "sin_configurar" | "desconocido";
 
 /**
  * Lo que dice la pasarela de sí misma: si está configurada y contesta, en qué
@@ -237,32 +271,67 @@ function fallo(e: unknown, t0: number) {
  */
 export type InfoPasarela = {
   configured: boolean;
+  /** Sólo true si contestó LA PASARELA (su JSON), no un proxy delante. */
   reachable: boolean;
   mode: "simulacion" | "real" | null;
-  devices: { key: string; name: string; model: string; protectedCount: number }[];
+  registry: EstadoRegistro;
+  /** true = `devices`/`doors` son del último registro bueno, no de ahora. */
+  stale: boolean;
+  checkedAt: string;
+  lastGoodAt: string | null;
+  diagnosis: Diagnostico | null;
+  devices: { key: string; name: string; model: string; protectedCount: number; stage: "laboratorio" | "produccion" | null }[];
   doors: { key: string; name: string; device: string; pulseMs: number }[];
   message: string | null;
 };
 
+type Registro = Pick<InfoPasarela, "mode" | "devices" | "doors">;
+let ultimoBueno: { registro: Registro; en: string } | null = null;
+/** Sólo para las pruebas. */
+export function olvidarRegistroPasarela() {
+  ultimoBueno = null;
+}
+
 export async function infoPasarela(): Promise<InfoPasarela> {
-  const vacia = { devices: [], doors: [] };
+  const ahora = new Date().toISOString();
+  const conAntiguo = (registry: EstadoRegistro, message: string, diagnosis: Diagnostico | null, configured = true): InfoPasarela => ({
+    configured,
+    reachable: false,
+    registry,
+    stale: !!ultimoBueno,
+    checkedAt: ahora,
+    lastGoodAt: ultimoBueno?.en ?? null,
+    diagnosis,
+    mode: ultimoBueno?.registro.mode ?? null,
+    devices: ultimoBueno?.registro.devices ?? [],
+    doors: ultimoBueno?.registro.doors ?? [],
+    message,
+  });
   if (!process.env.ACCESS_GATEWAY_URL || !process.env.ACCESS_GATEWAY_SECRET) {
-    return { configured: false, reachable: false, mode: null, ...vacia, message: "Falta ACCESS_GATEWAY_URL o ACCESS_GATEWAY_SECRET en el servidor." };
+    return { ...conAntiguo("sin_configurar", "Falta ACCESS_GATEWAY_URL o ACCESS_GATEWAY_SECRET en el servidor.", { capa: "config_mobilink", certeza: "confirmada", codigo: "SIN_CONFIGURAR" }, false), stale: false, devices: [], doors: [], mode: null, lastGoodAt: null };
   }
   try {
     const { status, j } = await llamar("GET", "/devices");
-    if (status !== 200) return { configured: true, reachable: true, mode: null, ...vacia, message: String(j.mensaje ?? `La pasarela contestó ${status}.`) };
+    if (status !== 200 || !Array.isArray(j.dispositivos)) {
+      return { ...conAntiguo("error_servidor", String(j.mensaje ?? `La pasarela contestó ${status}.`), diagnosticoDeCodigo(j.codigo, "pasarela")), reachable: true };
+    }
     const lista = (x: unknown) => (Array.isArray(x) ? (x as Record<string, unknown>[]) : []);
-    return {
-      configured: true,
-      reachable: true,
-      mode: j.modo === "real" ? "real" : j.modo === "simulacion" ? "simulacion" : null,
-      devices: lista(j.dispositivos).map((d) => ({ key: String(d.clave), name: String(d.nombre ?? ""), model: String(d.modelo ?? ""), protectedCount: Number(d.protegidos ?? 0) })),
+    const registro: Registro = {
+      mode: modoDeRespuesta(j),
+      devices: lista(j.dispositivos).map((d) => ({
+        key: String(d.clave),
+        name: String(d.nombre ?? ""),
+        model: String(d.modelo ?? ""),
+        protectedCount: Number(d.protegidos ?? 0),
+        stage: d.etapa === "produccion" ? "produccion" : d.etapa === "laboratorio" ? "laboratorio" : null,
+      })),
       doors: lista(j.puertas).map((p) => ({ key: String(p.clave), name: String(p.nombre ?? ""), device: String(p.dispositivo ?? ""), pulseMs: Number(p.impulsoMs ?? 0) })),
-      message: null,
     };
+    ultimoBueno = { registro, en: ahora };
+    return { configured: true, reachable: true, registry: "consultado", stale: false, checkedAt: ahora, lastGoodAt: ahora, diagnosis: null, ...registro, message: null };
   } catch (e) {
     const f = fallo(e, Date.now());
-    return { configured: true, reachable: false, mode: null, ...vacia, message: `${f.code}: ${f.message}` };
+    const registry: EstadoRegistro = f.code === "AUTH_FAILED" ? "error_autenticacion" : f.code === "OFFLINE" || f.code === "TIMEOUT" ? "inalcanzable" : f.code === "NOT_CONFIGURED" ? "sin_configurar" : "desconocido";
+    return conAntiguo(registry, `${f.code}: ${f.message}`, f.diagnosis ?? null);
   }
 }

@@ -21,6 +21,7 @@ import { Rut241 } from "../src/adapters/teltonika/rut241.ts";
 import { validarRegistro, type Config } from "../src/config/config.ts";
 import { cabecerasFirmadas } from "../src/security/firma.ts";
 import { crearPasarela, type Pasarela } from "../src/servidor.ts";
+import { sanear, verificarCadena } from "../src/audit/auditoria.ts";
 import { Rut241Simulado } from "../src/simulator/rut241-simulado.ts";
 import { certificadoDePrueba } from "./certificados.ts";
 
@@ -49,6 +50,7 @@ const registro = () =>
         formato: { formato: "es_nacional", extranjeros: "rechazar" },
         listaVacia: "borrar_opcion",
         telefonosProtegidos: ADMIN,
+        numerosCortos: { cifras: [5] },
         etapa: "produccion",
       },
     ],
@@ -105,7 +107,7 @@ describe("pasarela · firma", () => {
     const r = await fetch(`${base}/health`);
     const j = (await r.json()) as Record<string, unknown>;
     expect(r.status).toBe(200);
-    expect(j).toEqual({ modo: "simulacion", ok: true, version: "1.0.0" });
+    expect(j).toEqual({ modo: "simulacion", ok: true, version: "1.2.0" });
   });
 
   it("sin firma, con otra clave, con el reloj desfasado o repetida: 401", async () => {
@@ -208,6 +210,28 @@ describe("pasarela · teléfonos", () => {
     expect(sim.telefonos).toEqual(ADMIN);
     const mal = await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: ["30777"], quitar: [], protegidos: [] });
     expect(mal).toMatchObject({ status: 422, body: { codigo: "TELEFONO_NO_VALIDO" } });
+    expect(sim.telefonos).toEqual(ADMIN);
+  });
+
+  it("un corto de una longitud que el dispositivo no admite no llega al router, venga como venga", async () => {
+    for (const plan of [{ protegidos: ["3077"] }, { quitar: ["307770"] }, { asegurar: ["30777"] }]) {
+      const r = await llamar("POST", "/devices/reus-puerta-01/sync", plan);
+      expect(r, JSON.stringify(plan)).toMatchObject({ status: 422, body: { codigo: "TELEFONO_NO_VALIDO" } });
+    }
+    expect(sim.llamadas.filter((l) => l.operacion === "uci.set")).toHaveLength(0);
+    expect(sim.telefonos).toEqual(ADMIN);
+  });
+
+  it("el corto corporativo del registro del VPS no se quita aunque la app lo pida", async () => {
+    const r = await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: [], quitar: ["20999"], protegidos: [] });
+    expect(r.body).toMatchObject({ ok: true, protegidosRespetados: ["20999"], quitados: [] });
+    expect(sim.telefonos).toEqual(ADMIN);
+  });
+
+  it("una baja quita el número aunque alguien lo apuntara a mano en el router con +34", async () => {
+    sim.telefonos = [...ADMIN, "+34633333333"];
+    const r = await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: [], quitar: ["+34633333333"], protegidos: [] });
+    expect(r.body).toMatchObject({ ok: true, estado: "completado", quitados: ["+34633333333"] });
     expect(sim.telefonos).toEqual(ADMIN);
   });
 
@@ -324,14 +348,41 @@ describe("pasarela · registro de dispositivos", () => {
     expect(con((r) => (r.dispositivos[0].etapa = "pruebas"))).toThrow(/etapa/);
     expect(con((r) => (r.dispositivos[0].grupo.seccion = "auto"))).not.toThrow();
     expect(con((r) => (r.dispositivos[0].telefonosProtegidos = ["<TELEFONO_PROTEGIDO_1>"]))).toThrow(/marcador sin rellenar/);
-    expect(con((r) => (r.dispositivos[0].telefonosProtegidos = ["600 000 000", "+34600000001", "1234"]))).not.toThrow();
+    expect(con((r) => (r.dispositivos[0].telefonosProtegidos = ["600 000 000", "+34600000001", "12345"]))).not.toThrow();
+  });
+
+  it("números cortos corporativos en el registro: sólo con «numerosCortos», de esa longitud, y con un error que dice qué entrada falla", () => {
+    const base = JSON.parse(JSON.stringify(registro()));
+    const validar = (f: (d: Record<string, unknown>) => void) => {
+      const r = JSON.parse(JSON.stringify(base));
+      f(r.dispositivos[0]);
+      return () => validarRegistro(r);
+    };
+    // Sin declararlo, el dispositivo no admite ningún corto, y el mensaje no enseña el número entero.
+    const sinDeclarar = validar((d) => { delete d.numerosCortos; d.telefonosProtegidos = ["600000001", "12345"]; });
+    expect(sinDeclarar).toThrow(/entrada 2 \(\*\*\*345\): el número es un número corto y este dispositivo no admite números cortos/);
+    expect(sinDeclarar).not.toThrow(/12345/);
+    // Declarado de 5 cifras: el de 5 vale; uno de 4, o un móvil con una cifra de menos, no.
+    expect(validar((d) => (d.telefonosProtegidos = ["12345"]))).not.toThrow();
+    expect(validar((d) => (d.telefonosProtegidos = ["1234"]))).toThrow(/sólo admite números cortos de 5 cifras/);
+    expect(validar((d) => (d.telefonosProtegidos = ["61122233"]))).toThrow(/8 cifras/);
+    expect(validar((d) => (d.telefonosProtegidos = ["+34 545 773 317"]))).toThrow(/no es un teléfono español válido/);
+    // Escrito como número JSON (sin comillas): se dice exactamente eso.
+    expect(validar((d) => (d.telefonosProtegidos = ["600000001", 12345]))).toThrow(/entrada 2 está escrita como número, sin comillas/);
+    expect(validar((d) => (d.telefonosProtegidos = ["611-222-333"]))).toThrow(/sólo puede llevar cifras, espacios y un «\+» delante/);
+    // La declaración tiene que ser válida, y la forma antigua no se acepta en silencio.
+    for (const mala of [{ cifras: [] }, { cifras: [2] }, { cifras: [9] }, { cifras: [5, 5] }, { cifras: ["5"] }, [5], null]) {
+      expect(validar((d) => (d.numerosCortos = mala)), JSON.stringify(mala)).toThrow(/numerosCortos tiene que ser/);
+    }
+    expect(validar((d) => ((d.formato as Record<string, unknown>).permitirCortos = true))).toThrow(/ya no van en «formato»/);
+    expect(validar((d) => ((d.formato as Record<string, unknown>).extranjeros = "a_ver"))).toThrow(/extranjeros/);
   });
 
   it("el registro de Puerta 01 que se entrega es válido salvo sus marcadores, y va en laboratorio", () => {
     const fichero = path.join(import.meta.dirname, "../deployment/puerta-01.dispositivos.json");
     const r = JSON.parse(fs.readFileSync(fichero, "utf8"));
     const d = r.dispositivos[0];
-    expect(d).toMatchObject({ clave: "reus-puerta-01", host: "Teltonika209727BE89D0", certificado: "/etc/mobilink/certs/rut241-puerta01.pem", etapa: "laboratorio", grupo: { nombre: "Puerta", seccion: "auto" }, redesPermitidas: ["192.168.255.0/24"] });
+    expect(d).toMatchObject({ clave: "reus-puerta-01", host: "Teltonika209727BE89D0", certificado: "/etc/mobilink/certs/rut241-puerta01.pem", etapa: "laboratorio", grupo: { nombre: "Puerta", seccion: "auto" }, redesPermitidas: ["192.168.255.0/24"], numerosCortos: { cifras: [5] } });
     expect(d.huellaSha256).toBe("ED:F9:18:68:73:48:7B:5D:CF:40:9D:15:E0:C9:9C:0E:80:40:99:AA:BF:44:E4:7A:EC:4C:49:B3:BA:B0:3B:7F");
     expect(r.puertas[0]).toMatchObject({ clave: "reus-principal", dispositivo: "reus-puerta-01", salida: "dout1", impulsoMs: 2000 });
     // Con los marcadores tal cual, NO arranca (no se manda un marcador al router)…
@@ -340,6 +391,9 @@ describe("pasarela · registro de dispositivos", () => {
     expect(JSON.stringify(d.telefonosProtegidos)).not.toMatch(/\d{6,}/);
     // Rellenados en el VPS, es válido.
     d.telefonosProtegidos = [];
+    expect(() => validarRegistro(r)).not.toThrow();
+    // Con un móvil y el corto corporativo de 5 cifras (números de prueba), también.
+    d.telefonosProtegidos = ["+34 600 000 001", "20999"];
     expect(() => validarRegistro(r)).not.toThrow();
   });
 });
@@ -350,10 +404,10 @@ describe("pasarela · registro de dispositivos", () => {
  * datos, como hace systemd al reiniciar el servicio.
  */
 describe("pasarela · reinicios, simultáneas y laboratorio", () => {
-  const otraPasarela = async (carpeta: string, etapa: "laboratorio" | "produccion" = "produccion") => {
+  const otraPasarela = async (carpeta: string, etapa: "laboratorio" | "produccion" = "produccion", modo: "simulacion" | "real" = "simulacion") => {
     const reg = registro();
     reg.dispositivos[0]!.etapa = etapa;
-    const cfg: Config = { modo: "simulacion", host: "127.0.0.1", puerto: 0, secretos: [SECRETO], carpetaDatos: carpeta, registro: reg, margenFirmaMs: 60_000, redesPermitidas: [], conexionLibreMs: 4_000 };
+    const cfg: Config = { modo, host: "127.0.0.1", puerto: 0, secretos: [SECRETO], carpetaDatos: carpeta, registro: reg, margenFirmaMs: 60_000, redesPermitidas: [], conexionLibreMs: 4_000 };
     const d = reg.dispositivos[0]!;
     const rut = new Rut241({
       id: d.clave,
@@ -451,6 +505,143 @@ describe("pasarela · reinicios, simultáneas y laboratorio", () => {
     expect(sim.aperturas).toBe(1);
     await p.parar();
     fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
+  it("INC-07 · una orden SIMULADA nunca se reutiliza como REAL: tras reiniciar en real, la misma clave devuelve el resultado simulado, sin otra orden", async () => {
+    const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), "pasarela-modo-"));
+    const ruta = "/doors/reus-principal/open";
+    const idem = randomUUID();
+    const a = await otraPasarela(carpeta, "produccion", "simulacion");
+    const c1 = abrirCuerpo();
+    expect((await pedir(a.url, ruta, c1, firmadas(ruta, c1, idem))).body).toMatchObject({ ok: true, modo: "simulacion" });
+    await a.parar();
+    const b = await otraPasarela(carpeta, "produccion", "real");
+    const c2 = abrirCuerpo();
+    const r = await pedir(b.url, ruta, c2, firmadas(ruta, c2, idem));
+    // El modo ORIGINAL (histórico), marcado como repetida; el router no recibe nada nuevo.
+    expect(r.body).toMatchObject({ ok: true, repetida: true, modo: "simulacion" });
+    expect(sim.aperturas).toBe(1);
+    // Una clave nueva en la pasarela real sí dice «real».
+    const c3 = abrirCuerpo();
+    expect((await pedir(b.url, ruta, c3, firmadas(ruta, c3, randomUUID()))).body).toMatchObject({ modo: "real" });
+    await b.parar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
+  it("INC-07 · una orden interrumpida conserva el modo con el que EMPEZÓ, aunque la pasarela vuelva en otro modo", async () => {
+    const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), "pasarela-medias-modo-"));
+    const idem = randomUUID();
+    fs.writeFileSync(path.join(carpeta, "idempotencia.jsonl"), `${JSON.stringify({ k: `POST /doors/reus-principal/open ${idem}`, e: "en_curso", en: Date.now() - 2_000, m: { modo: "simulacion" } })}\n`);
+    const p = await otraPasarela(carpeta, "produccion", "real");
+    const ruta = "/doors/reus-principal/open";
+    const cuerpo = abrirCuerpo();
+    const r = await pedir(p.url, ruta, cuerpo, firmadas(ruta, cuerpo, idem));
+    expect(r.status).toBe(504);
+    expect(r.body).toMatchObject({ estado: "desconocido", codigo: "INTERRUMPIDA", modo: "simulacion" });
+    expect(sim.aperturas).toBe(0);
+    await p.parar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
+  it("Actualización desde la 1.0.0 · su fichero de idempotencia se lee tal cual: lo HECHO se repite con su modo y lo que quedó a medias da INTERRUMPIDA con modo null (nunca el de ahora)", async () => {
+    const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), "pasarela-desde-100-"));
+    const ruta = "/doors/reus-principal/open";
+    const hecha = randomUUID();
+    const aMedias = randomUUID();
+    // Líneas exactamente como las escribe la 1.0.0: sin «m» (sin modo guardado al empezar).
+    const lineas = [
+      { k: `POST ${ruta} ${hecha}`, e: "en_curso", en: Date.now() - 5_000 },
+      { k: `POST ${ruta} ${hecha}`, e: "hecho", en: Date.now() - 4_000, r: { status: 200, cuerpo: { modo: "simulacion", ok: true, operacion: "op-100", estado: "impulso_confirmado", aperturaFisica: "sin_sensor" } } },
+      { k: `POST ${ruta} ${aMedias}`, e: "en_curso", en: Date.now() - 2_000 },
+    ];
+    fs.writeFileSync(path.join(carpeta, "idempotencia.jsonl"), lineas.map((l) => `${JSON.stringify(l)}\n`).join(""));
+    const p = await otraPasarela(carpeta, "produccion", "real");
+    const c1 = abrirCuerpo();
+    expect((await pedir(p.url, ruta, c1, firmadas(ruta, c1, hecha))).body).toMatchObject({ repetida: true, modo: "simulacion", operacion: "op-100" });
+    const c2 = abrirCuerpo();
+    const r = await pedir(p.url, ruta, c2, firmadas(ruta, c2, aMedias));
+    expect(r.status).toBe(504);
+    expect(r.body).toMatchObject({ codigo: "INTERRUMPIDA", modo: null });
+    expect(sim.aperturas).toBe(0);
+    await p.parar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
+  it("INC-07 · la misma Idempotency-Key para OTRA orden se rechaza (422) y no se ejecuta", async () => {
+    pasarela.limite.reiniciar();
+    const idem = randomUUID();
+    expect((await llamar("POST", "/doors/reus-principal/open", abrirCuerpo(), { idem })).body).toMatchObject({ ok: true });
+    const otra = await llamar("POST", "/devices/reus-puerta-01/sync", { asegurar: ["+34655555555"] }, { idem });
+    expect(otra.status).toBe(422);
+    expect(otra.body).toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    expect(sim.telefonos).not.toContain("655555555");
+    pasarela.limite.reiniciar();
+  });
+
+  it("INC-12 · idempotencia.jsonl con líneas dañadas: se ignoran, se conservan las buenas y la orden hecha no se repite", async () => {
+    const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), "pasarela-danada-"));
+    const ruta = "/doors/reus-principal/open";
+    const idem = randomUUID();
+    const a = await otraPasarela(carpeta);
+    const c1 = abrirCuerpo();
+    expect((await pedir(a.url, ruta, c1, firmadas(ruta, c1, idem))).body).toMatchObject({ ok: true });
+    await a.parar();
+    // Un corte de luz a mitad de escribir: basura y una línea cortada al final.
+    fs.appendFileSync(path.join(carpeta, "idempotencia.jsonl"), 'no es json\n{"k":"POST /doors/reus-principal/open x","e":"hec');
+    const b = await otraPasarela(carpeta);
+    const c2 = abrirCuerpo();
+    expect((await pedir(b.url, ruta, c2, firmadas(ruta, c2, idem))).body).toMatchObject({ ok: true, repetida: true });
+    expect(sim.aperturas).toBe(1);
+    await b.parar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
+  it("INC-12 · el registro de operaciones va encadenado: borrar o cambiar una línea se detecta", async () => {
+    const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), "pasarela-cadena-"));
+    const ruta = "/doors/reus-principal/open";
+    const a = await otraPasarela(carpeta);
+    for (let i = 0; i < 3; i++) {
+      const c = abrirCuerpo();
+      await pedir(a.url, ruta, c, firmadas(ruta, c, randomUUID()));
+    }
+    await a.parar();
+    const f = fs.readdirSync(carpeta).find((x) => x.startsWith("operaciones-"))!;
+    const fichero = path.join(carpeta, f);
+    const bien = verificarCadena(fichero);
+    expect(bien).toMatchObject({ lineas: 3, ilegibles: 0, rota: null });
+    const lineas = fs.readFileSync(fichero, "utf8").split("\n").filter(Boolean);
+    fs.writeFileSync(fichero, `${[lineas[0], lineas[2]].join("\n")}\n`);
+    expect(verificarCadena(fichero).rota).toBe(2);
+    fs.writeFileSync(fichero, `${[lineas[0], lineas[1]!.replace("apertura", "aperturA"), lineas[2]].join("\n")}\n`);
+    expect(verificarCadena(fichero).rota).toBe(2);
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  });
+
+  it("INC-12 · sanear tapa secretos por el NOMBRE del campo (también cabeceras) y teléfonos dentro de los textos", () => {
+    const x = sanear({
+      authorization: "Bearer abc",
+      "cf-access-client-secret": "s3cr3t",
+      cookie: "a=b",
+      "x-mobilink-signature": "v1=deadbeef",
+      apiKey: "k",
+      mensaje: "El router rechazó +34 611 222 333 y 600000001",
+      otro: "baja de +34-611-222-555 el 2026-12-08",
+      tiempos: { sesionMs: 812, sesionNueva: true, conexionReutilizada: true, sesion: "abc" },
+      operacion: "eaf10a51-c028-485e-a1a2-0bf6b5f5561c",
+      recibidaEn: "2026-12-08T10:00:00.000Z",
+    }) as Record<string, unknown>;
+    expect(x.authorization).toBe("***");
+    expect(x["cf-access-client-secret"]).toBe("***");
+    expect(x.cookie).toBe("***");
+    expect(x["x-mobilink-signature"]).toBe("***");
+    expect(x.apiKey).toBe("***");
+    expect(x.mensaje).not.toMatch(/611 ?222|600000/);
+    expect(x.otro).toBe("baja de ***555 el 2026-12-08");
+    // Las medidas de tiempo se conservan (INC-08); un campo «sesion» con texto, no.
+    expect(x.tiempos).toEqual({ sesionMs: 812, sesionNueva: true, conexionReutilizada: true, sesion: "***" });
+    expect(x.mensaje).toContain("***333");
+    expect(x.operacion).toBe("eaf10a51-c028-485e-a1a2-0bf6b5f5561c");
+    expect(x.recibidaEn).toBe("2026-12-08T10:00:00.000Z");
   });
 
   it("los ficheros de seguridad de la carpeta de datos no guardan secretos ni teléfonos", async () => {

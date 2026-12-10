@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../services/api";
-import type { Dispositivo, SyncStatus, TelefonoRegistrado, VistaTelefonos } from "../types";
+import type { Dispositivo, SyncStatus, TelefonoRegistrado, VistaPreviaSync, VistaTelefonos } from "../types";
 import { Aviso, CheckField, ErrorBox, Modal, Pill, SelectField, TextField, btnMini, btnPrimary, btnSecondary, fechaHora, msgError } from "./ui";
 
 const ETQ_TITULAR = { customer: "cliente", member: "autorizado", temporary: "temporal" } as const;
@@ -43,12 +43,118 @@ export function AvisoIncidencia({ telefonos }: { telefonos: string[] }) {
   );
 }
 
+function Grupo({ titulo, lista, tono }: { titulo: string; lista: string[] | null; tono: string }) {
+  return (
+    <div>
+      <div className={`text-[11px] font-semibold uppercase ${tono}`}>
+        {titulo} ({lista?.length ?? "—"})
+      </div>
+      <div className="font-mono text-[12px] text-slate-300">{lista === null ? "sin leer" : lista.join(", ") || "ninguno"}</div>
+    </div>
+  );
+}
+
+/**
+ * VISTA PREVIA OBLIGATORIA antes de escribir en el router (INC-06). Enseña
+ * lo actual, protegidos, a añadir, a quitar, se quedan, desconocidos y avisos.
+ * Sólo se escribe al confirmar, y sólo ESE plan (su huella): si cambió
+ * entretanto, el servidor lo rechaza y hay que volver a revisarlo.
+ */
+export function VistaPreviaSincronizacion({ deviceId, nombre, onCerrar, onHecho }: { deviceId: string; nombre: string; onCerrar: () => void; onHecho: () => void }) {
+  const [v, setV] = useState<VistaPreviaSync | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [acepto, setAcepto] = useState(false);
+  const [enviando, setEnviando] = useState(false);
+  const [vuelta, setVuelta] = useState(0);
+  useEffect(() => {
+    let vigente = true;
+    api.vistaPreviaSync(deviceId).then(
+      (x) => vigente && (setV(x), setAcepto(false), setError(null)),
+      (e) => vigente && setError(msgError(e))
+    );
+    return () => {
+      vigente = false;
+    };
+  }, [deviceId, vuelta]);
+  const cargar = () => {
+    setV(null);
+    setVuelta((n) => n + 1);
+  };
+  const confirmar = async () => {
+    if (!v || enviando) return;
+    setEnviando(true);
+    setError(null);
+    try {
+      await api.sincronizarDispositivo(deviceId, v.planHash);
+      onHecho();
+    } catch (e) {
+      setError(`${msgError(e)} Vuelve a cargar la vista previa.`);
+      setEnviando(false);
+    }
+  };
+  const necesitaCasilla = !!v && (v.sensitive || v.toRemove.length > 0);
+  return (
+    <Modal
+      wide
+      title={`Vista previa de la sincronización · ${nombre}`}
+      onClose={onCerrar}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button className={btnSecondary} onClick={onCerrar}>
+            Cancelar
+          </button>
+          <button className={btnSecondary} disabled={enviando} onClick={cargar}>
+            Recalcular
+          </button>
+          <button className={btnPrimary} disabled={!v || enviando || (necesitaCasilla && !acepto)} onClick={() => void confirmar()}>
+            {enviando ? "Aplicando…" : "Confirmar y aplicar este plan"}
+          </button>
+        </div>
+      }
+    >
+      <div className="space-y-3 text-[13px]">
+        {error && <ErrorBox>{error}</ErrorBox>}
+        {!v && !error && <p className="text-slate-400">Calculando… (no se escribe nada en el router)</p>}
+        {v && (
+          <>
+            <p className="text-[12px] text-slate-400">
+              Nada se ha escrito todavía. Última lectura del router: {fechaHora(v.readAt)}. Los protegidos nunca se quitan y los desconocidos se conservan.
+            </p>
+            {v.warnings.map((w) => (
+              <Aviso key={w.code} tono={w.code === "BAJAS_MASIVAS" || w.code === "LISTA_VACIA" ? "mal" : "aviso"}>
+                <b>{w.code}</b>: {w.message}
+              </Aviso>
+            ))}
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+              <Grupo titulo="Actual en el router" lista={v.current} tono="text-slate-400" />
+              <Grupo titulo="Protegidos (nunca se quitan)" lista={v.protected} tono="text-emerald-300" />
+              <Grupo titulo="A añadir" lista={v.toAdd} tono="text-sky-300" />
+              <Grupo titulo="A quitar" lista={v.toRemove} tono="text-rose-300" />
+              <Grupo titulo="Se quedan" lista={v.staying} tono="text-slate-300" />
+              <Grupo titulo="Desconocidos (se conservan)" lista={v.unknown} tono="text-amber-300" />
+            </div>
+            {necesitaCasilla && (
+              <CheckField
+                label={`He revisado el plan: se QUITARÁN ${v.toRemove.length} teléfono(s) del router y dejarán de poder abrir llamando.`}
+                checked={acepto}
+                onChange={setAcepto}
+              />
+            )}
+            <p className="text-[11px] text-slate-500">Huella del plan: {v.planHash.slice(0, 12)}…</p>
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 export function TelefonosDispositivo({ d, gestiona, onCerrar, onCambio }: { d: Dispositivo; gestiona: boolean; onCerrar: () => void; onCambio: () => void }) {
   const [v, setV] = useState<VistaTelefonos | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState<string | null>(null);
   const [baja, setBaja] = useState<TelefonoRegistrado | null>(null);
   const [nuevo, setNuevo] = useState({ phone: "", label: "", kind: "protected" as "protected" | "imported", shortVerified: false });
+  const [previa, setPrevia] = useState(false);
 
   const cargar = useCallback(async () => {
     try {
@@ -85,6 +191,18 @@ export function TelefonosDispositivo({ d, gestiona, onCerrar, onCambio }: { d: D
   const dif = v?.differences;
   return (
     <Modal wide title={`Teléfonos · ${d.name}`} onClose={onCerrar}>
+      {previa && (
+        <VistaPreviaSincronizacion
+          deviceId={d.id}
+          nombre={d.name}
+          onCerrar={() => setPrevia(false)}
+          onHecho={() => {
+            setPrevia(false);
+            void cargar();
+            onCambio();
+          }}
+        />
+      )}
       <div className="space-y-4 text-[13px]">
         {error && <ErrorBox>{error}</ErrorBox>}
         {!v && !error && <p className="text-slate-400">Cargando…</p>}
@@ -101,8 +219,8 @@ export function TelefonosDispositivo({ d, gestiona, onCerrar, onCambio }: { d: D
                   <button className={btnMini} disabled={ocupado !== null} onClick={() => void hacer("leer", () => api.leerTelefonosRouter(d.id))}>
                     {ocupado === "leer" ? "Leyendo…" : "Leer del router"}
                   </button>
-                  <button className={btnMini} disabled={ocupado !== null} onClick={() => void hacer("sync", () => api.sincronizarDispositivo(d.id))}>
-                    {ocupado === "sync" ? "Sincronizando…" : v.sync.status === "manual_review" ? "Revisado: sincronizar" : "Sincronizar ahora"}
+                  <button className={btnMini} disabled={ocupado !== null} onClick={() => setPrevia(true)}>
+                    {v.sync.status === "manual_review" ? "Revisado: ver plan y sincronizar" : "Sincronizar (ver plan)"}
                   </button>
                 </span>
               )}
@@ -111,7 +229,7 @@ export function TelefonosDispositivo({ d, gestiona, onCerrar, onCambio }: { d: D
             {v.sync.status === "manual_review" && (
               <Aviso tono="aviso">
                 La sincronización está parada a la espera de una persona (el router quedó a medias, el grupo no es el esperado o ha fallado muchas veces). Revisa el router y pulsa
-                «Revisado: sincronizar».
+                «Revisado: ver plan y sincronizar».
               </Aviso>
             )}
             {v.securityIncident && <AvisoIncidencia telefonos={dif?.revokedStillOnDevice.length ? dif.revokedStillOnDevice : (d.pendingRemovals ?? [])} />}

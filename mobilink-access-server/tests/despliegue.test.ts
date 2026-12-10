@@ -26,6 +26,67 @@ function todos(carpeta: string): string[] {
   return fs.readdirSync(carpeta, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? todos(path.join(carpeta, e.name)) : [path.join(carpeta, e.name)]));
 }
 
+/** Un «node» falso que contesta lo que contestaría un Node concreto (sólo para el lanzador). */
+function nodeFalso(carpeta: string, modo: string, version: string): string {
+  const f = path.join(carpeta, `node-${modo}`);
+  fs.writeFileSync(f, `#!/bin/sh\nif [ "$1" = "-p" ]; then echo ${modo}; exit 0; fi\nif [ "$1" = "-v" ]; then echo ${version}; exit 0; fi\necho "Error [ERR_NO_TYPESCRIPT]: Node.js is not compiled with TypeScript support" >&2\nexit 9\n`, { mode: 0o755 });
+  return f;
+}
+
+describe("Node que ejecuta la pasarela (el de Ubuntu 26.04 no trae TypeScript)", () => {
+  const lanzador = new URL("mobilink-node", dir).pathname;
+  const ejecutar = (node: string, ...args: string[]) => {
+    try {
+      return { codigo: 0, salida: execFileSync("sh", [lanzador, ...args], { encoding: "utf8", env: { ...process.env, NODE: node }, stdio: ["ignore", "pipe", "pipe"] }) };
+    } catch (e) {
+      const x = e as { status: number; stderr: string };
+      return { codigo: x.status, salida: x.stderr };
+    }
+  };
+
+  it("un Node compilado sin TypeScript (el paquete de Ubuntu) se rechaza con un mensaje claro, sin intentar arrancar", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "node-falso-"));
+    try {
+      const r = ejecutar(nodeFalso(tmp, "sin", "v22.22.1"), "src/arrancar.ts");
+      expect(r.codigo).toBe(78);
+      expect(r.salida).toMatch(/v22\.22\.1\) no ejecuta TypeScript/);
+      expect(r.salida).toMatch(/NODE=\/opt\/nodejs\/actual\/bin\/node/);
+      expect(ejecutar(nodeFalso(tmp, "viejo", "v20.11.0"), "--comprobar")).toMatchObject({ codigo: 78 });
+      expect(ejecutar(path.join(tmp, "no-existe"), "--comprobar").salida).toMatch(/no hay ningún Node ejecutable/);
+      // Uno que dice que sí pero no es capaz de ejecutar un .ts: --comprobar lo pilla.
+      const mentiroso = ejecutar(nodeFalso(tmp, "nativo", "v24.0.0"), "--comprobar");
+      expect(mentiroso.codigo).toBe(78);
+      expect(mentiroso.salida).toMatch(/no ha podido ejecutar un fichero TypeScript de prueba/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("con un Node que sí lo trae, --comprobar ejecuta de verdad un fichero .ts", () => {
+    expect(ejecutar(process.execPath, "--comprobar")).toMatchObject({ codigo: 0, salida: expect.stringMatching(/TypeScript: sí/) });
+  });
+
+  it("el instalador comprueba el Node ANTES de tocar nada, ya no instala el «nodejs» de Ubuntu y deja NODE= en pasarela.env", () => {
+    const s = sinComentarios(leer("instalar.sh"));
+    expect(s).not.toMatch(/faltan\+=\(nodejs\)/);
+    expect(s.indexOf("--comprobar")).toBeGreaterThan(0);
+    expect(s.indexOf("--comprobar")).toBeLessThan(s.indexOf("useradd"));
+    expect(s).toMatch(/NODE=%s/);
+    expect(leer("actualizar.sh")).toMatch(/\. \/etc\/mobilink-access\/pasarela\.env[^\n]*mobilink-node/);
+  });
+
+  it("instalar-node.sh: firma y SHA-256 comprobados, y sólo cambia «actual» después de probar el Node nuevo", () => {
+    const s = sinComentarios(leer("instalar-node.sh"));
+    expect(s).toMatch(/https:\/\/nodejs\.org\/dist\//);
+    expect(s).toMatch(/gpgv --keyring/);
+    expect(s).toMatch(/sha256sum -c/);
+    expect(s).not.toMatch(/apt-get|--insecure|curl -k|\bPATH=/);
+    const comprobar = s.indexOf("--comprobar");
+    expect(comprobar).toBeGreaterThan(s.indexOf("sha256sum -c"));
+    expect(s.indexOf("ln -sfn")).toBeGreaterThan(comprobar);
+  });
+});
+
 describe("despliegue en el VPS existente", () => {
   it("el instalador no toca OpenVPN ni actualiza todo el sistema ni el cortafuegos", () => {
     const s = sinComentarios(leer("instalar.sh"));
@@ -56,7 +117,7 @@ describe("despliegue en el VPS existente", () => {
   });
 
   it("los scripts de shell tienen sintaxis válida", () => {
-    for (const f of ["instalar.sh", "actualizar.sh", "cortafuegos.sh", "vigilar.sh", "copia-seguridad.sh", "comprobar-caducidades.sh", "mobilink-access"]) {
+    for (const f of ["instalar.sh", "instalar-node.sh", "actualizar.sh", "cortafuegos.sh", "vigilar.sh", "copia-seguridad.sh", "comprobar-caducidades.sh", "mobilink-access"]) {
       execFileSync("bash", ["-n", new URL(f, dir).pathname]);
     }
     execFileSync("sh", ["-n", new URL("mobilink-node", dir).pathname]);

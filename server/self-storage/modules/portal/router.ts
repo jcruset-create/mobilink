@@ -17,7 +17,7 @@ import * as bajas from "../bajas/service.ts";
 import * as fianzas from "../fianzas/service.ts";
 import { pool } from "../../shared/db.ts";
 import { evaluateAccess } from "../../domain/accesos.ts";
-import { abrirPuerta, resultadoDe } from "../accesos/apertura.ts";
+import { abrirPuerta, paraCliente, resultadoDe } from "../accesos/apertura.ts";
 import { cargarActor, cargarPuerta, type Quien } from "../accesos/contexto.ts";
 import { temporalPorToken } from "../accesos/service.ts";
 import { urlsRetorno } from "../../shared/urls.ts";
@@ -116,7 +116,7 @@ export function createPortalRouter(): Router {
     const t = await temporalPorToken(d.token);
     if (!t) throw noExiste("El enlace");
     res.json(
-      await abrirPuerta({
+      paraCliente(await abrirPuerta({
         empresaId: t.empresaId,
         quien: { tipo: "temporary", temporaryAccessId: t.id },
         doorId: d.doorId,
@@ -124,7 +124,7 @@ export function createPortalRouter(): Router {
         ip: req.ip ?? null,
         userAgent: req.get("user-agent") ?? null,
         clientRequestId: d.requestId ?? null,
-      })
+      }))
     );
   }));
 
@@ -214,7 +214,7 @@ export function createPortalRouter(): Router {
     const d = validar(aperturaPortal, req.body);
     const q = quien(req);
     res.json(
-      await abrirPuerta({ empresaId: q.empresaId, quien: q.quien, doorId: d.doorId, method: "app", ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null, clientRequestId: d.requestId ?? null })
+      paraCliente(await abrirPuerta({ empresaId: q.empresaId, quien: q.quien, doorId: d.doorId, method: "app", ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null, clientRequestId: d.requestId ?? null }))
     );
   }));
 

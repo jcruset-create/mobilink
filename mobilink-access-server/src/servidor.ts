@@ -29,14 +29,14 @@ import http from "node:http";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Rut241, ResultadoApertura } from "./adapters/teltonika/rut241.ts";
-import { formatoEquipo, TelefonoNoValido, enmascarar } from "./adapters/teltonika/telefonos.ts";
-import type { Config, Puerta } from "./config/config.ts";
+import { aE164, formatoEquipo, TelefonoNoValido, enmascarar, type OpcionesFormato } from "./adapters/teltonika/telefonos.ts";
+import { opcionesFormato, protegidosDelRegistro, type Config, type Puerta } from "./config/config.ts";
 import { Auditoria, type Operacion } from "./audit/auditoria.ts";
 import { VerificadorFirma } from "./security/firma.ts";
 import { Idempotencia, LimitePorPuerta } from "./security/limites.ts";
 import { registrar } from "./registro.ts";
 
-export const VERSION = "1.0.0";
+export const VERSION = "1.2.0";
 
 export type Pasarela = { servidor: http.Server; auditoria: Auditoria; limite: LimitePorPuerta };
 
@@ -64,9 +64,12 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
     fichero: path.join(cfg.carpetaDatos, "idempotencia.jsonl"),
     // Sólo las aperturas (sus respuestas no llevan teléfonos); los teléfonos se aplican por plan y releyendo.
     persistir: (clave) => /^POST \/doors\/[a-z0-9-]+\/open /.test(clave),
-    interrumpida: () => ({
+    // El modo es el de cuando EMPEZÓ la orden (guardado con ella), no el de ahora.
+    interrumpida: (_clave, meta) => ({
       status: 504,
       cuerpo: {
+        // Sin modo guardado (orden empezada con la 1.0.0/1.1.0): «null», nunca el modo de ahora.
+        modo: meta?.modo === "real" || meta?.modo === "simulacion" ? meta.modo : null,
         ok: false,
         estado: "desconocido",
         codigo: "INTERRUMPIDA",
@@ -76,6 +79,10 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
     }),
     ahora: ahora(),
   });
+  if (idem.lineasIlegibles > 0) {
+    // Un corte a mitad de escribir deja una línea rota: se ignora (no se inventa nada) y se avisa.
+    registrar("aviso", "idempotencia.jsonl tenía líneas ilegibles; se han ignorado", { lineas: idem.lineasIlegibles });
+  }
   const limite = new LimitePorPuerta();
   const puertas = new Map<string, Puerta>(cfg.registro.puertas.map((p) => [p.clave, p]));
   const fichas = new Map(cfg.registro.dispositivos.map((d) => [d.clave, d]));
@@ -94,7 +101,9 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
   async function idempotente(c: Contexto, f: () => Promise<Respuesta>): Promise<Respuesta> {
     if (!c.idemKey || !/^[A-Za-z0-9_-]{8,100}$/.test(c.idemKey)) return err(400, "SIN_IDEMPOTENCIA", "Falta la cabecera Idempotency-Key.");
     const clave = `${c.metodo} ${c.ruta} ${c.idemKey}`;
-    const hay = idem.empezar(clave, ahora());
+    // La misma clave para OTRA orden (otra puerta u otra ruta): se rechaza, no se ejecuta.
+    if (idem.usadaEnOtra(clave, c.idemKey)) return err(422, "CLAVE_REUTILIZADA", "Esa Idempotency-Key ya se usó para otra orden.");
+    const hay = idem.empezar(clave, ahora(), { modo: cfg.modo });
     if (hay?.estado === "en_curso") return err(409, "EN_CURSO", "Esa orden ya se está ejecutando.");
     if (hay?.estado === "hecho") return { status: hay.resultado.status, cuerpo: { ...(hay.resultado.cuerpo as object), repetida: true } };
     try {
@@ -108,26 +117,30 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
   }
 
   /**
-   * Un número corto (centralita) sólo puede venir como PROTEGIDO o para
-   * QUITAR: la app sólo los registra si un administrador los ha verificado.
-   * Para ASEGURAR (clientes) nunca, salvo que el dispositivo los admita.
+   * Un número corto corporativo sólo puede venir como PROTEGIDO o para
+   * QUITAR, y sólo si el dispositivo admite esa longitud (`numerosCortos` en
+   * el registro del VPS). Para ASEGURAR (el acceso de un cliente), nunca.
    */
-  function telefonosDe(lista: unknown, campo: string, d: Rut241, cortos = false): string[] {
+  function telefonosDe(lista: unknown, campo: string, o: OpcionesFormato, sinCortos = false): string[] {
     if (lista === undefined) return [];
     if (!Array.isArray(lista) || lista.length > MAX_TELEFONOS || !lista.every((x) => typeof x === "string")) {
       throw new TelefonoNoValido(`«${campo}» tiene que ser una lista de teléfonos (máximo ${MAX_TELEFONOS}).`);
     }
-    return lista.map((n) => formatoEquipo(n, cortos ? { ...d.cfg.formato, permitirCortos: true } : d.cfg.formato));
+    return lista.map((n: string) => {
+      if (sinCortos && aE164(n) === null) throw new TelefonoNoValido(`«${n}» es un número corto: sólo puede ir como protegido, nunca como acceso de un cliente.`);
+      return formatoEquipo(n, o);
+    });
   }
 
   async function sincronizar(c: Contexto, clave: string, d: Rut241, plan: { asegurar?: unknown; quitar?: unknown; protegidos?: unknown }, solicitante: unknown) {
     const ficha = fichas.get(clave)!;
+    const o = opcionesFormato(ficha);
     let asegurar: string[], quitar: string[], protegidos: string[];
     try {
-      asegurar = telefonosDe(plan.asegurar, "asegurar", d);
-      quitar = telefonosDe(plan.quitar, "quitar", d, true);
+      asegurar = telefonosDe(plan.asegurar, "asegurar", o, true);
+      quitar = telefonosDe(plan.quitar, "quitar", o);
       // Los protegidos del registro del VPS siempre cuentan, diga lo que diga la app.
-      protegidos = [...telefonosDe(plan.protegidos, "protegidos", d, true), ...ficha.telefonosProtegidos.map((n) => formatoEquipo(n, { ...d.cfg.formato, permitirCortos: true }))];
+      protegidos = [...telefonosDe(plan.protegidos, "protegidos", o), ...protegidosDelRegistro(ficha)];
     } catch (e) {
       if (e instanceof TelefonoNoValido) return err(422, e.codigo, e.message);
       throw e;
@@ -232,6 +245,7 @@ export function crearPasarela(cfg: Config, dispositivos: Map<string, Rut241>, op
             modelo: d.modelo,
             formato: d.formato.formato,
             protegidos: d.telefonosProtegidos.length,
+            numerosCortos: d.numerosCortos?.cifras ?? [],
             etapa: d.etapa ?? "laboratorio",
           })),
           puertas: cfg.registro.puertas.map((p) => ({ clave: p.clave, nombre: p.nombre, dispositivo: p.dispositivo, salida: p.salida, impulsoMs: p.impulsoMs })),
