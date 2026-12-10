@@ -59,7 +59,7 @@ describe("F1-1 · piloto: lectura de TC_VINCULO_CLIENTES", () => {
       expect(pilotoVinculos({ TC_VINCULO_CLIENTES: "   " })).toEqual({ activo: false });
       const ok = pilotoVinculos({ TC_VINCULO_CLIENTES: " 12, 7 ,12" });
       expect(ok).toMatchObject({ activo: true, valido: true });
-      expect([...(ok as { clientes: Set<number> }).clientes].sort()).toEqual([12, 7].sort());
+      expect([...(ok as { clientes: ReadonlySet<number> }).clientes].sort()).toEqual([12, 7].sort());
       expect(dentroDelPiloto(null, 7, ok)).toBe(true);
       expect(dentroDelPiloto(3, null, ok)).toBe(false);
       expect(dentroDelPiloto(3, 4, { activo: false })).toBe(true);
