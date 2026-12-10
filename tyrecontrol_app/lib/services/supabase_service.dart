@@ -10,6 +10,7 @@ import 'protocolo_profundidad.dart';
 import 'ultima_medicion.dart';
 import '../config.dart';
 import '../models/models.dart';
+import '../models/tipo_llanta.dart';
 import '../models/incidencias.dart';
 import '../models/cliente_activo.dart';
 import '../models/presencia_vista.dart';
@@ -1043,6 +1044,55 @@ class TyreControlApi {
   /// Aparte de `listarTiposLlantaCat`, que es para pintar etiquetas y se traga
   /// los errores: en un selector, una lista vacía por un fallo de red se lee
   /// como «no hay catálogo» y el técnico se queda sin saber qué ha pasado.
+  /// La fila del catálogo de una llanta elegida por pasos: la base la busca
+  /// y, si no existe todavía, la crea (`tc_llanta_por_pasos`, que valida las
+  /// mismas reglas que models/tipo_llanta.dart). Devuelve la fila entera.
+  static Future<Map<String, dynamic>> llantaPorPasos(PasosLlanta p) async {
+    final id = await _db.rpc('tc_llanta_por_pasos', params: {
+      'p_material': p.material,
+      'p_medida': p.medida,
+      'p_tapacubo': p.tapacubo ?? false,
+      'p_centrado': p.centrado,
+      'p_agujeros': p.agujeros,
+    });
+    return {
+      'id': id as String,
+      'material': p.material,
+      'medida': p.medida,
+      'tapacubo': p.tapacubo ?? false,
+      'centrado': p.centrado,
+      'agujeros': p.agujeros,
+    };
+  }
+
+  /// La llanta y el sensor de la ficha, para saber qué preguntar al cerrar
+  /// la revisión. null si no se puede leer (sin red, por ejemplo): entonces
+  /// no se pregunta nada y la revisión sigue como siempre.
+  static Future<FaltaFicha?> faltaFichaVehiculo(String vehiculoId) async {
+    try {
+      final v = await _db
+          .from('tc_vehiculos')
+          .select('tipo_llanta_id, sensor_presion, medidas_por_eje')
+          .eq('id', vehiculoId)
+          .maybeSingle();
+      if (v == null) return null;
+      final ejes = await _db
+          .from('tc_vehiculo_ejes')
+          .select('eje, tipo_llanta_id, sensor_presion')
+          .eq('vehiculo_id', vehiculoId);
+      return FaltaFicha.de(Map<String, dynamic>.from(v),
+          (ejes as List).map((e) => Map<String, dynamic>.from(e as Map)).toList());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Rellena la llanta y el sensor que faltaban, desde la revisión. La base
+  /// solo escribe donde está vacío (`tc_revision_completar_ficha`).
+  static Future<void> completarFichaDesdeRevision(String vehiculoId, Map<String, dynamic> params) async {
+    await _db.rpc('tc_revision_completar_ficha', params: {'p_vehiculo': vehiculoId, ...params});
+  }
+
   static Future<List<Map<String, dynamic>>> tiposLlantaParaAlta() async {
     final data = await _db
         .from('tc_tipos_llanta')
@@ -2150,12 +2200,16 @@ class TyreControlApi {
     required String tipoId,
     String? medidaId,
     String? tipoLlantaId,
+    /// ¿Lleva sensor de presión? null = no se ha contestado: no se manda, y
+    /// así la llamada sigue valiendo con la función de 4 argumentos.
+    bool? sensorPresion,
   }) async {
     final data = await _db.rpc('tc_alta_operativa_ficha', params: {
       'p_vehiculo': vehiculoId,
       'p_tipo': tipoId,
       'p_medida': medidaId,
       'p_llanta': tipoLlantaId,
+      if (sensorPresion != null) 'p_sensor': sensorPresion,
     });
     return Map<String, dynamic>.from(data as Map);
   }
@@ -2614,7 +2668,7 @@ class TyreControlApi {
     try {
       final data = await _db
           .from('tc_vehiculo_ejes')
-          .select('eje, ruedas, medida_id, tipo_llanta_id, directriz, motriz, elevable')
+          .select('eje, ruedas, medida_id, tipo_llanta_id, directriz, motriz, elevable, sensor_presion')
           .eq('vehiculo_id', vehiculoId)
           .order('eje');
       return (data as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();

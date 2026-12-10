@@ -84,7 +84,10 @@ import { CabeceraOrden } from "../components/OrdenColumnas";
  * Los números salen del backend ya calculados, y de la misma función que la
  * ficha de cada vehículo. Aquí no se suma nada.
  */
-export default function RankingKilometraje() {
+export default function RankingKilometraje({ seguimiento = false }: {
+  /** «Rendimiento (seguimiento)» del menú: la misma lista, solo con los vehículos en seguimiento. */
+  seguimiento?: boolean;
+} = {}) {
   const [datos, setDatos] = useState<Ranking | null>(null);
   const [error, setError] = useState("");
   const [cargando, setCargando] = useState(true);
@@ -110,7 +113,9 @@ export default function RankingKilometraje() {
     }, { replace: true });
 
   const busqueda = params.get("q") ?? "";
-  const quiereSeguimiento = params.get("seg") === "1";
+  const quiereSeguimiento = seguimiento || params.get("seg") === "1";
+  const rutaLista = seguimiento ? "/tyrecontrol/rendimiento-seguimiento" : "/tyrecontrol/ranking-kilometraje";
+  const nombreLista = seguimiento ? "Rendimiento (seguimiento)" : "Kilómetros por vehículo";
   const quiereCheckpoint = params.get("chk") === "1";
 
   /*
@@ -213,8 +218,8 @@ export default function RankingKilometraje() {
    * con la antigua en la dirección saltaría con el aviso de «este enlace es
    * de otra empresa» por un enlace que hemos fabricado nosotros.
    */
-  const volverAqui = rutaConFiltros("/tyrecontrol/ranking-kilometraje", {
-    q: busqueda, seg: quiereSeguimiento ? "1" : "", chk: quiereCheckpoint ? "1" : "",
+  const volverAqui = rutaConFiltros(rutaLista, {
+    q: busqueda, seg: quiereSeguimiento && !seguimiento ? "1" : "", chk: quiereCheckpoint ? "1" : "",
   });
 
   /**
@@ -306,7 +311,9 @@ export default function RankingKilometraje() {
     <div className="p-4 text-slate-200">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <h1 className="flex items-center gap-2 text-lg font-bold">
-          <Gauge className="h-5 w-5" /> Kilómetros por vehículo
+          {seguimiento
+            ? <><Star className="h-5 w-5 fill-amber-400 text-amber-400" /> Rendimiento (seguimiento)</>
+            : <><Gauge className="h-5 w-5" /> Kilómetros por vehículo</>}
         </h1>
         {datos && !cargando && (
           <span className="text-xs text-slate-400">
@@ -340,7 +347,8 @@ export default function RankingKilometraje() {
             type="button"
             aria-pressed={soloSeguimiento}
             onClick={() => ponerFiltro("seg", quiereSeguimiento ? "" : "1")}
-            disabled={!!falloSeguimiento}
+            // En «Rendimiento (seguimiento)» el filtro va fijo: es lo que es esa pantalla.
+            disabled={!!falloSeguimiento || seguimiento}
             title={falloSeguimiento
               ? `No se ha podido leer el seguimiento: ${falloSeguimiento}`
               : "Solo los vehículos con el seguimiento de rendimiento activo. Se activa en la ficha del vehículo"}
@@ -452,7 +460,7 @@ export default function RankingKilometraje() {
                     posición va ese autobús. */}
                 {!esperandoMarcas && orden.filas.map((v) => (
                   <Fila key={v.vehiculoId} v={v} puesto={datos.vehiculos.indexOf(v) + 1} num={num}
-                        empresaId={empresaId} volverAqui={volverAqui}
+                        empresaId={empresaId} volverAqui={volverAqui} volverEtiqueta={nombreLista}
                         seguido={marcas.seguidos.has(v.vehiculoId)}
                         paso={hayCheckpoint ? (marcas.checkpoint.get(v.vehiculoId) ?? null) : undefined}
                         onRehecho={() => setRecarga((n) => n + 1)} />
@@ -522,13 +530,14 @@ function vacio({ filtroDeMarcas, soloSeguimiento, busqueda, nombreEmpresa }: {
   return `Todavía no hay kilómetros sincronizados${donde}.`;
 }
 
-function Fila({ v, puesto, num, empresaId, volverAqui, seguido, paso, onRehecho }: {
+function Fila({ v, puesto, num, empresaId, volverAqui, volverEtiqueta, seguido, paso, onRehecho }: {
   v: VehiculoDelRanking;
   puesto: number;
   num: (n: number | null | undefined) => string;
   empresaId: string;
   /** Dónde vuelve la ficha del vehículo. Ver la cabecera del fichero. */
   volverAqui: string;
+  volverEtiqueta: string;
   /** Tiene activo el seguimiento de rendimiento: lleva la estrella. */
   seguido: boolean;
   /** Su paso por el arco. `null` = no ha pasado; `undefined` = la empresa no tiene arco y no hay columna. */
@@ -585,7 +594,7 @@ function Fila({ v, puesto, num, empresaId, volverAqui, seguido, paso, onRehecho 
         {seguido && (
           <Link
             to={`/tyrecontrol/vehiculos/${v.vehiculoId}`}
-            state={{ volverA: volverAqui, volverEtiqueta: "Kilómetros por vehículo", irA: "rendimiento" }}
+            state={{ volverA: volverAqui, volverEtiqueta, irA: "rendimiento" }}
             title="En seguimiento de rendimiento. Abrir sus km por mm"
             aria-label={`${v.matricula ?? "Vehículo"} en seguimiento: ver su rendimiento`}
             className="inline-flex rounded p-0.5 hover:bg-amber-500/15"
@@ -604,7 +613,7 @@ function Fila({ v, puesto, num, empresaId, volverAqui, seguido, paso, onRehecho 
           ? (
             <Link
               to={`/tyrecontrol/vehiculos/${v.vehiculoId}`}
-              state={{ volverA: volverAqui, volverEtiqueta: "Kilómetros por vehículo" }}
+              state={{ volverA: volverAqui, volverEtiqueta }}
               className="text-sky-300 hover:underline"
               title="Abrir la ficha del vehículo"
             >

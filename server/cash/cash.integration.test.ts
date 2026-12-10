@@ -42,6 +42,7 @@ let tesoreria: typeof import("./treasury.ts");
 let documentos: typeof import("./documents.ts");
 let ingresos: typeof import("./bankdeposits.ts");
 let informe: typeof import("./report.ts");
+let hojaCambio: typeof import("./hojaCambio.ts");
 let reauth: typeof import("./reauth.ts");
 let duplicates: typeof import("./duplicates.ts");
 let migracion: typeof import("./migration.ts");
@@ -123,6 +124,7 @@ beforeAll(async () => {
   documentos = await import("./documents.ts");
   ingresos = await import("./bankdeposits.ts");
   informe = await import("./report.ts");
+  hojaCambio = await import("./hojaCambio.ts");
   reauth = await import("./reauth.ts");
   duplicates = await import("./duplicates.ts");
   migracion = await import("./migration.ts");
@@ -977,6 +979,77 @@ describe.runIf(RUN)("cambio al banco", () => {
         recibido: [{ valor: 100, cantidad: 50, cartuchos: 2 }],
       })
     ).rejects.toMatchObject({ codigo: "PEDIDO_YA_CERRADO" });
+  });
+
+  it("el banco no sirve bolsas: ni se piden ni se reciben", async () => {
+    const caja = await crearCaja("cambio-sin-bolsas");
+    const { sesion } = await servicio.abrirJornada(ctx, {
+      registerId: caja,
+      fondoManual: [{ valor: 5000, cantidad: 2 }],
+    });
+    await expect(
+      tesoreria.crearPedido(ctx, {
+        sessionId: sesion.id,
+        importeCentimos: 5000,
+        solicitado: [{ valor: 100, cantidad: 50, cartuchos: 0, bolsas: 1 }],
+      })
+    ).rejects.toMatchObject({ codigo: "ENTRADA_NO_VALIDA" });
+    // Y no ha salido nada de la caja.
+    expect((await servicio.stockDeJornada(sesion.id)).totalCentimos).toBe(10000);
+
+    const pedido = await tesoreria.crearPedido(ctx, {
+      sessionId: sesion.id,
+      importeCentimos: 5000,
+      solicitado: [{ valor: 100, cantidad: 50, cartuchos: 2 }],
+    });
+    await expect(
+      tesoreria.recibirPedido(ctx, pedido.id, {
+        sessionId: sesion.id,
+        recibido: [{ valor: 100, cantidad: 50, cartuchos: 0, bolsas: 1 }],
+      })
+    ).rejects.toMatchObject({ codigo: "ENTRADA_NO_VALIDA" });
+  });
+
+  it("la hoja para el banco sale en PDF, del pedido y de la propuesta", async () => {
+    const caja = await crearCaja("cambio-hoja");
+    const { sesion } = await servicio.abrirJornada(ctx, {
+      registerId: caja,
+      fondoManual: [{ valor: 5000, cantidad: 6 }],
+    });
+    const pedido = await tesoreria.crearPedido(ctx, {
+      sessionId: sesion.id,
+      importeCentimos: 25000,
+      solicitado: [
+        { valor: 1000, cantidad: 12, cartuchos: 0 },
+        { valor: 200, cantidad: 25, cartuchos: 1 },
+        { valor: 20, cantidad: 50, cartuchos: 2 },
+        { valor: 20, cantidad: 7, cartuchos: 0 },
+      ],
+    });
+
+    const pdf = await hojaCambio.hojaDePedido(EMPRESA, pedido.id);
+    expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
+    expect(pdf.length).toBeGreaterThan(1500);
+
+    // La de otra empresa no existe, aunque el número sea bueno.
+    await expect(
+      hojaCambio.hojaDePedido("00000000-0000-4000-a000-0000000000ff", pedido.id)
+    ).rejects.toMatchObject({ codigo: "PEDIDO_NO_ENCONTRADO" });
+
+    // La propuesta, antes de confirmar: sin número y sin guardar nada.
+    const antes = await db.query(`SELECT count(*)::int AS n FROM cash_change_orders`);
+    const propuesta = await hojaCambio.hojaCambio(EMPRESA, {
+      numero: null,
+      registerId: caja,
+      fechaMs: Date.now(),
+      pedidoPor: null,
+      entregado: [{ valor: 5000, cantidad: 2 }],
+      solicitado: [{ valor: 100, cantidad: 50, cartuchos: 2 }],
+      importeCentimos: 10000,
+    });
+    expect(propuesta.subarray(0, 5).toString()).toBe("%PDF-");
+    const despues = await db.query(`SELECT count(*)::int AS n FROM cash_change_orders`);
+    expect(despues.rows[0].n).toBe(antes.rows[0].n);
   });
 });
 
@@ -3560,6 +3633,83 @@ describe.runIf(RUN)("bolsas de monedas", () => {
     };
   }
 
+  it("un cartucho se abre a mano: sus monedas pasan a sueltas y el dinero no cambia", async () => {
+    const caja = await crearCaja("abrir-a-mano");
+    const { sesion } = await servicio.abrirJornada(ctx, {
+      registerId: caja,
+      fondoManual: [{ valor: 100, cantidad: 3 }],
+      fondoCartuchos: [{ valor: 100, cantidad: 2 }],
+    });
+    const antes = await servicio.stockDeJornada(sesion.id);
+
+    const r = await servicio.abrirEnvaseAMano(ctx, {
+      sessionId: sesion.id,
+      valor: 100,
+      formato: "cartucho",
+      cantidad: 1,
+    });
+    expect(r).toMatchObject({ valor: 100, envases: 1, piezas: 25 });
+    expect(r.numero).toBeTruthy();
+
+    // 3 sueltas + las 25 del tubo; queda el otro tubo cerrado.
+    expect(await stock(sesion.id, 100)).toEqual({ sueltas: 28, tubos: 1, bolsas: 0 });
+    // El dinero es el mismo: cambia de envase, no de cantidad.
+    expect((await servicio.stockDeJornada(sesion.id)).totalCentimos).toBe(antes.totalCentimos);
+
+    // Queda en la jornada como ajuste de neto cero, con su asiento de apertura.
+    const ops = await repo.operacionesDeSesion(sesion.id);
+    const op = ops.find((o) => o.id === r.operacionId)!;
+    expect(op).toMatchObject({ tipo: "ADJUSTMENT", concepto: servicio.APERTURA_CARTUCHO_A_MANO });
+    const { rows } = await db.query(
+      `SELECT direccion, motivo, cantidad, cartuchos FROM cash_denomination_movements
+        WHERE operation_id = $1 ORDER BY id`,
+      [r.operacionId]
+    );
+    expect(rows).toEqual([
+      { direccion: "OUT", motivo: "CARTRIDGE_OPENED", cantidad: 25, cartuchos: 1 },
+      { direccion: "IN", motivo: "CARTRIDGE_OPENED", cantidad: 25, cartuchos: 0 },
+    ]);
+
+    // Un cartucho roto no se vuelve a cerrar: la apertura no se anula.
+    await expect(servicio.anularOperacion(ctx, r.operacionId, "me he equivocado")).rejects.toMatchObject({
+      codigo: "OPERACION_NO_ANULABLE",
+    });
+  });
+
+  it("no se abre lo que no hay, ni un envase que esa pieza no tiene", async () => {
+    const caja = await crearCaja("abrir-sin-envase");
+    const { sesion } = await servicio.abrirJornada(ctx, {
+      registerId: caja,
+      fondoManual: [{ valor: 100, cantidad: 3 }, { valor: 1000, cantidad: 2 }],
+      fondoCartuchos: [{ valor: 100, cantidad: 1 }],
+    });
+    await expect(
+      servicio.abrirEnvaseAMano(ctx, { sessionId: sesion.id, valor: 100, formato: "cartucho", cantidad: 2 })
+    ).rejects.toMatchObject({ codigo: "STOCK_INSUFICIENTE" });
+    await expect(
+      servicio.abrirEnvaseAMano(ctx, { sessionId: sesion.id, valor: 1000, formato: "cartucho", cantidad: 1 })
+    ).rejects.toMatchObject({ codigo: "ENTRADA_NO_VALIDA" });
+    // Nada se ha movido.
+    expect(await stock(sesion.id, 100)).toEqual({ sueltas: 3, tubos: 1, bolsas: 0 });
+  });
+
+  it("una bolsa se abre a mano igual que un cartucho", async () => {
+    await configurarBolsa(100, 500);
+    const caja = await crearCaja("abrir-bolsa-a-mano");
+    const { sesion } = await servicio.abrirJornada(ctx, {
+      registerId: caja,
+      fondoBolsas: [{ valor: 100, cantidad: 1 }],
+    });
+    const r = await servicio.abrirEnvaseAMano(ctx, {
+      sessionId: sesion.id,
+      valor: 100,
+      formato: "bolsa",
+      cantidad: 1,
+    });
+    expect(r.piezas).toBe(500);
+    expect(await stock(sesion.id, 100)).toEqual({ sueltas: 500, tubos: 0, bolsas: 0 });
+  });
+
   it("una bolsa entra en el fondo y vale lo que traen sus monedas", async () => {
     await configurarBolsa(100, 500);
     const caja = await crearCaja("bolsa-fondo");
@@ -3948,6 +4098,109 @@ describe.runIf(RUN)("escaneos de la jornada entera", () => {
 
     const pdf = await informe.informeCierre(EMPRESA, sesion.id);
     expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
+  });
+
+  /** Una jornada cerrada con su arqueo: es cuando se adjunta el cierre de Genes. */
+  async function jornadaCerrada(nombre: string) {
+    const caja = await crearCaja(nombre);
+    const { sesion } = await servicio.abrirJornada(ctx, { registerId: caja, fondoManual: FONDO_300 });
+    const teorico = await servicio.stockDeJornada(sesion.id);
+    await servicio.guardarArqueo(ctx, { sessionId: sesion.id, contado: teorico.lineas });
+    await servicio.cerrarJornada(ctx, { sessionId: sesion.id, cambioFinal: teorico.lineas });
+    return sesion;
+  }
+
+  /** Un PDF de N hojas de un tamaño raro, para encontrarlas dentro del informe. */
+  async function pdfDeGenes(hojas: number): Promise<Buffer> {
+    const { PDFDocument } = await import("pdf-lib");
+    const doc = await PDFDocument.create();
+    for (let i = 0; i < hojas; i++) doc.addPage([300, 400]);
+    return Buffer.from(await doc.save());
+  }
+
+  it("el cierre de Genes se adjunta a un día cerrado y sustituir anula el anterior", async () => {
+    const sesion = await jornadaCerrada("genes-adjuntar");
+
+    const primero = await documentos.adjuntarCierreErp(ctx, sesion.id, {
+      originalname: "genes-1.pdf",
+      mimetype: "application/pdf",
+      buffer: await pdfDeGenes(1),
+    });
+    expect(primero.clase).toBe("CIERRE_ERP");
+    const segundo = await documentos.adjuntarCierreErp(ctx, sesion.id, {
+      originalname: "genes-2.pdf",
+      mimetype: "application/pdf",
+      buffer: await pdfDeGenes(2),
+    });
+
+    // Uno vivo: el segundo. El primero queda anulado, no borrado.
+    expect((await documentos.cierreErpDeJornada(EMPRESA, sesion.id))?.id).toBe(segundo.id);
+    const { rows } = await db.query(
+      `SELECT anulado, anulado_motivo FROM cash_operation_documents WHERE id = $1`,
+      [primero.id]
+    );
+    expect(rows[0]).toMatchObject({ anulado: true, anulado_motivo: "Sustituido por otro cierre de Genes" });
+
+    // No se mezcla con los justificantes del día.
+    expect(await documentos.documentosSueltosDeJornada(EMPRESA, sesion.id)).toEqual([]);
+    expect(await documentos.documentosDeJornada(sesion.id)).toEqual([]);
+
+    // Quitarlo lo deja sin cierre de Genes.
+    await documentos.anularDocumento(ctx, segundo.id, "Era de otro día");
+    expect(await documentos.cierreErpDeJornada(EMPRESA, sesion.id)).toBeNull();
+  });
+
+  it("el cierre de Genes va en el informe, detrás del arqueo; sin él, una página lo dice", async () => {
+    const { PDFDocument } = await import("pdf-lib");
+    const sesion = await jornadaCerrada("genes-informe");
+    const paginas = async (pdf: Buffer) => (await PDFDocument.load(pdf)).getPages();
+
+    // Sin PDF: una página de aviso más que la hoja que se imprime al cerrar.
+    const soloHoja = (await paginas(await informe.informeCierre(EMPRESA, sesion.id, { conJustificantes: false })))
+      .length;
+    const sinGenes = await paginas(await informe.informeCierre(EMPRESA, sesion.id));
+    expect(sinGenes.length).toBe(soloHoja + 1);
+
+    await documentos.adjuntarCierreErp(ctx, sesion.id, {
+      originalname: "genes.pdf",
+      mimetype: "application/pdf",
+      buffer: await pdfDeGenes(2),
+    });
+    const conGenes = await paginas(await informe.informeCierre(EMPRESA, sesion.id));
+    expect(conGenes.length).toBe(soloHoja + 2);
+
+    // Sus dos hojas, juntas, detrás de la portada y del arqueo y antes del final.
+    const deGenes = conGenes
+      .map((p, i) => ({ i, w: Math.round(p.getWidth()), h: Math.round(p.getHeight()) }))
+      .filter((p) => p.w === 300 && p.h === 400)
+      .map((p) => p.i);
+    expect(deGenes).toHaveLength(2);
+    expect(deGenes[1]).toBe(deGenes[0] + 1);
+    expect(deGenes[0]).toBeGreaterThanOrEqual(2);
+    expect(deGenes[1]).toBeLessThan(conGenes.length - 1);
+
+    // La hoja que se imprime sola al cerrar no cambia.
+    expect((await paginas(await informe.informeCierre(EMPRESA, sesion.id, { conJustificantes: false }))).length).toBe(
+      soloHoja
+    );
+  });
+
+  it("el cierre de Genes tiene que ser un PDF y de una jornada de tu empresa", async () => {
+    const sesion = await jornadaCerrada("genes-formato");
+    await expect(
+      documentos.adjuntarCierreErp(ctx, sesion.id, {
+        originalname: "foto.jpg",
+        mimetype: "image/jpeg",
+        buffer: Buffer.from("no soy un pdf"),
+      })
+    ).rejects.toMatchObject({ codigo: "FORMATO_NO_ADMITIDO" });
+    await expect(
+      documentos.adjuntarCierreErp(
+        { empresaId: "00000000-0000-4000-a000-0000000000ff", userId: null },
+        sesion.id,
+        { originalname: "genes.pdf", mimetype: "application/pdf", buffer: await pdfDeGenes(1) }
+      )
+    ).rejects.toMatchObject({ codigo: "JORNADA_NO_ENCONTRADA" });
   });
 
   it("una jornada de otra empresa no admite escaneos", async () => {

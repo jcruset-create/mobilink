@@ -1,0 +1,52 @@
+#!/bin/sh
+# Lanza Node con TypeScript (tipos borrados, sin compilar). Sin dependencias.
+#
+#   NODE=/opt/nodejs/actual/bin/node mobilink-node src/arrancar.ts
+#   NODE=… mobilink-node --comprobar      (¿este Node ejecuta la pasarela?)
+#
+# Qué Node: el de la variable NODE (en el VPS, la línea NODE= de
+# /etc/mobilink-access/pasarela.env) o, si no hay, el del PATH.
+#
+# OJO: el paquete «nodejs» de Ubuntu/Debian se compila SIN TypeScript
+# (--without-amaro): con él la pasarela no puede arrancar, ni siquiera con
+# --experimental-strip-types. Hace falta el Node oficial de nodejs.org
+# (docs/GUIA-VPS.md, «1. Node»). Este lanzador lo detecta y lo dice claro.
+set -eu
+NODE="${NODE:-$(command -v node || echo /usr/bin/node)}"
+AYUDA="Instala el Node oficial (deployment/instalar-node.sh) y pon NODE=/opt/nodejs/actual/bin/node en /etc/mobilink-access/pasarela.env (docs/GUIA-VPS.md, «1. Node»)."
+if [ ! -x "$NODE" ]; then
+  echo "mobilink-node: no hay ningún Node ejecutable en «$NODE». $AYUDA" >&2
+  exit 78
+fi
+# nativo: lo trae activado · bandera: 22.6–22.17 y 23.0–23.5 · viejo: < 22.6 · sin: compilado sin TypeScript
+modo="$("$NODE" -p 'const t=process.features&&process.features.typescript; const [a,b]=process.versions.node.split(".").map(Number); (a<22||(a===22&&b<6)) ? "viejo" : t ? "nativo" : ((a===22&&b<18)||(a===23&&b<6)) ? "bandera" : "sin"' 2>/dev/null || echo "error")"
+version="$("$NODE" -v 2>/dev/null || echo "?")"
+case "$modo" in
+  nativo) OPCIONES="--disable-warning=ExperimentalWarning" ;;
+  bandera) OPCIONES="--experimental-strip-types --disable-warning=ExperimentalWarning" ;;
+  viejo)
+    echo "mobilink-node: $NODE es Node $version; la pasarela necesita 22.6 o superior. $AYUDA" >&2
+    exit 78 ;;
+  *)
+    echo "mobilink-node: $NODE (Node $version) no ejecuta TypeScript: está compilado sin él (es lo que pasa con el paquete «nodejs» de Ubuntu). $AYUDA" >&2
+    exit 78 ;;
+esac
+
+if [ "${1:-}" = "--comprobar" ]; then
+  # Prueba de verdad: un fichero .ts con un tipo. Si sale bien, este Node vale.
+  dir="$(mktemp -d)"
+  printf 'const n: number = 1;\nconsole.log("ts-ok", n);\n' > "$dir/prueba.ts"
+  # shellcheck disable=SC2086
+  salida="$("$NODE" $OPCIONES "$dir/prueba.ts" 2>&1 || true)"
+  rm -rf "$dir"
+  if [ "$salida" = "ts-ok 1" ]; then
+    echo "Node $version ($NODE) · TypeScript: sí"
+    exit 0
+  fi
+  echo "mobilink-node: $NODE (Node $version) no ha podido ejecutar un fichero TypeScript de prueba: $salida" >&2
+  echo "$AYUDA" >&2
+  exit 78
+fi
+
+# shellcheck disable=SC2086
+exec "$NODE" $OPCIONES "$@"

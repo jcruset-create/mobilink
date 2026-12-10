@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import RalentiFlota from "../components/RalentiFlota";
+import ResumenFlota from "../components/ResumenFlota";
 import { Link, useSearchParams } from "react-router-dom";
 import { Route as IconoRuta } from "lucide-react";
 import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import {
   cargarMapaRegion, COLOR_TIPO, estadoMapaRegion, NOMBRE_TIPO, porDondeRuedanFlota, TIPOS_VIA, consumoVehiculo,
-  type EstadoCargaMapa, type PorTipo, type TrabajoVias, type VehiculoFlotaVias, type ConsumoVehiculo, type ConsumoPeriodo,
+  type EstadoCargaMapa, type PatronUso, type PorTipo, type TrabajoVias, type VehiculoFlotaVias, type ConsumoVehiculo, type ConsumoPeriodo,
 } from "../services/porDondeRueda";
 import { BarraTipos, Leyenda } from "../components/PorDondeRueda";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
@@ -48,20 +49,20 @@ export default function PorDondeRuedan() {
   // cabecera. Antes, sin nada en la URL, esta pantalla cogía la primera de la
   // lista. El periodo sí sigue en la URL.
   const { empresaId } = useEmpresaActiva();
-  const [datos, setDatos] = useState<{ empresaId: string; clave: string; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias; litrosHoraRalenti?: number } | null>(null);
+  const [datos, setDatos] = useState<{ empresaId: string; clave: string; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias; litrosHoraRalenti?: number; patron?: PatronUso } | null>(null);
   const [error, setError] = useState("");
   /** El vehículo con el consumo día a día desplegado. */
   const [abierto, setAbierto] = useState<string | null>(null);
   const clave = params.get("periodo") || "30";
   /** Pestaña: el reparto por vías (la de siempre) o el ralentí. */
-  const vista = params.get("vista") === "ralenti" ? "ralenti" : "vias";
+  const vista = params.get("vista") === "ralenti" ? "ralenti" : params.get("vista") === "resumen" ? "resumen" : "vias";
   const poner = (k: string, v: string) => setParams((p) => { const n = new URLSearchParams(p); n.set(k, v); return n; }, { replace: true });
 
   useEffect(() => {
     if (!empresaId) return;
     let vivo = true;
     porDondeRuedanFlota({ empresaId, ...periodo(clave) })
-      .then((r) => { if (vivo) { setDatos({ empresaId, clave, vehiculos: r.vehiculos, trabajo: r.trabajo, litrosHoraRalenti: r.litrosHoraRalenti }); setError(""); } })
+      .then((r) => { if (vivo) { setDatos({ empresaId, clave, vehiculos: r.vehiculos, trabajo: r.trabajo, litrosHoraRalenti: r.litrosHoraRalenti, patron: r.patron }); setError(""); } })
       .catch((e) => { if (vivo) setError(e?.message ?? "No se pudo cargar"); });
     return () => { vivo = false; };
   }, [empresaId, clave]);
@@ -96,7 +97,7 @@ export default function PorDondeRuedan() {
       </div>
 
       <div className="mb-3 flex gap-1 border-b border-slate-700">
-        {([["vias", "Por dónde ruedan"], ["ralenti", "Ralentí"]] as const).map(([k, t]) => (
+        {([["vias", "Por dónde ruedan"], ["resumen", "Resumen"], ["ralenti", "Ralentí"]] as const).map(([k, t]) => (
           <button key={k} id={`vista-${k}`} onClick={() => poner("vista", k)}
             className={`-mb-px border-b-2 px-3 py-1.5 text-sm font-bold ${vista === k ? "border-sky-400 text-sky-300" : "border-transparent text-slate-400 hover:text-slate-200"}`}>
             {t}
@@ -111,6 +112,10 @@ export default function PorDondeRuedan() {
         <div className="rounded-lg border border-slate-700 bg-slate-800/50 p-4 text-sm text-slate-400">
           Ningún vehículo de esta empresa está marcado. Se marca en la ficha del vehículo: «Analizar por dónde rueda».
         </div>
+      )}
+
+      {!cargando && base.length > 0 && vista === "resumen" && (
+        <ResumenFlota vehiculos={base} patron={datos?.patron} litrosHoraDefecto={datos?.litrosHoraRalenti ?? 2.5} />
       )}
 
       {!cargando && base.length > 0 && vista === "ralenti" && (

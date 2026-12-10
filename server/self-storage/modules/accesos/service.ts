@@ -19,7 +19,7 @@ import { normalizarTelefono } from "../../domain/identidad.ts";
 import { evaluateAccess, horarioValido } from "../../domain/accesos.ts";
 import { adapterDe, conTiempo } from "../../integrations/access-devices/index.ts";
 import { cargarActor, cargarPuerta, dispositivoDeFila } from "./contexto.ts";
-import { aplicarSync, marcarCambioAcceso, programarAplicacion, recalcularDeseado, registrarComunicacion, type ObjetivoCambio } from "./sincronizacion.ts";
+import { aplicarSync, marcarCambioAcceso, programarAplicacion, registrarComunicacion, type ObjetivoCambio } from "./sincronizacion.ts";
 import type {
   dispositivoAlta,
   dispositivoCambio,
@@ -52,12 +52,20 @@ const COLUMNAS_DISPOSITIVO = `
   v.id, v.center_id AS "centerId", ce.name AS "centerName", v.name, v.manufacturer, v.model, v.serial, v.imei,
   v.phone_number AS "phoneNumber", v.connection_type AS "connectionType", v.endpoint,
   v.credentials_secret_name AS "credentialsSecretName", v.driver_options AS "driverOptions", v.simulation,
-  v.phone_access_mode AS "phoneAccessMode", v.firmware, v.status, v.last_seen_at AS "lastSeenAt",
+  v.phone_access_mode AS "phoneAccessMode", v.gateway_key AS "gatewayKey", v.firmware, v.status, v.last_seen_at AS "lastSeenAt",
+  v.stage, v.last_latency_ms AS "lastLatencyMs",
   v.last_error AS "lastError", v.last_error_at AS "lastErrorAt", v.enabled, v.notes, v.created_at AS "createdAt",
   s.status AS "syncStatus", s.desired_state AS "syncDesired", s.actual_state AS "syncActual", s.last_attempt_at AS "syncLastAttemptAt",
   s.last_success_at AS "syncLastSuccessAt", s.error AS "syncError", s.attempts AS "syncAttempts", s.next_attempt_at AS "syncNextAttemptAt",
+  s.device_list AS "deviceList", s.device_list_at AS "deviceListAt", s.unknown_on_device AS "unknownOnDevice",
+  s.pending_removals AS "pendingRemovals", s.last_gateway_operation AS "lastGatewayOperation",
+  (SELECT count(*)::int FROM self_storage_device_phones dp WHERE dp.device_id = v.id AND dp.active AND dp.kind = 'protected') AS "protectedPhones",
+  (SELECT count(*)::int FROM self_storage_access_incidents i WHERE i.device_id = v.id AND i.state = 'open') AS "openIncidents",
+  (SELECT json_build_object('eventId', e.id, 'at', e.requested_at, 'status', e.execution_status, 'mode', e.device_response->>'mode',
+           'phase', e.device_response->>'phase', 'latencyMs', e.latency_ms, 'code', e.device_response->>'code')
+     FROM self_storage_access_events e WHERE e.device_id = v.id AND e.decision = 'granted' ORDER BY e.requested_at DESC LIMIT 1) AS "lastOpen",
   (SELECT coalesce(json_agg(json_build_object('id', o.id, 'outputNumber', o.output_number, 'name', o.name, 'outputType', o.output_type,
-           'pulseDurationMs', o.pulse_duration_ms, 'enabled', o.enabled,
+           'pulseDurationMs', o.pulse_duration_ms, 'enabled', o.enabled, 'gatewayDoorKey', o.gateway_door_key,
            'doorId', (SELECT d.id FROM self_storage_doors d WHERE d.device_output_id = o.id),
            'doorName', (SELECT d.name FROM self_storage_doors d WHERE d.device_output_id = o.id)) ORDER BY o.output_number), '[]')
      FROM self_storage_device_outputs o WHERE o.device_id = v.id) AS outputs`;
@@ -97,6 +105,8 @@ const COLUMNA_DISPOSITIVO: Record<string, string> = {
   phoneAccessMode: "phone_access_mode",
   enabled: "enabled",
   notes: "notes",
+  gatewayKey: "gateway_key",
+  stage: "stage",
 };
 
 function datosDispositivo<T extends Record<string, unknown>>(d: T): T {
@@ -113,17 +123,28 @@ function soloSimulador(tipo: string, simulation: unknown) {
   }
 }
 
+/** Por la pasarela, el dispositivo se identifica por su clave; nada de endpoint ni credenciales aquí. */
+function coherenciaPasarela(tipo: string, d: { gatewayKey?: string | null; endpoint?: string | null; credentialsSecretName?: string | null }) {
+  if (tipo !== "gateway") return;
+  if (!d.gatewayKey) throw new ErrorSelfStorage("FALTA_CLAVE_PASARELA", "Un dispositivo por la pasarela necesita la clave que tiene en el registro del VPS.", 422);
+  if (d.endpoint || d.credentialsSecretName) {
+    throw new ErrorSelfStorage("PASARELA_SIN_ENDPOINT", "Por la pasarela no se guarda la dirección ni las credenciales del router: están en el VPS.", 422);
+  }
+}
+
 export function crearDispositivo(actor: Actor, d: z.infer<typeof dispositivoAlta>) {
   soloSimulador(d.connectionType, d.simulation);
+  coherenciaPasarela(d.connectionType, d);
   return conCambioDeAcceso(actor.empresaId, async (c, marcar) => {
     const v = datosDispositivo(d);
     const { rows } = await c.query(
       `INSERT INTO self_storage_devices (empresa_id, center_id, name, manufacturer, model, serial, imei, phone_number, connection_type, endpoint,
-         credentials_secret_name, driver_options, simulation, phone_access_mode, enabled, notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
+         credentials_secret_name, driver_options, simulation, phone_access_mode, enabled, notes, gateway_key, stage)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
       [
         actor.empresaId, d.centerId, v.name, v.manufacturer, v.model, v.serial ?? null, v.imei ?? null, v.phoneNumber ?? null, v.connectionType,
         v.endpoint ?? null, v.credentialsSecretName ?? null, v.driverOptions ?? "{}", v.simulation ?? "{}", v.phoneAccessMode, v.enabled, v.notes ?? null,
+        v.gatewayKey ?? null, d.stage,
       ]
     );
     const id = rows[0].id as string;
@@ -131,12 +152,12 @@ export function crearDispositivo(actor: Actor, d: z.infer<typeof dispositivoAlta
     if (d.outputs?.length) {
       for (const o of d.outputs) {
         await c.query(
-          `INSERT INTO self_storage_device_outputs (empresa_id, device_id, output_number, name, output_type, pulse_duration_ms) VALUES ($1,$2,$3,$4,$5,$6)`,
-          [actor.empresaId, id, o.outputNumber, o.name, o.outputType, o.pulseDurationMs]
+          `INSERT INTO self_storage_device_outputs (empresa_id, device_id, output_number, name, output_type, pulse_duration_ms, gateway_door_key) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [actor.empresaId, id, o.outputNumber, o.name, o.outputType, o.pulseDurationMs, o.gatewayDoorKey ?? null]
         );
       }
     }
-    await auditar(c, actor, { action: "device.created", entityType: "device", entityId: id, after: { name: d.name, model: d.model, connectionType: d.connectionType } });
+    await auditar(c, actor, { action: "device.created", entityType: "device", entityId: id, after: { name: d.name, model: d.model, connectionType: d.connectionType, stage: d.stage } });
     await marcar({ centerIds: [d.centerId] });
     return dispositivo(actor.empresaId, id, c);
   });
@@ -146,10 +167,19 @@ export function actualizarDispositivo(actor: Actor, id: string, d: z.infer<typeo
   return conCambioDeAcceso(actor.empresaId, async (c, marcar) => {
     const antes = await dispositivo(actor.empresaId, id, c);
     soloSimulador(d.connectionType ?? antes.connectionType, d.simulation);
+    coherenciaPasarela(d.connectionType ?? antes.connectionType, {
+      gatewayKey: d.gatewayKey !== undefined ? d.gatewayKey : antes.gatewayKey,
+      endpoint: d.endpoint !== undefined ? d.endpoint : antes.endpoint,
+      credentialsSecretName: d.credentialsSecretName !== undefined ? d.credentialsSecretName : antes.credentialsSecretName,
+    });
     const set = construirSet(datosDispositivo(d), COLUMNA_DISPOSITIVO, 3);
     if (set.sql) await c.query(`UPDATE self_storage_devices SET ${set.sql} WHERE empresa_id = $1 AND id = $2`, [actor.empresaId, id, ...set.valores]);
     const dif = diferencias(antes, d);
     if (dif) await auditar(c, actor, { action: "device.updated", entityType: "device", entityId: id, ...dif });
+    // Pasar a producción (o volver a laboratorio) cambia quién puede abrir: auditoría propia.
+    if (d.stage !== undefined && d.stage !== antes.stage) {
+      await auditar(c, actor, { action: d.stage === "production" ? "device.stage_production" : "device.stage_lab", entityType: "device", entityId: id, before: { stage: antes.stage }, after: { stage: d.stage } });
+    }
     await marcar({ centerIds: [antes.centerId] });
     return dispositivo(actor.empresaId, id, c);
   });
@@ -164,18 +194,40 @@ export async function probarDispositivo(actor: Actor, id: string) {
   if (!rows.length) throw noExiste("El dispositivo");
   const d = dispositivoDeFila(rows[0]);
   const r = await conTiempo(adapterDe(d).testConnection(d), 15_000).catch((e) => ({ ok: false, latencyMs: 15_000, code: "TIMEOUT" as const, message: String(e?.message ?? e) }));
-  await registrarComunicacion(id, r.ok, r.ok ? null : `${r.code ?? "ERROR"}: ${r.message ?? ""}`, "firmware" in r ? (r.firmware ?? null) : null);
-  await auditar(pool, actor, { action: "device.tested", entityType: "device", entityId: id, after: { ok: r.ok, code: r.code ?? null, latencyMs: r.latencyMs } });
-  return { ok: r.ok, latencyMs: r.latencyMs, code: r.code ?? null, message: r.message ?? null };
+  const diag = "diagnosis" in r ? (r.diagnosis ?? null) : null;
+  await registrarComunicacion(id, r.ok, r.ok ? null : `${r.code ?? "ERROR"}: ${r.message ?? ""}`, "firmware" in r ? (r.firmware ?? null) : null, r.ok ? r.latencyMs : null, diag);
+  await auditar(pool, actor, { action: "device.tested", entityType: "device", entityId: id, after: { ok: r.ok, code: r.code ?? null, latencyMs: r.latencyMs, layer: diag?.capa ?? null } });
+  return { ok: r.ok, latencyMs: r.latencyMs, code: r.code ?? null, message: r.message ?? null, diagnosis: diag };
 }
 
-/** Sincronizar ahora (botón del panel): recalcula y envía. */
-export async function sincronizarAhora(actor: Actor, id: string) {
+/**
+ * Sincronizar ahora (botón del panel): SÓLO con el plan confirmado. La persona
+ * ve antes la vista previa (`GET /devices/:id/sync-preview`) y manda su
+ * `planHash`; si el plan ha cambiado entretanto, no se escribe nada (INC-06).
+ */
+export async function sincronizarAhora(actor: Actor, id: string, confirmacion: { planHash?: string | null } = {}) {
   await dispositivo(actor.empresaId, id);
-  await enTx((c) => recalcularDeseado(c, actor.empresaId, id));
-  await pool.query(`UPDATE self_storage_device_syncs SET status = CASE WHEN status = 'synced' THEN status ELSE 'pending' END, next_attempt_at = now() WHERE device_id = $1`, [id]);
-  const r = await aplicarSync(id);
-  await auditar(pool, actor, { action: "device.sync_requested", entityType: "device", entityId: id, after: { result: r } });
+  const { vistaPreviaSync } = await import("./telefonos.ts");
+  const vista = await vistaPreviaSync(actor.empresaId, id);
+  if (!confirmacion.planHash) {
+    throw new ErrorSelfStorage("CONFIRMACION_REQUERIDA", "Revisa la vista previa de la sincronización y confírmala.", 428, { preview: vista });
+  }
+  if (confirmacion.planHash !== vista.planHash) {
+    throw new ErrorSelfStorage("PLAN_CAMBIADO", "El plan ha cambiado desde la vista previa: revísalo otra vez antes de confirmar.", 409, { preview: vista });
+  }
+  // Lo pide una persona: también saca el dispositivo de «revisión manual».
+  await pool.query(
+    `UPDATE self_storage_device_syncs SET status = CASE WHEN status IN ('synced','processing') THEN status ELSE 'pending' END, attempts = CASE WHEN status = 'manual_review' THEN 0 ELSE attempts END, next_attempt_at = now() WHERE device_id = $1`,
+    [id]
+  );
+  const r = await aplicarSync(id, { manual: true, planConfirmado: vista.planHash });
+  await auditar(pool, actor, {
+    action: "device.sync_requested",
+    entityType: "device",
+    entityId: id,
+    // Sin números: sólo cuántos y la huella del plan confirmado.
+    after: { result: r, planHash: vista.planHash, toAdd: vista.toAdd.length, toRemove: vista.toRemove.length, unknown: vista.unknown.length, sensitive: vista.sensitive },
+  });
   return dispositivo(actor.empresaId, id);
 }
 
@@ -183,9 +235,9 @@ export function crearSalida(actor: Actor, deviceId: string, d: z.infer<typeof sa
   return enTx(async (c) => {
     await dispositivo(actor.empresaId, deviceId, c);
     const { rows } = await c.query(
-      `INSERT INTO self_storage_device_outputs (empresa_id, device_id, output_number, name, output_type, pulse_duration_ms, enabled)
-       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-      [actor.empresaId, deviceId, d.outputNumber, d.name, d.outputType, d.pulseDurationMs, d.enabled]
+      `INSERT INTO self_storage_device_outputs (empresa_id, device_id, output_number, name, output_type, pulse_duration_ms, enabled, gateway_door_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+      [actor.empresaId, deviceId, d.outputNumber, d.name, d.outputType, d.pulseDurationMs, d.enabled, d.gatewayDoorKey ?? null]
     );
     await auditar(c, actor, { action: "device_output.created", entityType: "device", entityId: deviceId, after: { outputId: rows[0].id, ...d } });
     return dispositivo(actor.empresaId, deviceId, c);
@@ -199,7 +251,7 @@ export function actualizarSalida(actor: Actor, outputId: string, d: z.infer<type
       [actor.empresaId, outputId]
     );
     if (!rows.length) throw noExiste("La salida");
-    const set = construirSet(d, { outputNumber: "output_number", name: "name", outputType: "output_type", pulseDurationMs: "pulse_duration_ms", enabled: "enabled" }, 3);
+    const set = construirSet(d, { outputNumber: "output_number", name: "name", outputType: "output_type", pulseDurationMs: "pulse_duration_ms", enabled: "enabled", gatewayDoorKey: "gateway_door_key" }, 3);
     if (set.sql) await c.query(`UPDATE self_storage_device_outputs SET ${set.sql} WHERE empresa_id = $1 AND id = $2`, [actor.empresaId, outputId, ...set.valores]);
     await auditar(c, actor, { action: "device_output.updated", entityType: "device", entityId: rows[0].device_id, after: { outputId, ...d } });
     await marcar({ centerIds: [rows[0].center_id] });
@@ -218,6 +270,7 @@ export async function puertas(empresaId: string, centerId?: string | null) {
             o.output_number AS "outputNumber", o.name AS "outputName", o.enabled AS "outputEnabled",
             v.id AS "deviceId", v.name AS "deviceName", v.model AS "deviceModel", v.connection_type AS "connectionType",
             v.status AS "deviceStatus", v.enabled AS "deviceEnabled", v.last_seen_at AS "lastSeenAt",
+            v.stage AS "deviceStage", v.last_latency_ms AS "lastLatencyMs",
             v.last_error AS "lastError", v.last_error_at AS "lastErrorAt",
             (SELECT max(e.executed_at) FROM self_storage_access_events e WHERE e.door_id = d.id AND e.execution_status = 'succeeded') AS "lastOpenedAt",
             s.status AS "syncStatus"
@@ -523,4 +576,89 @@ export async function eventos(empresaId: string, f: z.infer<typeof filtroEventos
     v
   );
   return rows;
+}
+
+// ── Incidencias de accesos (pestaña «Incidencias» del panel) ────────────────
+
+export type IncidenciaAcceso = {
+  kind: "device_offline" | "sync_failed" | "sync_manual_review" | "pending_removal" | "unknown_phones" | "open_failed" | "open_unconfirmed";
+  severity: "high" | "medium" | "low";
+  at: string | null;
+  deviceId: string | null;
+  deviceName: string | null;
+  doorId: string | null;
+  doorName: string | null;
+  eventId: string | null;
+  detail: string;
+};
+
+/**
+ * Lo que necesita atención en el control de accesos, calculado de lo que ya
+ * se guarda (nada se inventa): equipos desconectados, colas fallidas o en
+ * revisión manual, teléfonos retirados que el router aún tiene (pueden abrir
+ * hasta sincronizar), números del router sin registrar, y aperturas de los
+ * últimos `dias` que el equipo rechazó o no confirmó.
+ */
+export async function incidenciasAccesos(empresaId: string, f: { centerId?: string | null; dias?: number } = {}): Promise<IncidenciaAcceso[]> {
+  const dias = Math.min(Math.max(f.dias ?? 7, 1), 90);
+  const centro = f.centerId ?? null;
+  const { rows: equipos } = await pool.query(
+    `SELECT v.id, v.name, v.status, v.enabled, v.stage, v.last_error, v.last_error_at, v.last_seen_at,
+            s.status AS sync_status, s.error AS sync_error, s.attempts, s.last_attempt_at,
+            jsonb_array_length(coalesce(s.pending_removals, '[]'::jsonb)) AS pendientes,
+            jsonb_array_length(coalesce(s.unknown_on_device, '[]'::jsonb)) AS desconocidos
+       FROM self_storage_devices v
+       LEFT JOIN self_storage_device_syncs s ON s.device_id = v.id AND s.sync_type = 'phone_whitelist'
+      WHERE v.empresa_id = $1 AND v.enabled AND ($2::uuid IS NULL OR v.center_id = $2)`,
+    [empresaId, centro]
+  );
+  const out: IncidenciaAcceso[] = [];
+  const base = { doorId: null, doorName: null, eventId: null };
+  for (const v of equipos) {
+    const disp = { deviceId: v.id as string, deviceName: v.name as string };
+    const prod = v.stage === "production";
+    if (v.status === "offline") {
+      out.push({ ...base, ...disp, kind: "device_offline", severity: prod ? "high" : "low", at: v.last_error_at, detail: v.last_error ?? "Sin conexión" });
+    }
+    if (v.sync_status === "manual_review") {
+      out.push({ ...base, ...disp, kind: "sync_manual_review", severity: "high", at: v.last_attempt_at, detail: v.sync_error ?? "La lista de teléfonos necesita revisión manual." });
+    } else if (v.sync_status === "failed") {
+      out.push({ ...base, ...disp, kind: "sync_failed", severity: "medium", at: v.last_attempt_at, detail: `${v.sync_error ?? "Error al sincronizar"} (intentos: ${v.attempts ?? 0})` });
+    }
+    if (Number(v.pendientes) > 0) {
+      out.push({ ...base, ...disp, kind: "pending_removal", severity: "high", at: v.last_attempt_at, detail: `${v.pendientes} teléfono(s) retirado(s) en Mobilink que el router aún tiene: pueden abrir llamando hasta que se sincronice.` });
+    }
+    if (Number(v.desconocidos) > 0) {
+      out.push({ ...base, ...disp, kind: "unknown_phones", severity: "low", at: null, detail: `${v.desconocidos} número(s) en el router que Mobilink no tiene registrados (se conservan).` });
+    }
+  }
+  const { rows: fallos } = await pool.query(
+    `SELECT e.id, e.requested_at, e.execution_status, e.device_response, e.door_id, d.name AS door_name, e.device_id, v.name AS device_name
+       FROM self_storage_access_events e
+       LEFT JOIN self_storage_doors d ON d.id = e.door_id
+       LEFT JOIN self_storage_devices v ON v.id = e.device_id
+      WHERE e.empresa_id = $1 AND e.execution_status IN ('failed','timeout') AND e.requested_at > now() - make_interval(days => $2)
+        AND ($3::uuid IS NULL OR e.center_id = $3)
+      ORDER BY e.requested_at DESC LIMIT 100`,
+    [empresaId, dias, centro]
+  );
+  for (const e of fallos) {
+    const r = (e.device_response ?? {}) as { code?: string; message?: string };
+    out.push({
+      kind: e.execution_status === "timeout" ? "open_unconfirmed" : "open_failed",
+      severity: e.execution_status === "timeout" ? "high" : "medium",
+      at: e.requested_at,
+      deviceId: e.device_id,
+      deviceName: e.device_name,
+      doorId: e.door_id,
+      doorName: e.door_name,
+      eventId: e.id,
+      detail:
+        e.execution_status === "timeout"
+          ? "Orden sin confirmación del equipo: no se sabe si se activó."
+          : `El equipo no aceptó la orden${r.code ? ` (${r.code})` : ""}${r.message ? `: ${String(r.message).slice(0, 120)}` : ""}.`,
+    });
+  }
+  const peso = { high: 0, medium: 1, low: 2 };
+  return out.sort((a, b) => peso[a.severity] - peso[b.severity] || String(b.at ?? "").localeCompare(String(a.at ?? "")));
 }

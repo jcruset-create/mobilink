@@ -61,6 +61,12 @@ export const AJUSTES = {
   /** Intentos de apertura por persona y minuto (app, enlace temporal, administración). */
   "access.rate_limit_per_minute": { esquema: z.number().int().min(1).max(120), defecto: 6 },
   /**
+   * Bloqueo del acceso por impago (paso «bloqueo» del flujo de deuda). La
+   * empresa decidió que sea automático; se puede apagar aquí sin tocar
+   * código: el flujo sigue avisando y creando tareas, pero no bloquea.
+   */
+  "access.payment_block_enabled": { esquema: z.boolean(), defecto: true },
+  /**
    * Call Center: activación FUNCIONAL por empresa. El interruptor global es
    * la variable SELF_STORAGE_CALL_CENTER_ENABLED (apagarla lo para en todas).
    */

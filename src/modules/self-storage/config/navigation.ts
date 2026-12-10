@@ -56,14 +56,15 @@ export const NAV: NavItem[] = [
   { key: "impagos", path: "impagos", label: "Impagos", icon: BadgeEuro, permiso: "ss.billing.view" },
   { key: "fianzas", path: "fianzas", label: "Fianzas", icon: PiggyBank, permiso: "ss.billing.view" },
   { key: "tareas", path: "tareas", label: "Tareas", icon: ClipboardCheck, permiso: "ss.billing.view" },
-  { key: "accesos", path: "accesos", label: "Accesos", icon: KeyRound, permiso: "ss.access.view" },
-  { key: "puertas", path: "puertas", label: "Puertas", icon: DoorOpen, permiso: "ss.doors.view" },
   { key: "centros", path: "centros", label: "Centros y zonas", icon: Building2, permiso: "ss.view" },
   { key: "tipos", path: "tipos", label: "Tipos de trastero", icon: Ruler, permiso: "ss.view" },
   { key: "importar", path: "importar", label: "Importar trasteros", icon: Upload, permiso: "ss.import" },
   { key: "conceptos", path: "conceptos", label: "Conceptos facturables", icon: ReceiptText, permiso: "ss.billing.view" },
   { key: "plantillas", path: "plantillas-contrato", label: "Plantillas de contrato", icon: FileStack, permiso: "ss.settings.manage" },
   { key: "configuracion", path: "configuracion", label: "Configuración", icon: Settings, permiso: "ss.settings.manage" },
+  // Control de accesos: puertas, dispositivos (SIMULACIÓN / REAL), teléfonos e historial.
+  { key: "puertas", path: "puertas", label: "Puertas y dispositivos", icon: DoorOpen, permiso: "ss.doors.view", grupo: "Control de accesos" },
+  { key: "accesos", path: "accesos", label: "Historial y temporales", icon: KeyRound, permiso: "ss.access.view", grupo: "Control de accesos" },
   // Call Center: funciona sin el Asistente IA.
   { key: "cc-dashboard", path: "call-center", label: "Dashboard", icon: Headphones, permiso: "ss.callcenter.view", grupo: "Call Center" },
   { key: "cc-llamadas", path: "call-center/llamadas", label: "Llamadas", icon: PhoneCall, permiso: "ss.callcenter.view", grupo: "Call Center" },

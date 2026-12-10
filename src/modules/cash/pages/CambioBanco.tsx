@@ -19,6 +19,7 @@ import { useCash } from "../contexts/CashContext";
 import {
   Aviso,
   BotonAccion,
+  BotonInforme,
   Cabecera,
   Card,
   EmptyRow,
@@ -44,19 +45,18 @@ const etiquetaDe = (valor: number) =>
   valor >= 100 ? `${valor / 100} €` : `${valor} c`;
 
 /** Las líneas de la propuesta, en la forma que espera `filasDeCambio`. */
-const aConocidas = (lineas: readonly { valor: number; piezas: number; cartuchos: number; bolsas?: number; motivo: string }[]) =>
+const aConocidas = (lineas: readonly { valor: number; piezas: number; cartuchos: number; motivo: string }[]) =>
   lineas.map((l) => ({
     valor: l.valor,
     cantidad: l.piezas,
     cartuchos: l.cartuchos,
-    bolsas: l.bolsas ?? 0,
     motivo: l.motivo,
   }));
 
 /**
  * Una casilla de la rejilla de pedido: un formato de una denominación.
  *
- * Cuando esa denominación no viene en ese formato —una bolsa de billetes de
+ * Cuando esa denominación no viene en ese formato —un cartucho de billetes de
  * 10 €— la casilla no se pinta vacía sino con una raya: un hueco donde se puede
  * escribir invita a pedir algo que el banco no sirve.
  */
@@ -102,11 +102,8 @@ export default function CambioBanco() {
   const [propuesta, setPropuesta] = useState<PropuestaPedido | null>(null);
   /** Lo tecleado, por valor y formato: `ajustes[100].cartuchos === "2"`. */
   const [ajustes, setAjustes] = useState<Record<number, Partial<Record<Formato, string>>>>({});
-  /** Hoja de la propuesta, antes de sacar el dinero. */
-  const [propuestaImpresa, setPropuestaImpresa] = useState(false);
   const [error, setError] = useState("");
   const [ocupado, setOcupado] = useState(false);
-  const [pedidoImpreso, setPedidoImpreso] = useState<PedidoCambio | null>(null);
   const [pedidoInforme, setPedidoInforme] = useState<PedidoCambio | null>(null);
 
   const importe = aCentimos(importeTexto) ?? 0;
@@ -156,7 +153,6 @@ export default function CambioBanco() {
             {
               sueltas: f.cantidades.sueltas > 0 ? String(f.cantidades.sueltas) : "",
               cartuchos: f.cantidades.cartuchos > 0 ? String(f.cantidades.cartuchos) : "",
-              bolsas: f.cantidades.bolsas > 0 ? String(f.cantidades.bolsas) : "",
             },
           ])
         )
@@ -178,7 +174,7 @@ export default function CambioBanco() {
     [filas, ajustes]
   );
 
-  /** Cambia una casilla sin pisar los otros dos formatos de la misma fila. */
+  /** Cambia una casilla sin pisar el otro formato de la misma fila. */
   function fijar(valor: number, formato: Formato, texto: string) {
     setAjustes((prev) => ({ ...prev, [valor]: { ...prev[valor], [formato]: texto } }));
   }
@@ -215,7 +211,6 @@ export default function CambioBanco() {
           gestiona={gestiona}
           ocupado={ocupado}
           onAccion={accion}
-          onImprimir={() => setPedidoImpreso(p)}
         />
       ))}
 
@@ -263,14 +258,13 @@ export default function CambioBanco() {
                     <th className={thCls}>Pedir</th>
                     <th className={`${thCls} text-center`}>Unidades</th>
                     <th className={`${thCls} text-center`}>Cartuchos</th>
-                    <th className={`${thCls} text-center`}>Bolsas</th>
                     <th className={`${thCls} text-right`}>Importe</th>
                     <th className={thCls}>Por qué</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filas.length === 0 && (
-                    <EmptyRow cols={6} text="No hay denominaciones de cambio activas." />
+                    <EmptyRow cols={5} text="No hay denominaciones de cambio activas." />
                   )}
                   {/*
                     Todas las denominaciones, propuestas o no. Las que el
@@ -295,12 +289,6 @@ export default function CambioBanco() {
                           valor={tecleado.cartuchos}
                           onChange={(v) => fijar(f.valor, "cartuchos", v)}
                         />
-                        <Casilla
-                          fila={f}
-                          formato="bolsas"
-                          valor={tecleado.bolsas}
-                          onChange={(v) => fijar(f.valor, "bolsas", v)}
-                        />
                         <td className={`${tdCls} text-right tabular-nums text-slate-300`}>
                           {euros(importeFila)}
                         </td>
@@ -312,10 +300,9 @@ export default function CambioBanco() {
               </TableWrap>
 
               <p className="text-[11px] text-slate-500">
-                «Unidades» son monedas o billetes sueltos; «cartuchos» y «bolsas», precintos
-                enteros. Se pueden pedir a la vez —tres cartuchos y ocho monedas sueltas— porque el
-                banco no siempre sirve lo que uno pediría. Las bolsas solo salen en las monedas que
-                las tengan configuradas.
+                «Unidades» son monedas o billetes sueltos; «cartuchos», precintos enteros. Se
+                pueden pedir a la vez —tres cartuchos y ocho monedas sueltas— porque el banco no
+                siempre sirve lo que uno pediría. El banco no sirve bolsas.
               </p>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -335,13 +322,15 @@ export default function CambioBanco() {
                   para que den exactamente esto; esperar a confirmar el pedido
                   obligaba a sacar el dinero de la caja para poder imprimirla.
                 */}
-                <button
-                  onClick={() => setPropuestaImpresa(true)}
-                  disabled={solicitado.length === 0}
+                <BotonInforme
+                  ruta={`/sessions/${jornada.sesion.id}/change-sheet.pdf`}
+                  nombre="cambio-banco"
+                  cuerpo={{ importeCentimos: importe, solicitado, salida: propuesta.salida }}
+                  disabled={solicitado.length === 0 || importe <= 0}
                   className="flex items-center gap-1 rounded-lg bg-slate-700 px-3 py-1.5 text-[12px] font-medium text-slate-200 hover:bg-slate-600 disabled:opacity-50"
                 >
-                  <Printer className="h-3.5 w-3.5" /> Imprimir para el banco
-                </button>
+                  Hoja para el banco (PDF)
+                </BotonInforme>
               </div>
 
               <BotonAccion
@@ -440,28 +429,6 @@ export default function CambioBanco() {
           onCerrar={() => setPedidoInforme(null)}
         />
       )}
-
-      {pedidoImpreso && (
-        <HojaBanco
-          titulo="Petición de cambio"
-          referencia={pedidoImpreso.numero}
-          lineas={pedidoImpreso.solicitado}
-          totalCentimos={pedidoImpreso.importeCentimos}
-          denominaciones={denominaciones}
-          onCerrar={() => setPedidoImpreso(null)}
-        />
-      )}
-
-      {propuestaImpresa && (
-        <HojaBanco
-          titulo="Cambio que necesitamos"
-          referencia="Todavía sin número: el pedido no se ha confirmado"
-          lineas={solicitado}
-          totalCentimos={importe}
-          denominaciones={denominaciones}
-          onCerrar={() => setPropuestaImpresa(false)}
-        />
-      )}
     </div>
   );
 }
@@ -474,14 +441,12 @@ function PedidoPendiente({
   gestiona,
   ocupado,
   onAccion,
-  onImprimir,
 }: {
   pedido: PedidoCambio;
   sessionId: number;
   gestiona: boolean;
   ocupado: boolean;
   onAccion: (fn: () => Promise<unknown>) => Promise<void>;
-  onImprimir: () => void;
 }) {
   const { denominaciones } = useCash();
 
@@ -494,7 +459,6 @@ function PedidoPendiente({
         {
           sueltas: f.cantidades.sueltas > 0 ? String(f.cantidades.sueltas) : "",
           cartuchos: f.cantidades.cartuchos > 0 ? String(f.cantidades.cartuchos) : "",
-          bolsas: f.cantidades.bolsas > 0 ? String(f.cantidades.bolsas) : "",
         },
       ])
     )
@@ -527,12 +491,13 @@ function PedidoPendiente({
             {euros(pedido.importeCentimos)} en el banco
           </div>
         </div>
-        <button
-          onClick={onImprimir}
+        <BotonInforme
+          ruta={`/change-orders/${pedido.id}/sheet.pdf`}
+          nombre={`cambio-banco-${pedido.numero}`}
           className="flex items-center gap-1 rounded-lg bg-slate-700 px-3 py-1.5 text-[12px] font-medium text-slate-200 hover:bg-slate-600"
         >
-          <Printer className="h-3.5 w-3.5" /> Hoja para el banco
-        </button>
+          Hoja para el banco (PDF)
+        </BotonInforme>
       </div>
 
       {gestiona && (
@@ -547,7 +512,6 @@ function PedidoPendiente({
                   <th className={thCls}>Denominación</th>
                   <th className={`${thCls} text-center`}>Unidades</th>
                   <th className={`${thCls} text-center`}>Cartuchos</th>
-                  <th className={`${thCls} text-center`}>Bolsas</th>
                   <th className={`${thCls} text-right`}>Importe</th>
                 </tr>
               </thead>
@@ -569,12 +533,6 @@ function PedidoPendiente({
                         formato="cartuchos"
                         valor={tecleado.cartuchos}
                         onChange={(v) => fijar(f.valor, "cartuchos", v)}
-                      />
-                      <Casilla
-                        fila={f}
-                        formato="bolsas"
-                        valor={tecleado.bolsas}
-                        onChange={(v) => fijar(f.valor, "bolsas", v)}
                       />
                       <td className={`${tdCls} text-right tabular-nums text-slate-300`}>
                         {euros(importeFila)}
@@ -869,98 +827,6 @@ function InformeCambio({
         </section>
 
         {pedido.notas && <p className="mt-3 text-[12px] text-slate-600">{pedido.notas}</p>}
-      </div>
-    </div>
-  );
-}
-
-// ── Hoja para llevar al banco ──────────────────────────────────────────────
-
-/**
- * Hoja imprimible del cambio.
- *
- * Sirve para las dos cosas: la propuesta que se lleva al banco antes de sacar
- * el dinero y el resguardo del pedido ya confirmado. Es la misma hoja porque
- * quien la lee —el del banco— necesita exactamente lo mismo en los dos casos.
- */
-function HojaBanco({
-  titulo,
-  referencia,
-  lineas,
-  totalCentimos,
-  denominaciones,
-  onCerrar,
-}: {
-  titulo: string;
-  referencia: string;
-  lineas: readonly { valor: number; cantidad: number; cartuchos: number; bolsas?: number }[];
-  totalCentimos: number;
-  denominaciones: readonly Denominacion[];
-  onCerrar: () => void;
-}) {
-  const { cajas, cajaId } = useCash();
-  const caja = cajas.find((c) => c.id === cajaId);
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/70 p-4 print:static print:bg-white print:p-0">
-      <div className="w-full max-w-lg rounded-xl bg-white p-6 text-slate-900 print:max-w-none print:rounded-none">
-        <div className="mb-4 flex items-start justify-between print:hidden">
-          <h2 className="text-lg font-black">Hoja para el banco</h2>
-          <div className="flex gap-2">
-            <button
-              onClick={() => window.print()}
-              className="flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-[12px] font-medium text-white"
-            >
-              <Printer className="h-3.5 w-3.5" /> Imprimir
-            </button>
-            <button
-              onClick={onCerrar}
-              className="rounded-lg bg-slate-200 px-3 py-1.5 text-[12px] font-medium text-slate-700"
-            >
-              Cerrar
-            </button>
-          </div>
-        </div>
-
-        <div className="mb-3">
-          <div className="text-xs uppercase tracking-wide text-slate-500">{titulo}</div>
-          <div className="font-mono text-sm">{referencia}</div>
-          {caja && <div className="text-sm text-slate-600">{caja.nombre}</div>}
-        </div>
-
-        <table className="w-full border-collapse text-sm">
-          <thead>
-            <tr className="border-b border-slate-300">
-              <th className="py-1 text-left">Denominación</th>
-              <th className="py-1 text-right">Cantidad</th>
-              <th className="py-1 text-right">Piezas</th>
-              <th className="py-1 text-right">Importe</th>
-            </tr>
-          </thead>
-          <tbody>
-            {lineas.map((l, i) => (
-              <tr key={`${l.valor}-${i}`} className="border-b border-slate-200">
-                <td className="py-1">{etiquetaDe(l.valor)}</td>
-                <td className="py-1 text-right tabular-nums">{comoSePide(l, denominaciones)}</td>
-                <td className="py-1 text-right tabular-nums">{l.cantidad}</td>
-                <td className="py-1 text-right tabular-nums">{euros(l.cantidad * l.valor)}</td>
-              </tr>
-            ))}
-          </tbody>
-          <tfoot>
-            <tr>
-              <td className="py-2 font-bold" colSpan={3}>
-                Total a cambiar
-              </td>
-              <td className="py-2 text-right font-black tabular-nums">{euros(totalCentimos)}</td>
-            </tr>
-          </tfoot>
-        </table>
-
-        <div className="mt-6 grid grid-cols-2 gap-6 text-xs text-slate-500">
-          <div className="border-t border-slate-400 pt-1">Entregado por</div>
-          <div className="border-t border-slate-400 pt-1">Recibido por</div>
-        </div>
       </div>
     </div>
   );

@@ -57,4 +57,13 @@ describe("menú agrupado del panel", () => {
     // El técnico no encuentra lo que no ve.
     expect(buscarEnMenu(ver("operador"), "usuarios")).toEqual([]);
   });
+
+  it("«Rendimiento (seguimiento)» está en Flota y la ve quien tiene «Kilómetros por vehículo»", () => {
+    const flota = agruparNav(ver("administrador")).grupos.find((g) => g.key === "flota")!;
+    expect(flota.items.map((i) => i.key)).toContain("rendimiento-seguimiento");
+    const item = NAV.find((i) => i.key === "rendimiento-seguimiento")!;
+    expect(navVisible(item, "administrador", false, ["ranking-kilometraje"])).toBe(true);
+    expect(navVisible(item, "administrador", false, ["vehiculos"])).toBe(false);
+    expect(navVisible(item, "operador", false, null)).toBe(false);
+  });
 });

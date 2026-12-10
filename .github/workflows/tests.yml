@@ -86,6 +86,12 @@ jobs:
       - name: Typecheck del agente de AutoScan
         run: npx tsc -p autoscan_agent/tsconfig.json --noEmit
 
+      # La pasarela de accesos del VPS (mobilink-access-server) tampoco entra
+      # en los typechecks de arriba: se instala aparte, en el VPS. Sus pruebas
+      # sí las ejecuta el vitest de la raíz.
+      - name: Typecheck de la pasarela de accesos (VPS)
+        run: npx tsc -p mobilink-access-server/tsconfig.json --noEmit
+
       # Los typechecks de arriba NO compilan el bundle, y Render sí: la entrega
       # #55 pasó la CI en verde y su deploy murió compilando, dejando en
       # producción el código de la anterior sin que nadie se enterara. Compilar
