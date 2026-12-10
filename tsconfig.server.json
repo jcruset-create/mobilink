@@ -77,6 +77,7 @@
     "server/assist/notificaciones/**/*.ts",
     // Alta idempotente de Assist (Alta móvil y WhatsApp · A2).
     "server/assist/altaIdempotente/**/*.ts",
+    "server/assist/capturaV2/**/*.ts",
     // El grueso del backend. Llevaba sin comprobarse: no estaba aquí y
     // `tsc -b` tampoco lo mira, así que 19.600 líneas pasaban de largo. Es el
     // mismo agujero que dejó `recepcionVehiculos` tres entregas sin mirar y el
