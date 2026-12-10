@@ -58,4 +58,13 @@ describe("ficha del vehículo", () => {
     expect(descripcionVehiculo({ make: "Renault" })).toBe("Renault");
     expect(descripcionVehiculo({})).toBeNull();
   });
+  it("la matrícula del remolque se normaliza como la de la tractora", () => {
+    expect(normalizarVehiculo({}, { trailerPlate: " r-1234 bbb " }).trailerPlate).toBe("R1234BBB");
+    expect(normalizarVehiculo({ trailerPlate: "R1" }, { trailerPlate: "" }).trailerPlate).toBeNull();
+  });
+
+  it("quien no manda el remolque (cliente antiguo) no lo borra", () => {
+    expect(normalizarVehiculo({ trailerPlate: "R1234BBB" }, { plate: "1234ABC" }).trailerPlate).toBe("R1234BBB");
+    expect(normalizarVehiculo({}, { plate: "1234ABC" }).trailerPlate).toBeNull();
+  });
 });

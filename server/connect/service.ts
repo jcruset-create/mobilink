@@ -16,6 +16,7 @@ import { tipoDesdeEstadoCentral } from "../eventlog/tipos.ts";
 import { publish } from "./bus.ts";
 import { createAlert } from "./alerts.ts";
 import { notifyLiteUser, notifyLiteWorkshop } from "./litePush.ts";
+import { filaParaCore } from "./inyeccionCore.ts";
 
 // ---------------------------------------------------------------------------
 // Máquina de estados
@@ -955,36 +956,36 @@ export async function assignAssistance(assistanceId: number, forcedWorkshopId?: 
 async function injectIntoCore(a: any, connectWorkshopId: number): Promise<number> {
   const now = Date.now();
   const w = await db.query(`SELECT "coreWorkshopId" FROM connect_workshops WHERE id = $1`, [connectWorkshopId]);
-  const vehicle = safeParse(a.vehicle);
-  const description = [
-    a.description || "",
-    a.externalReference ? `Ref. externa: ${a.externalReference}` : "",
-  ].filter(Boolean).join("\n");
 
-  // Minimización de datos: externalMetadata NUNCA se inyecta al core.
+  // Lo que la fila de Central no lleva dentro y el taller necesita leer. Nada
+  // de esto puede impedir la inyección: si falla, la asistencia sale igual.
+  const clienteNombre = a.clientId && !a.clientName
+    ? await db.query(`SELECT name FROM connect_clients WHERE id = $1`, [a.clientId])
+      .then((r) => r.rows[0]?.name ?? null).catch(() => null)
+    : null;
+  const servicioNombre = await db.query(`SELECT name FROM connect_service_types WHERE code = $1`, [a.serviceType])
+    .then((r) => r.rows[0]?.name ?? null).catch(() => null);
+  const conceptos = await db.query(
+    `SELECT kind, size, brand, position, "conceptCode", quantity FROM connect_assistance_concepts
+      WHERE "assistanceId" = $1 AND "deletedAtMs" IS NULL AND status <> 'no_usado' ORDER BY id`,
+    [a.id],
+  ).then((r) => r.rows).catch(() => []);
+
+  // El mapeo completo (y lo que NO se copia, como externalMetadata) está en
+  // inyeccionCore.ts. Todo va en un solo INSERT: los disparadores del vínculo
+  // con TyreControl y del taller automático ven la fila ya completa.
+  const fila = filaParaCore(a, {
+    coreWorkshopId: w.rows[0]?.coreWorkshopId ?? null,
+    clienteNombre, servicioNombre, conceptos,
+    trackingToken: crypto.randomUUID().replace(/-/g, ""),
+    now,
+  });
+  const columnas = Object.keys(fila);
   const r = await db.query(
-    `INSERT INTO roadside_assistances
-       ("workshopId", status, priority, "customerName", "customerPhone", address, latitude, longitude,
-        plate, "vehicleDescription", "descripcionAveria", "trackingToken", notes, origen,
-        "expedienteCentral", "createdAtMs", "updatedAtMs")
-     VALUES ($1, 'pendiente', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'central', $13, $14, $14)
+    `INSERT INTO roadside_assistances (${columnas.map((c) => `"${c}"`).join(", ")})
+     VALUES (${columnas.map((_, i) => `$${i + 1}`).join(", ")})
      RETURNING id`,
-    [
-      w.rows[0]?.coreWorkshopId ?? null,
-      a.priority,
-      a.customerName,
-      a.customerPhone,
-      a.address,
-      a.latitude,
-      a.longitude,
-      String(vehicle.plate || "").toUpperCase(),
-      [vehicle.make, vehicle.model].filter(Boolean).join(" ") || null,
-      description || null,
-      crypto.randomUUID().replace(/-/g, ""),
-      `Connect Pro · ${a.uuid}`,
-      a.expedientNumber ?? a.externalReference ?? null,
-      now,
-    ],
+    Object.values(fila),
   );
   const coreId = r.rows[0].id;
   await db.query(
@@ -993,10 +994,6 @@ async function injectIntoCore(a: any, connectWorkshopId: number): Promise<number
     [coreId, now],
   );
   return coreId;
-}
-
-function safeParse(value: unknown): any {
-  try { return typeof value === "string" ? JSON.parse(value) : (value ?? {}); } catch { return {}; }
 }
 
 // ---------------------------------------------------------------------------
