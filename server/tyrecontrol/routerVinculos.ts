@@ -96,7 +96,16 @@ export function createVinculosRouter(deps: Deps): Router {
   r.get("/asistencias/:id/vinculos", async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
-      res.json({ vinculos: await presentar(await leerVinculos(v.id)) });
+      // Los clientes de la asistencia, con nombre, para «recordar para este cliente».
+      const ids = [v.a.solicitanteClienteId, v.a.clienteFacturacionId].filter((x) => x != null).map(Number);
+      const nombres = ids.length ? (await db.query(`SELECT id, name FROM connect_clients WHERE id = ANY($1::int[])`, [ids])).rows : [];
+      const nombre = new Map(nombres.map((x) => [Number(x.id), String(x.name)]));
+      const clientes = [
+        v.a.solicitanteClienteId != null ? { id: Number(v.a.solicitanteClienteId), papel: "solicitante", nombre: nombre.get(Number(v.a.solicitanteClienteId)) ?? null } : null,
+        v.a.clienteFacturacionId != null && Number(v.a.clienteFacturacionId) !== Number(v.a.solicitanteClienteId)
+          ? { id: Number(v.a.clienteFacturacionId), papel: "facturacion", nombre: nombre.get(Number(v.a.clienteFacturacionId)) ?? null } : null,
+      ].filter(Boolean);
+      res.json({ vinculos: await presentar(await leerVinculos(v.id)), clientes });
     } catch (e) { fallo(res, e); }
   });
 
