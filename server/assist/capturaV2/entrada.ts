@@ -31,7 +31,8 @@ import { insertarEnCaptura, type MensajeEntrante } from "./capturas.ts";
 import { dependencias, type AdjuntoGuardado } from "./dependencias.ts";
 import { decidirDestino, type Destino } from "./destino.ts";
 import type { Payload } from "./mensaje.ts";
-import { esTelefonoDeReenvio, verificarPorMensaje } from "./telefonos.ts";
+import { esTelefonoDeReenvio, RE_PREFIJO_VERIFICACION, verificarPorMensaje } from "./telefonos.ts";
+import { motivo } from "./filas.ts";
 
 type Consultor = Pick<PoolClient, "query">;
 
@@ -51,16 +52,16 @@ async function decidir(c: Consultor, telefono: string, recibidoMs: number, bloqu
     [telefono, recibidoMs, margen],
   );
   if (!a.rows.length) return { tipo: "ninguno" };
-  const ids = [...new Set(a.rows.map((x: any) => Number(x.sesionId)))];
+  const ids = [...new Set(a.rows.map((x) => Number(x.sesionId)))];
   const estados = await c.query(
     `SELECT "sesionId", estado FROM assist_capturas WHERE "sesionId" = ANY($1)${bloquear ? " FOR SHARE" : ""}`,
     [ids],
   );
-  const activas = new Set(estados.rows.filter((e: any) => e.estado === "activa").map((e: any) => Number(e.sesionId)));
+  const activas = new Set(estados.rows.filter((e) => e.estado === "activa").map((e) => Number(e.sesionId)));
   return decidirDestino({
     recibidoMs,
     margenMs: margen,
-    autorizaciones: a.rows.map((x: any) => ({ sesionId: Number(x.sesionId), desdeMs: Number(x.desdeMs), hastaMs: x.hastaMs != null ? Number(x.hastaMs) : null })),
+    autorizaciones: a.rows.map((x) => ({ sesionId: Number(x.sesionId), desdeMs: Number(x.desdeMs), hastaMs: x.hastaMs != null ? Number(x.hastaMs) : null })),
     activa: (id) => activas.has(id),
   });
 }
@@ -87,16 +88,16 @@ export async function procesarEntradaV2(e: Entrada): Promise<boolean> {
     if (!(await esTelefonoDeReenvio(db, telefono))) return false;
     destino = await decidir(db, telefono, e.recibidoMs, false);
     if (destino.tipo === "ninguno") return false;
-  } catch (err: any) {
+  } catch (err) {
     // Sin saber si es de la v2: que siga el camino de siempre.
-    console.error("[Captura v2] no se ha podido decidir el destino:", err?.message ?? err);
+    console.error("[Captura v2] no se ha podido decidir el destino:", motivo(err));
     return false;
   }
   try {
     await guardarEntrada(telefono, sid, e, destino);
-  } catch (err: any) {
+  } catch (err) {
     // Es de la v2: no se le da a otra captura. El reconciliador lo retoma.
-    console.error(`[Captura v2] mensaje de ${enmascararTelefono(telefono)} pendiente de reprocesar:`, err?.message ?? err);
+    console.error(`[Captura v2] mensaje de ${enmascararTelefono(telefono)} pendiente de reprocesar:`, motivo(err));
   }
   return true;
 }
@@ -130,7 +131,6 @@ async function guardarEntrada(telefono: string, sid: string, e: Entrada, previo:
   if (hecho && hecho.tipo === "audio" && mediaUrl) dependencias().transcribir(hecho.mensajeId, mediaUrl);
 }
 
-const RE_CODIGO = /^\s*(?:mobilink[\s:]*)?\d{6}\s*$/i;
 
 /**
  * Retoma los mensajes de teléfonos de reenvío que se quedaron sin guardar
@@ -159,7 +159,7 @@ export async function reconciliarEntradas(ahoraMs = Date.now()): Promise<number>
     } catch {
       continue;
     }
-    if (RE_CODIGO.test(String(payload.Body ?? ""))) continue; // códigos de verificación: nunca a una captura
+    if (RE_PREFIJO_VERIFICACION.test(String(payload.Body ?? ""))) continue; // verificaciones: nunca a una captura
     const telefono = normalizarTelefono(f.from_phone);
     if (!telefono || !(await esTelefonoDeReenvio(db, telefono))) continue;
     const recibidoMs = Number(f.created_at);
@@ -168,8 +168,8 @@ export async function reconciliarEntradas(ahoraMs = Date.now()): Promise<number>
     try {
       await guardarEntrada(telefono, f.message_sid, { payload, whatsappMessageId: Number(f.id), recibidoMs }, destino);
       n++;
-    } catch (e: any) {
-      console.error("[Captura v2] reconciliador:", e?.message ?? e);
+    } catch (e) {
+      console.error("[Captura v2] reconciliador:", motivo(e));
     }
   }
   if (n) console.warn(`[Captura v2] reconciliador: ${n} mensaje(s) recuperado(s)`);

@@ -35,16 +35,33 @@ import { numeroDeCita } from "../../whatsapp/cita.ts";
 import { borradorPropio, enTransaccion, ErrorBorrador, publicoBorrador } from "./borradores.ts";
 import { CAMPOS, fusionarPropuestas, normalizarMatricula, normalizarTelefonoSuave, type Propuesta } from "./campos.ts";
 import { dependencias } from "./dependencias.ts";
+import type { FilaMensaje } from "./filas.ts";
 import type { Operador } from "./identidad.ts";
 import { apuntar } from "./registro.ts";
+import { motivo } from "./filas.ts";
 
 const DELIM_INI = "<<<MENSAJES_NO_CONFIABLES>>>";
 const DELIM_FIN = "<<<FIN_MENSAJES>>>";
 const PENDIENTE_CADUCA_MS = 3 * 60_000;
 
+/** Lo que devuelve el modelo por campo (sin fiarse: se valida todo). */
+type DatoIA = { valor?: unknown; evidencia?: unknown; tipo?: unknown };
+
+const esObjeto = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+export type AnalisisPublico = {
+  id: number;
+  huella: string;
+  estado: "pendiente" | "hecho" | "error";
+  resultado: unknown;
+  error: string | null;
+  creadoAtMs: number;
+  terminadoAtMs: number | null;
+};
+
 /** Mensajes de las capturas del borrador, sin los adjuntos repetidos. */
-export async function mensajesDelBorrador(borradorId: string): Promise<any[]> {
-  const r = await db.query(
+export async function mensajesDelBorrador(borradorId: string): Promise<FilaMensaje[]> {
+  const r = await db.query<FilaMensaje>(
     `SELECT m.id, m.message_sid, m.message_type, m.text_content, m.media_stored_url, m.latitude, m.longitude, m.address,
             m.contact_name, m.contact_phone, m.transcript, m.received_at, v."repetidoDe"
        FROM whatsapp_capture_messages m
@@ -54,7 +71,7 @@ export async function mensajesDelBorrador(borradorId: string): Promise<any[]> {
       ORDER BY m.received_at ASC, m.id ASC`,
     [borradorId],
   );
-  return r.rows.map((m: any) => ({ ...m, received_at: Number(m.received_at) }));
+  return r.rows.map((m) => ({ ...m, received_at: Number(m.received_at) }));
 }
 
 export function huellaDe(mensajes: { message_sid: string }[]): string {
@@ -65,14 +82,15 @@ export function huellaDe(mensajes: { message_sid: string }[]): string {
 function sanear(t: unknown, max = 2000): string {
   return String(t ?? "")
     .replace(/<<<[^>]*>>>/g, "[…]")
+    // eslint-disable-next-line no-control-regex -- quitar caracteres de control es justo lo que se busca
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ")
     .slice(0, max);
 }
 
-export function contextoDeMensajes(mensajes: any[]): { texto: string; imagenes: string[]; ids: Map<string, any> } {
+export function contextoDeMensajes(mensajes: FilaMensaje[]): { texto: string; imagenes: string[]; ids: Map<string, FilaMensaje> } {
   const lineas: string[] = [];
   const imagenes: string[] = [];
-  const ids = new Map<string, any>();
+  const ids = new Map<string, FilaMensaje>();
   mensajes.slice(0, 150).forEach((m, i) => {
     const id = `M${i + 1}`;
     ids.set(id, m);
@@ -146,36 +164,39 @@ function distanciaM(a: { lat: number; lng: number }, b: { lat: number; lng: numb
  * hasta un mensaje, o contradice lo que dice el mensaje, se descarta.
  */
 export function validarExtraccion(
-  salida: any, ids: Map<string, any>, telefonosOperador: string[], analisisId: number | null,
+  salida: unknown, ids: Map<string, FilaMensaje>, telefonosOperador: string[], analisisId: number | null,
 ): { propuestas: Record<string, Propuesta>; descartados: { campo: string; motivo: string }[] } {
   const propuestas: Record<string, Propuesta> = {};
   const descartados: { campo: string; motivo: string }[] = [];
   const delOperador = new Set(telefonosOperador.map(normalizarTelefonoSuave));
-  const campos = salida && typeof salida.campos === "object" ? salida.campos : {};
-  for (const [campo, bruto] of Object.entries<any>(campos)) {
+  const campos = esObjeto(salida) && esObjeto(salida.campos) ? salida.campos : {};
+  for (const [campo, crudo] of Object.entries(campos)) {
+    const bruto = (esObjeto(crudo) ? crudo : {}) as DatoIA;
     const def = CAMPOS[campo];
     if (!def || def.soloManual) { descartados.push({ campo, motivo: "campo no permitido" }); continue; }
     if (!bruto || bruto.valor == null || bruto.valor === "") continue;
     const evid = (Array.isArray(bruto.evidencia) ? bruto.evidencia : []).map(String).filter((x: string) => ids.has(x));
     if (!evid.length) { descartados.push({ campo, motivo: "sin evidencia" }); continue; }
     const mensajes = evid.map((x: string) => ids.get(x));
-    const deImagen = mensajes.some((m: any) => m.message_type === "image" || m.message_type === "document");
-    const textoEvid = textoComparable(mensajes.map((m: any) => [m.text_content, m.transcript, m.address, m.contact_name, m.contact_phone].join(" ")).join(" "));
-    let valor: any = bruto.valor;
+    const deImagen = mensajes.some((m) => m.message_type === "image" || m.message_type === "document");
+    const textoEvid = textoComparable(mensajes.map((m) => [m.text_content, m.transcript, m.address, m.contact_name, m.contact_phone].join(" ")).join(" "));
+    let valor: unknown = bruto.valor;
     let literal = bruto.tipo === "literal";
 
     if (def.tipo === "telefono") {
-      valor = normalizarTelefonoSuave(valor);
-      if (valor.replace(/\D/g, "").length < 9) { descartados.push({ campo, motivo: "teléfono incompleto" }); continue; }
-      if (delOperador.has(valor)) { descartados.push({ campo, motivo: "es el teléfono del operador" }); continue; }
-      const ult9 = valor.replace(/\D/g, "").slice(-9);
+      const tel = normalizarTelefonoSuave(valor);
+      valor = tel;
+      if (tel.replace(/\D/g, "").length < 9) { descartados.push({ campo, motivo: "teléfono incompleto" }); continue; }
+      if (delOperador.has(tel)) { descartados.push({ campo, motivo: "es el teléfono del operador" }); continue; }
+      const ult9 = tel.replace(/\D/g, "").slice(-9);
       const enTexto = textoEvid.replace(/\D/g, "").includes(ult9);
       if (!enTexto && !deImagen) { descartados.push({ campo, motivo: "no aparece en los mensajes" }); continue; }
       literal = enTexto;
     } else if (def.tipo === "matricula") {
-      valor = normalizarMatricula(valor);
-      if (valor.length < 4) { descartados.push({ campo, motivo: "matrícula incompleta" }); continue; }
-      const enTexto = textoEvid.includes(valor);
+      const matricula = normalizarMatricula(valor);
+      valor = matricula;
+      if (matricula.length < 4) { descartados.push({ campo, motivo: "matrícula incompleta" }); continue; }
+      const enTexto = textoEvid.includes(matricula);
       if (!enTexto && !deImagen) { descartados.push({ campo, motivo: "no aparece en los mensajes" }); continue; }
       literal = enTexto;
     } else if (def.tipo === "pais") {
@@ -185,12 +206,12 @@ export function validarExtraccion(
       valor = valor === "si" || valor === "sí" || valor === true ? "si" : valor === "no" || valor === false ? "no" : null;
       if (!valor) continue;
     } else if (def.tipo === "ubicacion") {
-      const u = typeof valor === "object" ? valor : { direccion: String(valor) };
+      const u: Record<string, unknown> = esObjeto(valor) ? valor : { direccion: String(valor) };
       let lat = u.lat != null ? Number(u.lat) : null;
       let lng = u.lng != null ? Number(u.lng) : null;
       if (lat != null && lng != null) {
         // Las coordenadas tienen que estar en algún mensaje (GPS o texto con coordenadas).
-        const respaldada = [...ids.values()].some((m: any) => m.latitude != null && distanciaM({ lat: Number(m.latitude), lng: Number(m.longitude) }, { lat: lat!, lng: lng! }) <= 150);
+        const respaldada = [...ids.values()].some((m) => m.latitude != null && distanciaM({ lat: Number(m.latitude), lng: Number(m.longitude) }, { lat: lat!, lng: lng! }) <= 150);
         if (!respaldada) { descartados.push({ campo: "ubicacion.coordenadas", motivo: "no aparecen en los mensajes" }); lat = null; lng = null; }
       } else { lat = null; lng = null; }
       const direccion = u.direccion ? String(u.direccion).slice(0, 300) : null;
@@ -205,13 +226,13 @@ export function validarExtraccion(
         if (v.length >= 4 && !textoEvid.includes(v)) literal = false;
       }
     }
-    propuestas[campo] = { valor, estado: literal ? "recibido" : "interpretado", origen: "ia_captura", evidencia: mensajes.map((m: any) => m.message_sid), analisisId };
+    propuestas[campo] = { valor, estado: literal ? "recibido" : "interpretado", origen: "ia_captura", evidencia: mensajes.map((m) => m.message_sid), analisisId };
   }
   return { propuestas, descartados };
 }
 
 /** Lo que se saca sin IA: la última ubicación GPS y el número de cita. */
-export function propuestasDeterministas(mensajes: any[]): Record<string, Propuesta> {
+export function propuestasDeterministas(mensajes: FilaMensaje[]): Record<string, Propuesta> {
   const p: Record<string, Propuesta> = {};
   const gps = [...mensajes].reverse().find((m) => m.message_type === "location" && m.latitude != null);
   if (gps) {
@@ -260,7 +281,7 @@ export async function ejecutarAnalisis(op: Operador, analisisId: number): Promis
   if (!a || a.estado !== "pendiente") return;
   const telefonos = (await db.query(
     `SELECT telefono FROM assist_telefonos_reenvio WHERE usuario = $1 AND ambito = $2`, [op.usuario, op.ambito],
-  )).rows.map((x: any) => x.telefono);
+  )).rows.map((x) => x.telefono);
   try {
     const mensajes = await mensajesDelBorrador(a.borradorId);
     const ctx = contextoDeMensajes(mensajes);
@@ -284,20 +305,20 @@ export async function ejecutarAnalisis(op: Operador, analisisId: number): Promis
       );
       await apuntar(c, { usuario: op.usuario, ambito: op.ambito, accion: "analisis_hecho", recurso: "borrador", recursoId: b.id, detalle: { analisisId, cambiados, descartados: descartados.length } });
     });
-  } catch (e: any) {
-    const motivo = String(e?.message ?? e).slice(0, 300);
-    await db.query(`UPDATE assist_captura_analisis SET estado = 'error', error = $2, "terminadoAtMs" = $3 WHERE id = $1`, [analisisId, motivo, Date.now()]);
-    console.error(`[Captura v2] análisis ${analisisId}: ${motivo}`);
+  } catch (e) {
+    const porque = motivo(e).slice(0, 300);
+    await db.query(`UPDATE assist_captura_analisis SET estado = 'error', error = $2, "terminadoAtMs" = $3 WHERE id = $1`, [analisisId, porque, Date.now()]);
+    console.error(`[Captura v2] análisis ${analisisId}: ${porque}`);
   }
 }
 
-export async function analisisDeBorrador(borradorId: string): Promise<any[]> {
+export async function analisisDeBorrador(borradorId: string): Promise<AnalisisPublico[]> {
   const r = await db.query(
     `SELECT id, huella, estado, resultado, error, "creadoAtMs", "terminadoAtMs" FROM assist_captura_analisis WHERE "borradorId" = $1 ORDER BY id DESC LIMIT 10`,
     [borradorId],
   );
   const ahora = Date.now();
-  return r.rows.map((x: any) => ({
+  return r.rows.map((x) => ({
     ...x,
     id: Number(x.id),
     // Un análisis que se quedó a medias por un reinicio se enseña como error (y se puede repetir).

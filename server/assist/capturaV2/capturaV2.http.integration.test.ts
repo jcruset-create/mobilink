@@ -24,7 +24,8 @@ async function pide(quien: Quien, metodo: string, ruta: string, cuerpo?: unknown
     headers: { "content-type": "application/json", ...(quien ? { "x-prueba": JSON.stringify(quien) } : {}) },
     body: cuerpo === undefined ? undefined : JSON.stringify(cuerpo),
   });
-  return { status: r.status, json: await r.json().catch(() => null) as any };
+  return { status: r.status, // eslint-disable-next-line @typescript-eslint/no-explicit-any -- respuesta JSON libre de la API en pruebas
+    json: await r.json().catch(() => null) as any };
 }
 
 const ana: Quien = { id: `${MARCA}-ana`, taller: 801 };
@@ -96,17 +97,17 @@ describe.skipIf(!RUN)("Captura v2 · rutas HTTP", () => {
     expect((await pide(ana, "GET", "/api/assist/captura-v2/supervision/borradores")).status).toBe(403); // no es supervisor
     const lista = await pide(sup, "GET", "/api/assist/captura-v2/supervision/borradores");
     expect(lista.status).toBe(200);
-    expect(lista.json.borradores.map((x: any) => x.id)).toContain(b.id);
+    expect(lista.json.borradores.map((x: { id: string }) => x.id)).toContain(b.id);
     const uno = await pide(sup, "GET", `/api/assist/captura-v2/supervision/borradores/${b.id}`);
     expect(uno.json).toMatchObject({ soloLectura: true });
     expect((await pide(supOtro, "GET", `/api/assist/captura-v2/supervision/borradores/${b.id}`)).status).toBe(404);
-    expect((await pide(supOtro, "GET", "/api/assist/captura-v2/supervision/borradores")).json.borradores.map((x: any) => x.id)).not.toContain(b.id);
+    expect((await pide(supOtro, "GET", "/api/assist/captura-v2/supervision/borradores")).json.borradores.map((x: { id: string }) => x.id)).not.toContain(b.id);
     // Modificar o quedárselo: por las rutas normales es «de otro», 404.
     expect((await pide(sup, "POST", `/api/assist/captura-v2/borradores/${b.id}/descartar`, {})).status).toBe(404);
     const reg = await db.query(
       `SELECT accion FROM assist_capturav2_registro WHERE usuario = $1 AND "recursoId" = $2`, [`usuario:${sup!.id}`, b.id],
     );
-    expect(reg.rows.map((r: any) => r.accion)).toContain("supervision_borrador");
+    expect(reg.rows.map((r) => r.accion)).toContain("supervision_borrador");
   });
 
   it("teléfonos: el código sale una vez y el de otro no se puede registrar", async () => {

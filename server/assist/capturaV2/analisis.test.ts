@@ -7,9 +7,13 @@ vi.hoisted(() => {
   process.env.SUPABASE_SERVICE_ROLE_KEY ??= "clave-ficticia-de-pruebas";
 });
 
+import type { FilaMensaje } from "./filas.ts";
 import { contextoDeMensajes, huellaDe, promptSistema, propuestasDeterministas, validarExtraccion } from "./analisis.ts";
 
-const m = (i: number, extra: Record<string, unknown>) => ({ id: i, message_sid: `SM${i}`, message_type: "text", text_content: null, received_at: i, ...extra });
+const m = (i: number, extra: Partial<FilaMensaje>): FilaMensaje => ({
+  id: i, message_sid: `SM${i}`, message_type: "text", text_content: null, received_at: i, media_stored_url: null,
+  latitude: null, longitude: null, address: null, contact_name: null, contact_phone: null, transcript: null, repetidoDe: null, ...extra,
+});
 
 describe("análisis v2: datos no confiables, sin inventar", () => {
   const mensajes = [

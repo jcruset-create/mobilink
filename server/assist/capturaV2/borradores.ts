@@ -24,9 +24,10 @@ import type { PoolClient } from "pg";
 import db from "../../db.ts";
 import { anularClave } from "../altaIdempotente/alta.ts";
 import { caducidadBorradorMs, conservacionMs } from "./config.ts";
-import { aplicarAccion, CAMPOS, faltan, pendientesDeRevision, type Accion, type Datos } from "./campos.ts";
+import { aplicarAccion, CAMPOS, ErrorCampo, faltan, pendientesDeRevision, type Accion, type Datos } from "./campos.ts";
 import type { Operador } from "./identidad.ts";
 import { apuntar } from "./registro.ts";
+import { motivo, type FilaBorrador } from "./filas.ts";
 
 type Consultor = Pick<PoolClient, "query">;
 
@@ -51,8 +52,8 @@ export type BorradorPublico = {
   faltan: string[];
 };
 
-export function publicoBorrador(f: any): BorradorPublico {
-  const datos = (typeof f.datos === "string" ? JSON.parse(f.datos) : f.datos) ?? {};
+export function publicoBorrador(f: FilaBorrador): BorradorPublico {
+  const datos = f.datos ?? {};
   return {
     id: f.id,
     claveAlta: f.claveAlta,
@@ -85,8 +86,8 @@ export async function enTransaccion<T>(fn: (c: PoolClient) => Promise<T>): Promi
 }
 
 /** El borrador del operador (bloqueado para escribir si `paraEscribir`), o 404. */
-export async function borradorPropio(c: Consultor, op: Operador, id: unknown, paraEscribir = false): Promise<any> {
-  const r = await c.query(
+export async function borradorPropio(c: Consultor, op: Operador, id: unknown, paraEscribir = false): Promise<FilaBorrador> {
+  const r = await c.query<FilaBorrador>(
     `SELECT * FROM assist_borradores_alta WHERE id = $1 AND usuario = $2 AND ambito = $3${paraEscribir ? " FOR UPDATE" : ""}`,
     [String(id ?? ""), op.usuario, op.ambito],
   );
@@ -99,7 +100,7 @@ export async function crearBorrador(op: Operador, ahoraMs = Date.now()): Promise
     const id = randomUUID();
     // Misma forma que una clave de A2 (UUID sin guiones también vale).
     const clave = randomUUID();
-    const r = await c.query(
+    const r = await c.query<FilaBorrador>(
       `INSERT INTO assist_borradores_alta (id, usuario, ambito, "claveAlta", "creadoAtMs", "actualizadoAtMs", "caducaAtMs")
        VALUES ($1, $2, $3, $4, $5, $5, $6) RETURNING *`,
       [id, op.usuario, op.ambito, clave, ahoraMs, ahoraMs + caducidadBorradorMs()],
@@ -111,7 +112,7 @@ export async function crearBorrador(op: Operador, ahoraMs = Date.now()): Promise
 
 /** Los del operador que siguen vivos: abiertos, enviando (inciertos) y caducados recuperables. */
 export async function listarBorradores(op: Operador): Promise<BorradorPublico[]> {
-  const r = await db.query(
+  const r = await db.query<FilaBorrador>(
     `SELECT * FROM assist_borradores_alta
       WHERE usuario = $1 AND ambito = $2 AND estado IN ('abierto','enviando','caducado')
       ORDER BY "actualizadoAtMs" DESC LIMIT 50`,
@@ -146,13 +147,14 @@ export async function cambiarCampos(
       let nuevo;
       try {
         nuevo = aplicarAccion(campo, datos[campo], accion, ahoraMs);
-      } catch (e: any) {
-        throw new ErrorBorrador(400, e?.codigo ?? "ACCION_NO_VALIDA", e?.message ?? "Acción no válida");
+      } catch (e) {
+        if (e instanceof ErrorCampo) throw new ErrorBorrador(400, e.codigo, e.message);
+        throw new ErrorBorrador(400, "ACCION_NO_VALIDA", "Acción no válida");
       }
       if (nuevo) datos[campo] = nuevo;
       else delete datos[campo];
     }
-    const r = await c.query(
+    const r = await c.query<FilaBorrador>(
       `UPDATE assist_borradores_alta SET datos = $2, revision = revision + 1, "actualizadoAtMs" = $3, "caducaAtMs" = $4
         WHERE id = $1 RETURNING *`,
       [f.id, JSON.stringify(datos), ahoraMs, ahoraMs + caducidadBorradorMs()],
@@ -179,7 +181,7 @@ export async function prepararEnvio(op: Operador, id: string, ahoraMs = Date.now
     if (pendientes.length) {
       throw new ErrorBorrador(409, "REVISION_PENDIENTE", "Hay datos contradictorios que tienes que revisar antes de crear la asistencia.", { campos: pendientes });
     }
-    const r = await c.query(
+    const r = await c.query<FilaBorrador>(
       `UPDATE assist_borradores_alta SET estado = 'enviando', "actualizadoAtMs" = $2 WHERE id = $1 RETURNING *`,
       [f.id, ahoraMs],
     );
@@ -210,8 +212,8 @@ export async function descartarBorrador(op: Operador, id: string, ahoraMs = Date
  * sigue en camino, al llegar encontrará la clave anulada y no creará nada. Si
  * ya se había creado, el borrador pasa a convertido con su asistencia.
  */
-async function resolverIncierto(op: Operador, f: any, para: "editar" | "descartar", ahoraMs: number): Promise<BorradorPublico> {
-  let creada: any = null;
+async function resolverIncierto(op: Operador, f: FilaBorrador, para: "editar" | "descartar", ahoraMs: number): Promise<BorradorPublico> {
+  let creada: { id: number } | null = null;
   if (f.estado === "enviando" || para === "descartar") {
     const x = await anularClave({ usuario: op.usuario, ambito: op.ambito }, f.claveAlta);
     if (x.estado === "creada") creada = x.asistencia;
@@ -220,7 +222,7 @@ async function resolverIncierto(op: Operador, f: any, para: "editar" | "descarta
   return enTransaccion(async (c) => {
     const g = await borradorPropio(c, op, f.id, true);
     if (creada) {
-      const r = await c.query(
+      const r = await c.query<FilaBorrador>(
         `UPDATE assist_borradores_alta SET estado = 'convertido', "asistenciaId" = $2, "finAtMs" = $3 WHERE id = $1 RETURNING *`,
         [g.id, creada.id, ahoraMs],
       );
@@ -228,7 +230,7 @@ async function resolverIncierto(op: Operador, f: any, para: "editar" | "descarta
       return publicoBorrador(r.rows[0]);
     }
     if (para === "descartar") {
-      const r = await c.query(
+      const r = await c.query<FilaBorrador>(
         `UPDATE assist_borradores_alta SET estado = 'descartado', "finAtMs" = $2 WHERE id = $1 RETURNING *`,
         [g.id, ahoraMs],
       );
@@ -236,7 +238,7 @@ async function resolverIncierto(op: Operador, f: any, para: "editar" | "descarta
       return publicoBorrador(r.rows[0]);
     }
     // Volver a editar: la clave vieja está anulada, así que se le da una nueva.
-    const r = await c.query(
+    const r = await c.query<FilaBorrador>(
       `UPDATE assist_borradores_alta SET estado = 'abierto', "claveAlta" = $2, "actualizadoAtMs" = $3, "caducaAtMs" = $4, revision = revision + 1
         WHERE id = $1 RETURNING *`,
       [g.id, randomUUID(), ahoraMs, ahoraMs + caducidadBorradorMs()],
@@ -251,7 +253,7 @@ export async function recuperarBorrador(op: Operador, id: string, ahoraMs = Date
   return enTransaccion(async (c) => {
     const f = await borradorPropio(c, op, id, true);
     if (f.estado !== "caducado") throw new ErrorBorrador(409, "NO_CADUCADO", "Este borrador no está caducado.", { borrador: publicoBorrador(f) });
-    const r = await c.query(
+    const r = await c.query<FilaBorrador>(
       `UPDATE assist_borradores_alta SET estado = 'abierto', "finAtMs" = NULL, "actualizadoAtMs" = $2, "caducaAtMs" = $3 WHERE id = $1 RETURNING *`,
       [f.id, ahoraMs, ahoraMs + caducidadBorradorMs()],
     );
@@ -344,9 +346,9 @@ export async function purgarBorradores(
       [sesionId],
     );
     try {
-      await borrarAdjuntos(adj.rows.map((x: any) => x.media_stored_url));
-    } catch (e: any) {
-      console.warn(`[Captura v2] purga: adjuntos sin borrar (se reintenta): ${e?.message ?? e}`);
+      await borrarAdjuntos(adj.rows.map((x) => x.media_stored_url));
+    } catch (e) {
+      console.warn(`[Captura v2] purga: adjuntos sin borrar (se reintenta): ${motivo(e)}`);
       continue;
     }
     await enTransaccion(async (c) => {
@@ -363,21 +365,21 @@ export async function purgarBorradores(
       WHERE estado IN ('pendiente','descartado') AND "recibidoAtMs" < $1 LIMIT 200`,
     [limite],
   );
-  const urls = sueltos.rows.map((x: any) => x.mediaStoredUrl).filter(Boolean);
+  const urls = sueltos.rows.map((x) => x.mediaStoredUrl).filter(Boolean);
   let adjuntosBorrados = true;
   if (urls.length) {
     try {
       await borrarAdjuntos(urls);
-    } catch (e: any) {
+    } catch (e) {
       adjuntosBorrados = false;
-      console.warn(`[Captura v2] purga: adjuntos sin asignar sin borrar (se reintenta): ${e?.message ?? e}`);
+      console.warn(`[Captura v2] purga: adjuntos sin asignar sin borrar (se reintenta): ${motivo(e)}`);
     }
   }
   if (adjuntosBorrados && sueltos.rows.length) {
     await db.query(
       `UPDATE assist_captura_sin_asignar SET estado = 'purgado', payload = '{}'::jsonb, "mediaStoredUrl" = NULL
         WHERE "messageSid" = ANY($1) AND estado IN ('pendiente','descartado')`,
-      [sueltos.rows.map((x: any) => x.messageSid)],
+      [sueltos.rows.map((x) => x.messageSid)],
     );
     // El texto original de esos mensajes también vive en whatsapp_messages
     // (la bandeja de siempre); su conservación es la de la bandeja, no esta.
@@ -387,15 +389,15 @@ export async function purgarBorradores(
 
 /** Lectura del supervisor: solo su ámbito. El registro lo hace la ruta. */
 export async function borradoresDelAmbito(ambito: string): Promise<(BorradorPublico & { usuario: string })[]> {
-  const r = await db.query(
+  const r = await db.query<FilaBorrador>(
     `SELECT * FROM assist_borradores_alta WHERE ambito = $1 AND estado IN ('abierto','enviando','caducado')
       ORDER BY "actualizadoAtMs" DESC LIMIT 200`,
     [ambito],
   );
-  return r.rows.map((f: any) => ({ ...publicoBorrador(f), usuario: f.usuario }));
+  return r.rows.map((f) => ({ ...publicoBorrador(f), usuario: f.usuario }));
 }
 
-export async function borradorDelAmbito(ambito: string, id: string): Promise<any | null> {
-  const r = await db.query(`SELECT * FROM assist_borradores_alta WHERE id = $1 AND ambito = $2 AND estado <> 'purgado'`, [id, ambito]);
+export async function borradorDelAmbito(ambito: string, id: string): Promise<FilaBorrador | null> {
+  const r = await db.query<FilaBorrador>(`SELECT * FROM assist_borradores_alta WHERE id = $1 AND ambito = $2 AND estado <> 'purgado'`, [id, ambito]);
   return r.rows[0] ?? null;
 }

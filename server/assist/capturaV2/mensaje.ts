@@ -28,7 +28,7 @@ export function coordenadasEnTexto(texto: string): { lat: number; lng: number } 
   return null;
 }
 
-export type Payload = Record<string, any>;
+export type Payload = Record<string, unknown>;
 
 export function tipoDeMensaje(body: Payload): "text" | "location" | "contact" | "image" | "video" | "audio" | "document" {
   const numMedia = Number(body.NumMedia ?? 0);

@@ -14,6 +14,7 @@ import { capturaV2Activa, inactividadMs } from "./config.ts";
 import { dependencias } from "./dependencias.ts";
 import { capturaV2Lista, reconciliarEntradas } from "./entrada.ts";
 import { archivarPendientes } from "./vinculo.ts";
+import { motivo } from "./filas.ts";
 
 export { capturaV2Activa } from "./config.ts";
 export { initCapturaV2, ampliarEstadoV2 } from "./esquema.ts";
@@ -39,8 +40,8 @@ export async function vueltaCapturaV2(ahoraMs = Date.now()): Promise<void> {
   for (const [nombre, paso] of pasos) {
     try {
       await paso();
-    } catch (e: any) {
-      console.error(`[Captura v2] ${nombre}:`, e?.message ?? e);
+    } catch (e) {
+      console.error(`[Captura v2] ${nombre}:`, motivo(e));
     }
   }
 }
@@ -54,7 +55,7 @@ export function startCapturaV2(): void {
     try { await vueltaCapturaV2(); } finally { enMarcha = false; }
   };
   const purgar = () => purgarBorradores((urls) => dependencias().borrarAdjuntos(urls))
-    .catch((e) => console.error("[Captura v2] purga:", e?.message ?? e));
+    .catch((e) => console.error("[Captura v2] purga:", motivo(e)));
   temporizador = setInterval(() => void vuelta(), 60_000);
   temporizador.unref?.();
   temporizadorPurga = setInterval(purgar, 3_600_000);

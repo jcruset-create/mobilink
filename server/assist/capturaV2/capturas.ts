@@ -26,15 +26,16 @@ import type { Operador } from "./identidad.ts";
 import { esReenviado, filaDeMensaje, type Payload } from "./mensaje.ts";
 import { apuntar } from "./registro.ts";
 import { pausarSiSinAutorizaciones, telefonosVerificados } from "./telefonos.ts";
+import { motivo, codigoPg, type FilaCaptura, type FilaMensaje, type FilaSinAsignar } from "./filas.ts";
 
 type Consultor = Pick<PoolClient, "query">;
 
 export const ErrorCaptura = ErrorBorrador;
 
-export async function capturaPropia(c: Consultor, op: Operador, sesionId: unknown, paraEscribir = false): Promise<any> {
+export async function capturaPropia(c: Consultor, op: Operador, sesionId: unknown, paraEscribir = false): Promise<FilaCaptura> {
   const id = Number(sesionId);
   if (!Number.isInteger(id) || id <= 0) throw new ErrorCaptura(404, "NO_ENCONTRADA", "Captura no encontrada");
-  const r = await c.query(
+  const r = await c.query<FilaCaptura>(
     `SELECT ac.*, s.status AS "estadoSesion" FROM assist_capturas ac JOIN whatsapp_capture_sessions s ON s.id = ac."sesionId"
       WHERE ac."sesionId" = $1 AND ac.usuario = $2 AND ac.ambito = $3${paraEscribir ? " FOR UPDATE OF ac" : ""}`,
     [id, op.usuario, op.ambito],
@@ -83,8 +84,8 @@ async function autorizar(c: Consultor, sesionId: number, telefonos: string[], ah
   }
 }
 
-function conflictoDeCarrera(e: any): never {
-  if (e?.code === "23505") {
+function conflictoDeCarrera(e: unknown): never {
+  if (codigoPg(e) === "23505") {
     throw new ErrorCaptura(409, "TELEFONO_EN_OTRA_CAPTURA", "Otro inicio de captura con tus teléfonos se ha adelantado. Vuelve a intentarlo.");
   }
   throw e;
@@ -202,7 +203,7 @@ export async function pausarInactivas(inactividadMs: number, ahoraMs = Date.now(
   );
   for (const f of r.rows) {
     await pausarCaptura({ usuario: f.usuario, ambito: f.ambito, nombre: "sistema", esSupervisor: false }, f.sesionId, ahoraMs)
-      .catch((e) => console.error("[Captura v2] pausa por inactividad:", e?.message ?? e));
+      .catch((e) => console.error("[Captura v2] pausa por inactividad:", motivo(e)));
   }
   return r.rowCount ?? 0;
 }
@@ -211,14 +212,14 @@ const COLUMNAS_MENSAJE = `m.id, m.session_id, m.message_sid, m.message_type, m.t
   m.latitude, m.longitude, m.address, m.contact_name, m.contact_phone, m.transcript, m.transcript_status, m.received_at,
   v."telefonoReenvio", v."remitenteOriginal", v.reenviado, v."repetidoDe", v.asignacion`;
 
-export async function mensajesDeCaptura(sesionId: number, desdeMs = 0): Promise<any[]> {
-  const r = await db.query(
+export async function mensajesDeCaptura(sesionId: number, desdeMs = 0): Promise<FilaMensaje[]> {
+  const r = await db.query<FilaMensaje>(
     `SELECT ${COLUMNAS_MENSAJE} FROM whatsapp_capture_messages m
        JOIN assist_captura_mensajes v ON v."mensajeId" = m.id
       WHERE m.session_id = $1 AND m.received_at > $2 ORDER BY m.received_at ASC, m.id ASC`,
     [sesionId, desdeMs],
   );
-  const filas = r.rows.map((m: any) => ({
+  const filas = r.rows.map((m) => ({
     ...m,
     received_at: Number(m.received_at),
     latitude: m.latitude != null ? Number(m.latitude) : null,
@@ -228,7 +229,7 @@ export async function mensajesDeCaptura(sesionId: number, desdeMs = 0): Promise<
   return dependencias().firmar(filas, ["media_stored_url"]);
 }
 
-export async function resumenCaptura(cap: any, desdeMs = 0): Promise<Record<string, unknown>> {
+export async function resumenCaptura(cap: FilaCaptura, desdeMs = 0): Promise<Record<string, unknown>> {
   const cuenta = await db.query(
     `SELECT count(*)::int AS mensajes,
             count(*) FILTER (WHERE m.message_type IN ('image','video','audio','document'))::int AS archivos,
@@ -250,7 +251,7 @@ export async function resumenCaptura(cap: any, desdeMs = 0): Promise<Record<stri
     mensajes: cuenta.rows[0].mensajes,
     archivos: cuenta.rows[0].archivos,
     ultimoMensajeAtMs: cuenta.rows[0].ultimo != null ? Number(cuenta.rows[0].ultimo) : null,
-    telefonos: autorizaciones.rows.map((a: any) => ({
+    telefonos: autorizaciones.rows.map((a) => ({
       telefono: enmascararTelefono(a.telefono), desdeMs: Number(a.desdeMs), hastaMs: a.hastaMs != null ? Number(a.hastaMs) : null, motivoFin: a.motivoFin,
     })),
     nuevos: await mensajesDeCaptura(Number(cap.sesionId), desdeMs),
@@ -276,7 +277,7 @@ export type MensajeEntrante = {
 export async function insertarEnCaptura(
   c: Consultor, sesionId: number, m: MensajeEntrante, asignacion: "automatica" | "manual", asignadoPor: string | null, ahoraMs: number,
 ): Promise<{ mensajeId: number; tipo: string } | null> {
-  const cap = (await c.query(`SELECT * FROM assist_capturas WHERE "sesionId" = $1 FOR UPDATE`, [sesionId])).rows[0];
+  const cap = (await c.query<FilaCaptura>(`SELECT * FROM assist_capturas WHERE "sesionId" = $1 FOR UPDATE`, [sesionId])).rows[0];
   if (!cap) throw new Error(`captura ${sesionId} inexistente`);
   const f = filaDeMensaje(m.payload);
   const ins = await c.query(
@@ -334,14 +335,14 @@ const VISIBLE_PARA = `EXISTS (
    WHERE t.telefono = s.telefono AND t.usuario = $1 AND t.ambito = $2
      AND s."recibidoAtMs" >= t."creadoAtMs" AND (t."revocadoAtMs" IS NULL OR s."recibidoAtMs" <= t."revocadoAtMs"))`;
 
-export async function sinAsignarDe(op: Operador): Promise<any[]> {
-  const r = await db.query(
+export async function sinAsignarDe(op: Operador): Promise<Record<string, unknown>[]> {
+  const r = await db.query<FilaSinAsignar>(
     `SELECT s."messageSid", s.telefono, s."recibidoAtMs", s.motivo, s.candidatas, s.payload, s."mediaStoredUrl", s."mediaError"
        FROM assist_captura_sin_asignar s WHERE s.estado = 'pendiente' AND ${VISIBLE_PARA}
       ORDER BY s."recibidoAtMs" ASC LIMIT 200`,
     [op.usuario, op.ambito],
   );
-  const filas = r.rows.map((s: any) => {
+  const filas = r.rows.map((s) => {
     const f = filaDeMensaje(s.payload ?? {});
     return {
       messageSid: s.messageSid,
@@ -360,7 +361,7 @@ export async function sinAsignarDe(op: Operador): Promise<any[]> {
 
 export async function asignarSinAsignar(op: Operador, messageSid: string, sesionId: unknown, ahoraMs = Date.now()): Promise<number> {
   return enTransaccion(async (c) => {
-    const r = await c.query(
+    const r = await c.query<FilaSinAsignar>(
       `SELECT * FROM assist_captura_sin_asignar s WHERE s."messageSid" = $3 AND s.estado = 'pendiente' AND ${VISIBLE_PARA} FOR UPDATE`,
       [op.usuario, op.ambito, messageSid],
     );
@@ -436,14 +437,14 @@ export async function moverMensaje(op: Operador, desdeSesion: unknown, mensajeId
 }
 
 /** Lectura del supervisor (solo su ámbito). */
-export async function capturaDelAmbito(ambito: string, sesionId: unknown): Promise<any | null> {
+export async function capturaDelAmbito(ambito: string, sesionId: unknown): Promise<FilaCaptura | null> {
   const id = Number(sesionId);
   if (!Number.isInteger(id)) return null;
-  const r = await db.query(`SELECT * FROM assist_capturas WHERE "sesionId" = $1 AND ambito = $2 AND "purgadaAtMs" IS NULL`, [id, ambito]);
+  const r = await db.query<FilaCaptura>(`SELECT * FROM assist_capturas WHERE "sesionId" = $1 AND ambito = $2 AND "purgadaAtMs" IS NULL`, [id, ambito]);
   return r.rows[0] ?? null;
 }
 
-export async function capturasDeBorrador(borradorId: string): Promise<any[]> {
-  const r = await db.query(`SELECT * FROM assist_capturas WHERE "borradorId" = $1 ORDER BY "creadaAtMs"`, [borradorId]);
+export async function capturasDeBorrador(borradorId: string): Promise<FilaCaptura[]> {
+  const r = await db.query<FilaCaptura>(`SELECT * FROM assist_capturas WHERE "borradorId" = $1 ORDER BY "creadaAtMs"`, [borradorId]);
   return r.rows;
 }

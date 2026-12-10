@@ -19,6 +19,7 @@ import { firmarEnFilas } from "../../core/fotosFirmadas.ts";
 import { descargarMedioTwilio } from "../../core/medioTwilio.ts";
 import { registrarFicheroDeAssist } from "../../documentos/servicio.ts";
 import { supabase, SUPABASE_ROADSIDE_BUCKET } from "../../supabase.ts";
+import { motivo } from "./filas.ts";
 
 export type AdjuntoGuardado = { url: string | null; sha256: string | null; error: string | null };
 
@@ -26,11 +27,11 @@ export type Dependencias = {
   /** Descarga el adjunto de Twilio y lo deja en el almacén en `ruta` (sin extensión). */
   guardarAdjunto: (mediaUrl: string, ruta: string) => Promise<AdjuntoGuardado>;
   borrarAdjuntos: (urls: string[]) => Promise<void>;
-  firmar: <T extends Record<string, any>>(filas: T[], campos: string[]) => Promise<T[]>;
+  firmar: <T extends object>(filas: T[], campos: string[]) => Promise<T[]>;
   alGuardarFichero: (f: { fileId: number; assistanceId: number; kind: string; url: string; fileName: string; createdAtMs: number }) => Promise<unknown>;
   transcribir: (mensajeId: number, mediaUrl: string) => void;
   /** Extracción con IA. Con `strict`: lanza con el motivo si falla. */
-  extraer: (opts: { system: string; text: string; images: string[] }) => Promise<Record<string, any>>;
+  extraer: (opts: { system: string; text: string; images: string[] }) => Promise<Record<string, unknown>>;
 };
 
 function rutaEnBucket(url: string): string | null {
@@ -52,8 +53,8 @@ export const dependenciasReales: Dependencias = {
       if (error) return { url: null, sha256, error: `Almacén: ${error.message}` };
       const { data } = supabase.storage.from(SUPABASE_ROADSIDE_BUCKET).getPublicUrl(completa);
       return { url: data.publicUrl ?? null, sha256, error: data.publicUrl ? null : "El almacén no ha devuelto dirección" };
-    } catch (e: any) {
-      return { url: null, sha256: null, error: String(e?.message ?? e).slice(0, 200) };
+    } catch (e) {
+      return { url: null, sha256: null, error: String(motivo(e)).slice(0, 200) };
     }
   },
   borrarAdjuntos: async (urls) => {

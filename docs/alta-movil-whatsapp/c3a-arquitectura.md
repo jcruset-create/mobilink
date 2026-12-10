@@ -292,7 +292,7 @@ Además se arrancó el servidor real con la v2 encendida y apagada: el esquema s
 **De C3a:**
 - **Pruebas en el navegador del iPhone:** C3a no tiene pantalla, así que llegan con C3b.
 - **El lector de coordenadas** de `mensaje.ts` es mínimo: decimales y enlaces con `@lat,lng` o `q=lat,lng`. Cuando C1 entre en `main`, debe pasar a usar el de C1 (grados, minutos y segundos, y enlaces cortos).
-- **Un mensaje reenviado que sea solo un número de 6 cifras** se toma por un intento de código si ese teléfono tiene un código pendiente, y el reconciliador no lo retoma nunca.
+- ~~Un mensaje reenviado que sea solo un número de 6 cifras se toma por un intento de código~~ **Resuelto en la revisión:** la verificación exige el prefijo «MOBILINK VERIFICAR 123456». Un número suelto es contenido normal. El código es de un solo uso (se borra el hash al verificar), caduca, admite 5 intentos y un segundo uso se rechaza y queda registrado (`telefono_codigo_reutilizado`).
 - **La conservación de lo ya incorporado a un expediente** es la del expediente, no la de 30 días.
 
 **Arrastrado de A1, A2, A3 y C1:**
@@ -303,4 +303,5 @@ Además se arrancó el servidor real con la v2 encendida y apagada: el esquema s
 - Pruebas de mapas reales en un entorno autorizado.
 - Verificación de los códigos de error de Twilio.
 - Desbordamiento de la tarjeta en el iPhone.
-- **RLS en las tablas de A1** (`assist_notificacion*`) **y de A2** (`assist_altas_idempotentes`), que hoy nacen sin cerrar a la API pública de Supabase. Se corrige en sus ramas.
+- **RLS en las tablas de A1** (`assist_notificacion*`) **y de A2** (`assist_altas_idempotentes`), que hoy nacen sin cerrar a la API pública de Supabase. **Resuelto** en #902 y #903; lo comprueba `server/assist/tablasPrivadas.integration.test.ts` con los roles `anon` y `authenticated` reales y los permisos por defecto de Supabase.
+- **Tablas anteriores abiertas a la API pública** (hallazgo de solo lectura en producción): `whatsapp_messages`, `whatsapp_capture_messages`, `whatsapp_capture_sessions` y `assistance_drafts` no tienen RLS y `anon` las lee. Contención preparada, **sin aplicar**, en `supabase/migraciones-preparadas/016_alta_movil_whatsapp_contencion.sql` (verificación previa, cambios, verificación posterior y vuelta atrás; probada en local, idempotente). Es **requisito previo del piloto**. `roadside_assistances` y sus tablas hijas están en la misma situación, pero son de la Fase 3 de la línea de seguridad (#874) y no se tocan aquí.

@@ -46,15 +46,13 @@ const MIN = 60_000;
 /* ── Dobles ──────────────────────────────────────────────────────────── */
 
 let adjuntoFalla = false;
-let guardados = 0;
 let borrados: string[] = [];
-let extraccion: Record<string, any> = { campos: {} };
+let extraccion: Record<string, unknown> = { campos: {} };
 let extracciones = 0;
 
 function dobles() {
   v2.dependencias.registrarDependencias({
     guardarAdjunto: async (mediaUrl, ruta) => {
-      guardados++;
       if (adjuntoFalla) return { url: null, sha256: null, error: "almacén caído (prueba)" };
       // El contenido del fichero lo «decide» la URL: misma URL de Twilio, mismo fichero.
       return { url: `https://almacen.prueba/${ruta}.jpg`, sha256: createHash("sha256").update(mediaUrl).digest("hex"), error: null };
@@ -100,7 +98,7 @@ async function entra(tel: string, t: number, extra: Record<string, unknown> = {}
 async function telefonoVerificado(op: ReturnType<typeof operador>, t = Date.now()) {
   const tel = telefonoNuevo();
   const { codigo } = await v2.telefonos.altaTelefono(op, tel, "móvil", t);
-  const r = await entra(tel, t + 1, { Body: codigo });
+  const r = await entra(tel, t + 1, { Body: v2.telefonos.textoVerificacion(codigo) });
   expect(r.consumido).toBe(true);
   return tel;
 }
@@ -118,6 +116,13 @@ async function sinAsignar(messageSid: string) {
 }
 
 /** Un alta como la de index.ts, por A2, con el vínculo en la misma transacción. */
+/** El id de la asistencia que ha creado (o que ya existía para) un alta. */
+function idDeAlta(r: Awaited<ReturnType<typeof alta>>): number {
+  if (r.tipo === "nueva") return Number(r.resultado.rows[0].id);
+  if (r.tipo === "repetida") return Number(r.fila?.id);
+  throw new Error(`alta en conflicto: ${r.codigo}`);
+}
+
 async function alta(op: ReturnType<typeof operador>, borradorId: string, clave: string, opts: { fallarDespues?: boolean } = {}) {
   return a2.altaIdempotente({
     clave, identidad: { usuario: op.usuario, ambito: op.ambito }, cuerpo: { borradorCapturaId: borradorId },
@@ -180,7 +185,7 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
     expect(def).toContain("V2");
     const rls = await db.query(`SELECT relname, relrowsecurity FROM pg_class WHERE relname = ANY($1)`, [[...v2.esquema.TABLAS_V2]]);
     expect(rls.rows).toHaveLength(v2.esquema.TABLAS_V2.length);
-    expect(rls.rows.every((r: any) => r.relrowsecurity)).toBe(true);
+    expect(rls.rows.every((r) => r.relrowsecurity)).toBe(true);
   });
 
   /* ── Teléfonos ─────────────────────────────────────────────────────── */
@@ -193,8 +198,12 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
     const { codigo, telefono } = await v2.telefonos.altaTelefono(a, tel, "móvil", t);
     expect(telefono.estado).toBe("pendiente");
     const malo = codigo === "000000" ? "111111" : "000000";
-    expect((await entra(tel, t + 1, { Body: malo })).consumido).toBe(true); // un intento de código no se cuela en ninguna captura
-    expect(await v2.telefonos.verificarPorMensaje(tel, codigo, t + 2)).toBe("verificado");
+    expect((await entra(tel, t + 1, { Body: v2.telefonos.textoVerificacion(malo) })).consumido).toBe(true); // un intento de código no se cuela en ninguna captura
+    // Las seis cifras sueltas ya no son un código.
+    expect(await v2.telefonos.verificarPorMensaje(tel, codigo, t + 2)).toBe("no_aplica");
+    expect(await v2.telefonos.verificarPorMensaje(tel, v2.telefonos.textoVerificacion(codigo), t + 2)).toBe("verificado");
+    // Un solo uso: el mismo mensaje otra vez (o reenviado por otro) no vale.
+    expect(await v2.telefonos.verificarPorMensaje(tel, v2.telefonos.textoVerificacion(codigo), t + 3)).toBe("reutilizado");
     await expect(v2.telefonos.altaTelefono(a, tel, null, t + 3)).rejects.toMatchObject({ codigo: "TELEFONO_YA_VERIFICADO" });
     await expect(v2.telefonos.altaTelefono(b, tel, null, t + 3)).rejects.toMatchObject({ codigo: "TELEFONO_NO_DISPONIBLE" });
     // El registro no guarda ni el teléfono completo ni el código.
@@ -210,8 +219,8 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
     const tel = telefonoNuevo();
     const { codigo } = await v2.telefonos.altaTelefono(a, tel, null);
     const malo = codigo === "000000" ? "111111" : "000000";
-    for (let i = 0; i < 5; i++) expect(await v2.telefonos.verificarPorMensaje(tel, malo)).toBe("incorrecto");
-    expect(await v2.telefonos.verificarPorMensaje(tel, codigo)).toBe("no_aplica");
+    for (let i = 0; i < 5; i++) expect(await v2.telefonos.verificarPorMensaje(tel, v2.telefonos.textoVerificacion(malo))).toBe("incorrecto");
+    expect(await v2.telefonos.verificarPorMensaje(tel, v2.telefonos.textoVerificacion(codigo))).toBe("sin_codigo");
   });
 
   /* ── Capturas ──────────────────────────────────────────────────────── */
@@ -284,7 +293,7 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
     try {
       // La v2 no se ve desde las consultas «status = 'ACTIVE'» de la v1 y Central.
       const activas = await db.query(`SELECT id FROM whatsapp_capture_sessions WHERE status = 'ACTIVE'`);
-      expect(activas.rows.map((x: any) => x.id)).not.toContain(c.sesionId);
+      expect(activas.rows.map((x) => x.id)).not.toContain(c.sesionId);
       expect(c.capturaTradicionalActiva).toBe(false);
       // El teléfono de reenvío va a la v2; otro número, al camino de siempre.
       expect((await entra(tel, T + 20, { Body: "a la v2" })).consumido).toBe(true);
@@ -318,7 +327,7 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
     expect((await entra(tel, T + 16 * MIN, { Body: "mucho después" })).consumido).toBe(false);
     // El operador ve el pendiente y lo asigna a mano (queda registrado).
     const pend = await v2.capturas.sinAsignarDe(a);
-    expect(pend.map((p: any) => p.messageSid)).toContain(tarde.MessageSid);
+    expect(pend.map((p) => p.messageSid)).toContain(tarde.MessageSid);
     await v2.capturas.asignarSinAsignar(a, tarde.MessageSid, c.sesionId);
     expect((await mensajesDe(c.sesionId)).map((m) => m.text_content)).toContain("llegó tarde");
     await expect(v2.capturas.asignarSinAsignar(a, tarde.MessageSid, c.sesionId)).rejects.toMatchObject({ http: 404 });
@@ -365,11 +374,12 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
     // El webhook guardó en whatsapp_messages y el proceso cayó antes de la v2.
     await entra(tel, T + 1000, { Body: "perdido 1" }, { soloGuardar: true });
     await entra(tel, T + 2000, { Body: "perdido 2" }, { soloGuardar: true });
-    // Un código de verificación nunca entra por aquí.
-    await entra(tel, T + 3000, { Body: "123456" }, { soloGuardar: true });
+    // Una verificación nunca entra por aquí; seis cifras sueltas sí (son contenido).
+    await entra(tel, T + 3000, { Body: "MOBILINK VERIFICAR 123456" }, { soloGuardar: true });
+    await entra(tel, T + 4000, { Body: "123456" }, { soloGuardar: true });
     expect(await v2.entrada.reconciliarEntradas(Date.now())).toBeGreaterThanOrEqual(2);
     expect(await v2.entrada.reconciliarEntradas(Date.now())).toBe(0);
-    expect((await mensajesDe(c.sesionId)).map((m) => m.text_content)).toEqual(["perdido 1", "perdido 2"]);
+    expect((await mensajesDe(c.sesionId)).map((m) => m.text_content)).toEqual(["perdido 1", "perdido 2", "123456"]);
   });
 
   /* ── Alta ──────────────────────────────────────────────────────────── */
@@ -384,7 +394,7 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
     await entra(tel, T + 200, { NumMedia: "1", MediaContentType0: "image/jpeg", MediaUrl0: `https://api.twilio.invalid/${MARCA}/alta` });
     const { claveAlta } = await v2.borradores.prepararEnvio(a, b.id);
     const [r1, r2] = await Promise.all([alta(a, b.id, claveAlta), alta(a, b.id, claveAlta)]);
-    const ids = [r1, r2].map((r: any) => Number(r.tipo === "nueva" ? r.resultado.rows[0].id : r.fila?.id));
+    const ids = [r1, r2].map(idDeAlta);
     expect(ids[0]).toBe(ids[1]);
     const asistenciaId = ids[0];
     const bor = (await db.query(`SELECT estado, "asistenciaId" FROM assist_borradores_alta WHERE id = $1`, [b.id])).rows[0];
@@ -433,7 +443,7 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
     await entra(tel, T + 100, { NumMedia: "1", MediaContentType0: "image/jpeg", MediaUrl0: `https://api.twilio.invalid/${MARCA}/caida` });
     await entra(tel, T + 200, { Body: "nota que sí" });
     const r = await alta(a, b.id, b.claveAlta);
-    const asistenciaId = Number((r as any).resultado.rows[0].id);
+    const asistenciaId = idDeAlta(r);
     expect(await v2.vinculo.archivarCaptura(c.sesionId)).toBe(1); // el adjunto sigue sin copia
     expect((await db.query(`SELECT archivado FROM assist_capturas WHERE "sesionId" = $1`, [c.sesionId])).rows[0].archivado).toBe("pendiente");
     adjuntoFalla = false;
@@ -562,7 +572,7 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
     expect(d.solicitanteTelefono).toBeUndefined();
     expect(d.plateRemolque).toBeUndefined();
     expect(d.descripcionAveria).toMatchObject({ valor: "Rueda reventada", estado: "discrepante", base: "confirmado", revisionObligatoria: true });
-    expect(d.descripcionAveria.propuestas.map((x: any) => x.valor)).toEqual(["Pinchazo"]);
+    expect(d.descripcionAveria.propuestas.map((x) => x.valor)).toEqual(["Pinchazo"]);
     // Mismos mensajes: no se repite ni cambia nada.
     const rev = (await v2.borradores.borradorPropio(db, a, b.id)).revision;
     const otra = await v2.analisis.pedirAnalisis(a, b.id, Date.now(), false);
@@ -570,6 +580,80 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
     expect(extracciones - n0).toBe(1);
     expect((await v2.borradores.borradorPropio(db, a, b.id)).revision).toBe(rev);
     expect(conf.revision).toBeLessThan(rev);
+  });
+
+  it("guardas: protegen capturas v2 activas, pausadas, cerradas y vinculadas, también con el interruptor apagado", async () => {
+    const a = operador("guardas", 901);
+    const T = Date.now();
+    await telefonoVerificado(a, T);
+    const ids: Record<string, number> = {};
+    for (const estado of ["activa", "pausada", "cerrada", "vinculada"]) {
+      const b = await v2.borradores.crearBorrador(a, T);
+      const c = await v2.capturas.iniciarCaptura(a, b.id, { pausarOtra: true }, T + 10);
+      if (estado === "pausada") await v2.capturas.pausarCaptura(a, c.sesionId, T + 20);
+      if (estado === "cerrada") await v2.capturas.cerrarCaptura(a, c.sesionId, T + 20);
+      if (estado === "vinculada") {
+        await v2.capturas.cerrarCaptura(a, c.sesionId, T + 20);
+        await alta(a, b.id, b.claveAlta);
+      }
+      ids[estado] = c.sesionId;
+    }
+    process.env.ASSIST_CAPTURA_V2 = "0";
+    v2.guardas.olvidarTabla();
+    try {
+      for (const [estado, id] of Object.entries(ids)) expect(await v2.guardas.esCapturaAssistV2(id), estado).toBe(true);
+    } finally {
+      process.env.ASSIST_CAPTURA_V2 = "1";
+    }
+  });
+
+  it("el reconciliador nunca lleva un mensaje retrasado a OTRA captura distinta de la suya", async () => {
+    const a = operador("recon-otra", 901);
+    const T = Date.now() - 30 * MIN;
+    const tel = await telefonoVerificado(a, T);
+    const b1 = await v2.borradores.crearBorrador(a, T);
+    const b2 = await v2.borradores.crearBorrador(a, T);
+    const c1 = await v2.capturas.iniciarCaptura(a, b1.id, {}, T + 10);
+    // Llegó con la captura 1 activa, pero el proceso cayó antes de guardarlo.
+    const perdido = await entra(tel, T + 1000, { Body: "era de la 1" }, { soloGuardar: true });
+    // Después el operador cambia a la captura 2.
+    const c2 = await v2.capturas.iniciarCaptura(a, b2.id, { pausarOtra: true }, T + 5 * MIN);
+    await v2.entrada.reconciliarEntradas(Date.now());
+    expect(await mensajesDe(c2.sesionId)).toEqual([]);
+    // La 1 ya no está activa: va a «sin asignar» con la 1 como única candidata, para que decida una persona.
+    const s = await sinAsignar(perdido.MessageSid);
+    expect(s).toMatchObject({ motivo: "captura_no_activa" });
+    expect(s.candidatas.map(Number)).toEqual([c1.sesionId]);
+  });
+
+  it("la purga nunca toca lo incorporado a una asistencia ni lo pendiente de resolver", async () => {
+    const a = operador("purga-segura", 901);
+    const T = Date.now();
+    const tel = await telefonoVerificado(a, T);
+    // Convertido en asistencia.
+    const bConv = await v2.borradores.crearBorrador(a, T);
+    const cConv = await v2.capturas.iniciarCaptura(a, bConv.id, {}, T + 10);
+    await entra(tel, T + 100, { Body: "incorporado" });
+    await v2.capturas.cerrarCaptura(a, cConv.sesionId, T + 200);
+    await alta(a, bConv.id, bConv.claveAlta);
+    // Enviando (alta incierta) desde hace meses.
+    const bEnv = await v2.borradores.crearBorrador(a, T);
+    await v2.borradores.prepararEnvio(a, bEnv.id);
+    // Abierto con una reserva de A2 sin resolver.
+    const bRes = await v2.borradores.crearBorrador(a, T);
+    await db.query(
+      `INSERT INTO assist_altas_idempotentes (usuario, clave, ambito, huella, "creadaAtMs", estado) VALUES ($1, $2, $3, 'x', $4, 'reservada')`,
+      [a.usuario, bRes.claveAlta, a.ambito, T],
+    );
+    const lejos = T + 400 * 86_400_000;
+    await v2.borradores.caducarBorradores(lejos);
+    await v2.borradores.purgarBorradores(async () => {}, lejos + 40 * 86_400_000);
+    const estados = await db.query(`SELECT id, estado FROM assist_borradores_alta WHERE id = ANY($1)`, [[bConv.id, bEnv.id, bRes.id]]);
+    const de = Object.fromEntries(estados.rows.map((r) => [r.id, r.estado]));
+    expect(de[bConv.id]).toBe("convertido");
+    expect(de[bEnv.id]).toBe("enviando");
+    expect(de[bRes.id]).toBe("abierto");
+    expect((await mensajesDe(cConv.sesionId)).map((m) => m.text_content)).toEqual(["incorporado"]);
   });
 
   it("con el interruptor apagado, la v2 no consume nada y las rutas antiguas siguen igual", async () => {

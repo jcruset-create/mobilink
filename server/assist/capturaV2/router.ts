@@ -31,9 +31,10 @@ import {
 import { capturaV2Lista } from "./entrada.ts";
 import { operadorDe, type Operador, type UsuarioDelPanel } from "./identidad.ts";
 import { apuntarLectura } from "./registro.ts";
-import { altaTelefono, ErrorTelefono, listarTelefonos, revocarTelefono } from "./telefonos.ts";
+import { altaTelefono, ErrorTelefono, listarTelefonos, revocarTelefono, textoVerificacion } from "./telefonos.ts";
 import { ErrorVinculo, reintentarArchivado } from "./vinculo.ts";
 import db from "../../db.ts";
+import { motivo, type FilaBorrador } from "./filas.ts";
 
 const LIMITE_POR_MINUTO = 240;
 
@@ -89,13 +90,13 @@ export function createCapturaV2Router(opts: {
         const op = await operador(req, res);
         if (!op) return;
         await fn(op, req, res);
-      } catch (e: any) {
+      } catch (e) {
         if (e instanceof ErrorBorrador || e instanceof ErrorTelefono) {
-          return res.status(e.http).json({ error: e.message, codigo: e.codigo, ...((e as any).extra ?? {}) });
+          return res.status(e.http).json({ error: e.message, codigo: e.codigo, ...(e instanceof ErrorBorrador ? (e.extra ?? {}) : {}) });
         }
         if (e instanceof ErrorCampo) return res.status(400).json({ error: e.message, codigo: e.codigo });
         if (e instanceof ErrorVinculo) return res.status(409).json({ error: e.message, codigo: e.codigo, ...(e.extra ?? {}) });
-        console.error(`[Captura v2] ${nombre}:`, e?.message ?? e);
+        console.error(`[Captura v2] ${nombre}:`, motivo(e));
         res.status(500).json({ error: "No se ha podido completar. Vuelve a intentarlo." });
       }
     };
@@ -112,7 +113,7 @@ export function createCapturaV2Router(opts: {
   r.post("/telefonos", opts.proteger, ruta("alta telefono", async (op, req, res) => {
     const { telefono, codigo } = await altaTelefono(op, req.body?.telefono, req.body?.etiqueta);
     // «codigoVerificacion» y no «codigo»: «codigo» es el de error en todas las respuestas.
-    res.status(201).json({ telefono, codigoVerificacion: codigo });
+    res.status(201).json({ telefono, codigoVerificacion: codigo, mensajeVerificacion: textoVerificacion(codigo) });
   }));
 
   r.post("/telefonos/:id/revocar", opts.proteger, ruta("revocar telefono", async (op, req, res) => {
@@ -123,15 +124,15 @@ export function createCapturaV2Router(opts: {
 
   /* ── Borradores ───────────────────────────────────────────────────────── */
 
-  async function detalleBorrador(f: any) {
+  async function detalleBorrador(f: FilaBorrador) {
     const capturas = await capturasDeBorrador(f.id);
     return {
       borrador: publicoBorrador(f),
       faltan: faltan(f.datos ?? {}),
       revisar: pendientesDeRevision(f.datos ?? {}),
       capturas: capturas
-        .filter((c: any) => c.purgadaAtMs == null)
-        .map((c: any) => ({ sesionId: Number(c.sesionId), estado: c.estado, archivado: c.archivado, asistenciaId: c.asistenciaId != null ? Number(c.asistenciaId) : null })),
+        .filter((c) => c.purgadaAtMs == null)
+        .map((c) => ({ sesionId: Number(c.sesionId), estado: c.estado, archivado: c.archivado, asistenciaId: c.asistenciaId != null ? Number(c.asistenciaId) : null })),
     };
   }
 

@@ -25,6 +25,7 @@ import { pendientesDeRevision } from "./campos.ts";
 import { enTransaccion } from "./borradores.ts";
 import { dependencias } from "./dependencias.ts";
 import { apuntar } from "./registro.ts";
+import { motivo, type FilaBorrador, type FilaMensaje } from "./filas.ts";
 
 type Consultor = Pick<PoolClient, "query">;
 
@@ -42,7 +43,7 @@ export function borradorIdValido(v: unknown): v is string {
 export async function vincularEnAlta(
   c: Consultor, identidad: Identidad, borradorId: string, claveAlta: string, asistenciaId: number, ahoraMs = Date.now(),
 ): Promise<void> {
-  const r = await c.query(
+  const r = await c.query<FilaBorrador>(
     `SELECT * FROM assist_borradores_alta WHERE id = $1 AND usuario = $2 AND ambito = $3 FOR UPDATE`,
     [borradorId, identidad.usuario, identidad.ambito],
   );
@@ -66,7 +67,7 @@ export async function vincularEnAlta(
       WHERE "borradorId" = $1 AND "asistenciaId" IS NULL RETURNING "sesionId"`,
     [borradorId, asistenciaId],
   );
-  const ids = caps.rows.map((x: any) => Number(x.sesionId));
+  const ids = caps.rows.map((x) => Number(x.sesionId));
   if (ids.length) {
     await c.query(`UPDATE whatsapp_capture_sessions SET job_id = $2 WHERE id = ANY($1) AND job_id IS NULL`, [ids, asistenciaId]);
     await c.query(`UPDATE whatsapp_capture_messages SET job_id = $2 WHERE session_id = ANY($1) AND job_id IS NULL`, [ids, asistenciaId]);
@@ -82,7 +83,7 @@ function hora(ms: number): string {
 }
 
 /** La línea que se añade a las notas por un mensaje de texto, ubicación o contacto. */
-export function lineaDeNota(m: any): string | null {
+export function lineaDeNota(m: Pick<FilaMensaje, "received_at" | "message_type" | "latitude" | "longitude" | "address" | "contact_name" | "contact_phone" | "text_content">): string | null {
   const t = hora(Number(m.received_at));
   if (m.message_type === "location" && m.latitude != null) {
     return `[WhatsApp ${t} · ubicación] ${m.address ? `${m.address} ` : ""}(${Number(m.latitude).toFixed(5)}, ${Number(m.longitude).toFixed(5)})`;
@@ -166,10 +167,10 @@ export async function archivarCaptura(sesionId: number, ahoraMs = Date.now()): P
           );
         }
       });
-    } catch (e: any) {
+    } catch (e) {
       if (e instanceof YaArchivado) continue;
       fallos++;
-      console.error(`[Captura v2] archivado de la captura ${sesionId}:`, e?.message ?? e);
+      console.error(`[Captura v2] archivado de la captura ${sesionId}:`, motivo(e));
     }
   }
   // «completo» solo si no queda nada sin incorporar (también lo que haya llegado mientras tanto).

@@ -22,6 +22,7 @@ import db from "../../db.ts";
 import { CODIGO_MAX_INTENTOS, CODIGO_VIGENCIA_MS, enmascararTelefono, normalizarTelefono } from "./config.ts";
 import type { Operador } from "./identidad.ts";
 import { apuntar } from "./registro.ts";
+import { codigoPg, type FilaTelefono } from "./filas.ts";
 
 type Consultor = Pick<PoolClient, "query">;
 
@@ -47,7 +48,7 @@ export type TelefonoPublico = {
   codigoCaducaAtMs: number | null;
 };
 
-const publico = (f: any): TelefonoPublico => ({
+const publico = (f: FilaTelefono): TelefonoPublico => ({
   id: Number(f.id),
   telefono: f.telefono,
   etiqueta: f.etiqueta ?? null,
@@ -74,7 +75,7 @@ async function enTransaccion<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
 }
 
 export async function listarTelefonos(op: Operador): Promise<TelefonoPublico[]> {
-  const r = await db.query(
+  const r = await db.query<FilaTelefono>(
     `SELECT * FROM assist_telefonos_reenvio WHERE usuario = $1 AND ambito = $2 ORDER BY "creadoAtMs" DESC`,
     [op.usuario, op.ambito],
   );
@@ -99,7 +100,7 @@ export async function altaTelefono(
           WHERE telefono = $1 AND estado = 'pendiente' AND "codigoCaducaAtMs" < $2`,
         [telefono, ahoraMs],
       );
-      const ya = await c.query(
+      const ya = await c.query<FilaTelefono>(
         `SELECT * FROM assist_telefonos_reenvio WHERE telefono = $1 AND estado <> 'revocado' FOR UPDATE`,
         [telefono],
       );
@@ -112,13 +113,13 @@ export async function altaTelefono(
         throw new ErrorTelefono(409, "TELEFONO_YA_VERIFICADO", "Ese teléfono ya está verificado en tu cuenta.");
       }
       const fila = f
-        ? (await c.query(
+        ? (await c.query<FilaTelefono>(
             `UPDATE assist_telefonos_reenvio SET "codigoHash" = $2, "codigoCaducaAtMs" = $3, "codigoIntentos" = 0,
                     etiqueta = COALESCE($4, etiqueta)
               WHERE id = $1 RETURNING *`,
             [f.id, resumen(telefono, codigo), ahoraMs + CODIGO_VIGENCIA_MS, etiquetaLimpia(etiqueta)],
           )).rows[0]
-        : (await c.query(
+        : (await c.query<FilaTelefono>(
             `INSERT INTO assist_telefonos_reenvio (usuario, ambito, telefono, etiqueta, estado, "codigoHash", "codigoCaducaAtMs", "creadoAtMs")
              VALUES ($1, $2, $3, $4, 'pendiente', $5, $6, $7) RETURNING *`,
             [op.usuario, op.ambito, telefono, etiquetaLimpia(etiqueta), resumen(telefono, codigo), ahoraMs + CODIGO_VIGENCIA_MS, ahoraMs],
@@ -129,13 +130,14 @@ export async function altaTelefono(
       });
       return { telefono: publico(fila), codigo };
     });
-  } catch (e: any) {
-    if (e?.code === "23505") throw new ErrorTelefono(409, "TELEFONO_NO_DISPONIBLE", "Ese teléfono ya está registrado por otra persona.");
+  } catch (e) {
+    if (codigoPg(e) === "23505") throw new ErrorTelefono(409, "TELEFONO_NO_DISPONIBLE", "Ese teléfono ya está registrado por otra persona.");
     throw e;
   }
 }
 
 function etiquetaLimpia(v: unknown): string | null {
+  // eslint-disable-next-line no-control-regex -- se quitan a propósito los caracteres de control
   const s = String(v ?? "").replace(/[\u0000-\u001f]/g, "").trim().slice(0, 60);
   return s || null;
 }
@@ -162,7 +164,7 @@ export async function revocarTelefono(op: Operador, id: number, ahoraMs = Date.n
     for (const s of cerradas.rows) await pausarSiSinAutorizaciones(c, Number(s.sesionId), ahoraMs);
     await apuntar(c, {
       usuario: op.usuario, ambito: op.ambito, accion: "telefono_revocado", recurso: "telefono", recursoId: id,
-      detalle: { telefono: enmascararTelefono(telefono), capturasAfectadas: cerradas.rows.map((s: any) => Number(s.sesionId)) },
+      detalle: { telefono: enmascararTelefono(telefono), capturasAfectadas: cerradas.rows.map((s) => Number(s.sesionId)) },
     });
     return true;
   });
@@ -184,39 +186,66 @@ export async function telefonosVerificados(c: Consultor, op: Operador): Promise<
     `SELECT telefono FROM assist_telefonos_reenvio WHERE usuario = $1 AND ambito = $2 AND estado = 'verificado' ORDER BY id`,
     [op.usuario, op.ambito],
   );
-  return r.rows.map((f: any) => f.telefono);
+  return r.rows.map((f) => f.telefono);
 }
 
-const RE_CODIGO = /^\s*(?:mobilink[\s:]*)?(\d{6})\s*$/i;
+/**
+ * El mensaje de verificación tiene un prefijo inequívoco: «MOBILINK VERIFICAR
+ * 123456». Un número de seis cifras suelto (un pedido, una referencia) no es
+ * un código y sigue su camino como cualquier mensaje.
+ */
+export const PREFIJO_VERIFICACION = "MOBILINK VERIFICAR";
+export const RE_PREFIJO_VERIFICACION = /^\s*MOBILINK\s+VERIFICAR\b/i;
+const RE_CODIGO = /^\s*MOBILINK\s+VERIFICAR\s+(\d{6})\s*$/i;
+
+/** El texto exacto que el operador manda desde su teléfono. */
+export function textoVerificacion(codigo: string): string {
+  return `${PREFIJO_VERIFICACION} ${codigo}`;
+}
+
+export type ResultadoVerificacion = "no_aplica" | "verificado" | "incorrecto" | "caducado" | "sin_codigo" | "reutilizado";
 
 /**
  * Lo llama el webhook (firma ya comprobada) ANTES de la regla de capturas.
  *
- *   · no_aplica  → ni el remitente tiene un código pendiente ni el mensaje es
- *                  un código: sigue el camino normal.
- *   · verificado → era el código bueno: el teléfono queda verificado.
- *   · incorrecto / caducado → era un intento de código para un teléfono
- *                  pendiente: se consume (un código no debe acabar dentro de
- *                  una captura ni de un borrador) y no verifica.
+ *   · no_aplica   → no empieza por «MOBILINK VERIFICAR»: sigue el camino normal.
+ *   · verificado  → código bueno, vigente y de ESE teléfono: queda verificado
+ *                   y el código se borra (un solo uso).
+ *   · incorrecto  → código equivocado o mal escrito: cuenta un intento; al
+ *                   quinto, el código se anula.
+ *   · caducado    → pasaron los 15 minutos.
+ *   · reutilizado → el teléfono ya estaba verificado: un código usado no vale
+ *                   otra vez (también si alguien reenvía el mensaje antiguo).
+ *   · sin_codigo  → nadie ha pedido un código para ese teléfono.
+ *
+ * En todos los casos menos «no_aplica» el mensaje se CONSUME: un intento de
+ * verificación no acaba nunca dentro de una captura, un borrador ni la bandeja.
  */
 export async function verificarPorMensaje(
   fromBruto: unknown, cuerpo: unknown, ahoraMs = Date.now(),
-): Promise<"no_aplica" | "verificado" | "incorrecto" | "caducado"> {
+): Promise<ResultadoVerificacion> {
   const telefono = normalizarTelefono(fromBruto);
-  const m = String(cuerpo ?? "").match(RE_CODIGO);
-  if (!telefono || !m) return "no_aplica";
+  const texto = String(cuerpo ?? "");
+  if (!telefono || !RE_PREFIJO_VERIFICACION.test(texto)) return "no_aplica";
+  const m = texto.match(RE_CODIGO);
   return enTransaccion(async (c) => {
-    const r = await c.query(
-      `SELECT * FROM assist_telefonos_reenvio WHERE telefono = $1 AND estado = 'pendiente' FOR UPDATE`,
+    const r = await c.query<FilaTelefono>(
+      `SELECT * FROM assist_telefonos_reenvio WHERE telefono = $1 AND estado <> 'revocado' FOR UPDATE`,
       [telefono],
     );
     const f = r.rows[0];
-    if (!f || !f.codigoHash) return "no_aplica";
+    if (!f) return "sin_codigo";
+    if (f.estado === "verificado") {
+      await apuntar(c, { usuario: f.usuario, ambito: f.ambito, accion: "telefono_codigo_reutilizado", recurso: "telefono", recursoId: f.id });
+      return "reutilizado";
+    }
+    if (!f.codigoHash) return "sin_codigo";
     if (Number(f.codigoCaducaAtMs) < ahoraMs) {
+      await c.query(`UPDATE assist_telefonos_reenvio SET "codigoHash" = NULL WHERE id = $1`, [f.id]);
       await apuntar(c, { usuario: f.usuario, ambito: f.ambito, accion: "telefono_codigo_caducado", recurso: "telefono", recursoId: f.id });
       return "caducado";
     }
-    if (resumen(telefono, m[1]) !== f.codigoHash) {
+    if (!m || resumen(telefono, m[1]) !== f.codigoHash) {
       const intentos = Number(f.codigoIntentos) + 1;
       await c.query(
         `UPDATE assist_telefonos_reenvio SET "codigoIntentos" = $2${intentos >= CODIGO_MAX_INTENTOS ? `, "codigoHash" = NULL` : ""} WHERE id = $1`,
