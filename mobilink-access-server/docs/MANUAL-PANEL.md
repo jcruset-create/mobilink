@@ -51,6 +51,18 @@ Pulsa **ABRIR PUERTA**, pon un motivo si quieres y confirma. Queda registrado co
 | **El equipo aceptó la orden pero NO confirmó el impulso** | Puede haberse activado o no. Comprueba antes de volver a pulsar |
 | **Sin respuesta del equipo / se interrumpió** | Puede haber llegado o no. **No se repite sola**: comprueba antes de volver a pulsar |
 | **Acceso denegado · Otra orden en curso en la puerta** | Otra persona (o tú) acaba de mandar una orden a esa puerta y aún no hay resultado |
+| **Acceso denegado · La orden anterior no tiene resultado confirmado** | Una orden anterior a esa puerta quedó incierta (ver abajo). No se manda otra hasta aclararla |
+
+### Órdenes con resultado incierto
+
+Cuando una orden queda **sin respuesta, interrumpida o sin confirmar el impulso**, no se sabe si la puerta recibió el impulso. Mientras no se aclare, **esa puerta no admite otra orden**, ni de clientes ni del personal: una nueva pulsación podría dar un segundo impulso sin saber qué pasó con el primero.
+
+Se aclara de dos maneras. **Ninguna reenvía la orden:**
+
+1. **Sola, al volver a pulsar.** Antes de decidir, Mobilink pregunta a la pasarela, sin ejecutar nada, qué pasó con esa orden. Si la pasarela sabe que el impulso **se confirmó** o que **no salió**, queda aclarada y se manda la orden nueva.
+2. **A mano.** En **Incidencias**, la fila «Apertura sin confirmar» tiene el botón **He comprobado la puerta**. Compruébala en persona, escribe qué has visto (obligatorio) y confirma. Queda registrado con tu nombre en la auditoría. No se manda nada al equipo; solo se vuelve a permitir abrir.
+
+Solo cuentan las órdenes de las **últimas 24 horas**. Una más antigua sigue en el historial de incidencias, pero ya no bloquea la puerta.
 
 Si la red falla al pulsar, el botón pasa a **REINTENTAR**. El reintento manda **la misma solicitud**: aunque la primera hubiera llegado, la puerta no se abre dos veces, y el resultado que se enseña (con su modo) es el de la primera.
 
@@ -75,7 +87,7 @@ La pestaña **Incidencias** reúne lo que necesita atención **ahora**, por grav
 | Sincronización fallida o en revisión manual | Abrir «Gestionar teléfonos» → «Sincronizar (ver plan)», revisar y confirmar |
 | Teléfono pendiente de retirar del equipo | **Seguridad:** alguien dado de baja todavía abre llamando. Sincronizar cuanto antes |
 | Teléfonos del equipo sin registrar | Números del router que Mobilink no conoce. Clasificarlos como protegidos o importados en «Gestionar teléfonos». No se borran solos |
-| Apertura fallida o sin confirmar | Revisar el equipo. Si fue de un cliente, puede haberse quedado fuera |
+| Apertura fallida o sin confirmar | Revisar el equipo. Si fue de un cliente, puede haberse quedado fuera. Si la fila dice que **bloquea la puerta**, comprobar la puerta y pulsar **He comprobado la puerta** (ver «Órdenes con resultado incierto») |
 
 Debajo está el **historial**: cada episodio con su inicio, su recuperación, la duración, cuántas veces se repitió, la capa y la referencia de la operación. Se filtra por estado (activas/resueltas), gravedad y fechas. Un episodio no se borra al recuperarse: queda «resuelto». Solo se ve lo de tu empresa.
 

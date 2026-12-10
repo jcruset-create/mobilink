@@ -340,6 +340,9 @@ export const editarPuerta = (id: string, d: Record<string, unknown>) => pedir<Pu
 /** `requestId`: el mismo para los reintentos de una misma pulsación; el servidor nunca manda dos órdenes con él. */
 export const abrirPuerta = (id: string, reason: string | undefined, requestId: string) =>
   pedir<ResultadoApertura>(`/doors/${id}/open`, json({ reason: reason || null, requestId }));
+/** El personal ha comprobado la puerta: aclara una orden incierta (no manda nada al equipo). */
+export const aclararOrdenIncierta = (eventId: string, note: string) =>
+  pedir<{ eventId: string; resolved: true }>(`/access-events/${eventId}/clear-uncertain`, json({ note }));
 export const incidenciasAccesos = (f: { centerId?: string | null; dias?: number } = {}) => pedir<IncidenciaAcceso[]>(`/access-incidents${query(f)}`);
 
 export const eventosAcceso = (f: { doorId?: string; customerId?: string; contractId?: string; centerId?: string; decision?: string; method?: string; limit?: number }) =>

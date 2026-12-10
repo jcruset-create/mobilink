@@ -260,6 +260,7 @@ export const ACCESS_REASONS = [
   "DEVICE_IN_LAB",
   "RATE_LIMITED",
   "DOOR_BUSY",
+  "PREVIOUS_UNCERTAIN",
 ] as const;
 export type AccessReason = (typeof ACCESS_REASONS)[number];
 export const ETIQUETA_ACCESS_REASON: Record<AccessReason, string> = {
@@ -289,6 +290,7 @@ export const ETIQUETA_ACCESS_REASON: Record<AccessReason, string> = {
   DEVICE_IN_LAB: "Dispositivo en pruebas (laboratorio)",
   RATE_LIMITED: "Demasiados intentos",
   DOOR_BUSY: "Otra orden en curso en la puerta",
+  PREVIOUS_UNCERTAIN: "La orden anterior no tiene resultado confirmado",
 };
 
 /**

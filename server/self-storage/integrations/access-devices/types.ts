@@ -115,7 +115,26 @@ export interface AccessDeviceAdapter {
    * `syncAuthorizedPhones` (que reescribe la lista entera).
    */
   applyPhonePlan?(d: DispositivoAcceso, plan: PlanTelefonos): Promise<ResultadoPlan>;
+  /**
+   * Qué sabe el equipo (o la pasarela) de una orden de apertura ANTERIOR, por
+   * su clave de idempotencia. Sólo lectura: nunca la repite ni manda otra.
+   */
+  consultarApertura?(d: DispositivoAcceso, q: { doorKey: string | null | undefined; idempotencyKey: string }): Promise<EstadoOrdenAnterior>;
 }
+
+/**
+ * Resultado de consultar una orden de apertura anterior (sólo lectura):
+ *   ejecutada      el equipo confirmó el impulso
+ *   no_ejecutada   es SEGURO que no salió impulso (no llegó, caducó, limitada, rechazada)
+ *   incierta       tampoco lo sabe quien la ejecutó
+ *   no_encontrada  no la tiene en su registro reciente (reinicio, o nunca le llegó): no se sabe
+ */
+export type EstadoOrdenAnterior = {
+  resultado: "ejecutada" | "no_ejecutada" | "incierta" | "no_encontrada";
+  operationId?: string | null;
+  codigo?: string | null;
+  mode?: ModoEjecucion | null;
+};
 
 /** Error de adapter con su código estable. */
 export class ErrorDispositivo extends Error {

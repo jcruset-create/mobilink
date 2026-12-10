@@ -434,6 +434,7 @@ function Incidencias({ centerId }: { centerId: string }) {
   const [lista, setLista] = useState<IncidenciaAcceso[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [vuelta, setVuelta] = useState(0);
+  const [aclarando, setAclarando] = useState<string | null>(null);
   useEffect(() => {
     let vigente = true;
     api.incidenciasAccesos({ centerId, dias }).then(
@@ -475,11 +476,12 @@ function Incidencias({ centerId }: { centerId: string }) {
             <th className={thCls}>Dispositivo · puerta</th>
             <th className={thCls}>Detalle</th>
             <th className={thCls}>Cuándo</th>
+            <th className={thCls} />
           </tr>
         </thead>
         <tbody>
-          {!lista && !error && <EmptyRow cols={5} text="Cargando…" />}
-          {lista?.length === 0 && <EmptyRow cols={5} text="Nada que atender." />}
+          {!lista && !error && <EmptyRow cols={6} text="Cargando…" />}
+          {lista?.length === 0 && <EmptyRow cols={6} text="Nada que atender." />}
           {lista?.map((i, n) => (
             <tr key={`${i.kind}-${i.deviceId ?? ""}-${i.eventId ?? n}`} className="border-t border-slate-700 align-top">
               <td className={tdCls}>
@@ -490,8 +492,37 @@ function Incidencias({ centerId }: { centerId: string }) {
                 {i.deviceName ?? "—"}
                 {i.doorName && <div className="text-[11px] text-slate-400">{i.doorName}</div>}
               </td>
-              <td className={`${tdCls} max-w-[28rem] text-[12px]`}>{i.detail}</td>
+              <td className={`${tdCls} max-w-[28rem] text-[12px]`}>
+                {i.detail}
+                {i.resolution?.note && <div className="text-slate-500">Nota: {i.resolution.note}</div>}
+              </td>
               <td className={`${tdCls} text-[12px]`}>{fechaHora(i.at)}</td>
+              <td className={tdCls}>
+                {i.blocksDoor && i.eventId && (
+                  <button
+                    className={btnMini}
+                    disabled={aclarando === i.eventId}
+                    onClick={async () => {
+                      // Nunca se reenvía la orden: sólo se deja constancia de que alguien comprobó la puerta.
+                      const nota = window.prompt(
+                        "Comprueba la puerta en persona antes de aclarar esta orden.\n\nNo se manda nada al equipo: sólo se permite volver a abrir.\n\nNota (qué has comprobado, mínimo 5 letras):"
+                      );
+                      if (!nota || nota.trim().length < 5) return;
+                      setAclarando(i.eventId);
+                      try {
+                        await api.aclararOrdenIncierta(i.eventId!, nota.trim());
+                        setVuelta((v) => v + 1);
+                      } catch (e) {
+                        setError(msgError(e));
+                      } finally {
+                        setAclarando(null);
+                      }
+                    }}
+                  >
+                    He comprobado la puerta
+                  </button>
+                )}
+              </td>
             </tr>
           ))}
         </tbody>

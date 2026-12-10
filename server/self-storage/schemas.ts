@@ -511,6 +511,8 @@ export const filtroHistorialIncidencias = z.strictObject({
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });
 export const aperturaAdmin = z.strictObject({ reason: textoOpcional(300), requestId: uuid.optional() });
+/** El personal ha comprobado la puerta y aclara una orden de apertura incierta (nota obligatoria). */
+export const aclaracionApertura = z.strictObject({ note: z.string().trim().min(5).max(300) });
 export const aperturaPortal = z.strictObject({ doorId: uuid, requestId: uuid.optional() });
 export const aperturaEnlace = z.strictObject({ token: z.string().trim().min(20).max(100), doorId: uuid, requestId: uuid.optional() });
 
