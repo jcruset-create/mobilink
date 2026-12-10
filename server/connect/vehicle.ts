@@ -18,6 +18,8 @@ export interface VehicleData {
   fuel?: string | null;
   electric?: boolean;
   trailer?: boolean;
+  /** Matrícula del remolque: pasa a `roadside_assistances.plateRemolque`. */
+  trailerPlate?: string | null;
   weight?: string | null;
   cargo?: string | null;
   dangerousGoods?: boolean;
@@ -53,6 +55,11 @@ export function normalizarVehiculo(anterior: VehicleData, entrada: VehicleData):
     fuel: texto(entrada.fuel, 20),
     electric: !!entrada.electric,
     trailer: !!entrada.trailer,
+    // Campo nuevo: quien no lo conoce (una pestaña abierta antes de
+    // actualizar, una integración) no lo manda, y eso no puede borrarlo.
+    trailerPlate: "trailerPlate" in entrada
+      ? normalizarMatricula(entrada.trailerPlate)
+      : normalizarMatricula(anterior.trailerPlate),
     weight: texto(entrada.weight, 20),
     cargo: texto(entrada.cargo, 120),
     dangerousGoods: !!entrada.dangerousGoods,
