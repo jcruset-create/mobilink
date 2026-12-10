@@ -15,6 +15,7 @@ import { ArrowLeft, RefreshCw, Contact, Plus, Search } from "lucide-react";
 import { API_BASE, getAdminHeaders } from "../modules/workshopApi";
 import ContactosBloque from "../components/ContactosBloque";
 import MapeoTyreControl from "../components/MapeoTyreControl";
+import FlotasTyreControl from "../components/tyrecontrol/FlotasTyreControl";
 
 type Cliente = {
   id: number; name: string; legalName: string | null; commercialName: string | null;
@@ -179,6 +180,9 @@ export default function ClientesFacturacionPage() {
 
       <main className="mx-auto max-w-5xl space-y-5 p-4">
         {error && <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm font-bold text-red-300">{error}</div>}
+
+        {/* F1-1: flotas que gestiona cada cliente. Solo se pinta con permiso de flota en TyreControl. */}
+        <FlotasTyreControl />
 
         <div className="relative">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />

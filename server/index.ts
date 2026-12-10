@@ -172,6 +172,8 @@ import {
   type WebfleetCreds,
 } from "./tyrecontrol/webfleetCredenciales.ts";
 import { createTyreControlRouter } from "./tyrecontrol/router.ts";
+import { createVinculosRouter } from "./tyrecontrol/routerVinculos.ts";
+import { arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
 import { createPresenciaRouter } from "./tyrecontrol/presencia/router.ts";
 import { createSateliteRouter } from "./tyrecontrol/satelite/router.ts";
@@ -24651,6 +24653,11 @@ app.use("/api/tyrecontrol/km-ficha", createKmFichaRouter());
 app.use("/api/tyrecontrol/parte-proveedor", createParteProveedorRouter());
 app.use("/api/tyrecontrol/parte-flotas", createParteFlotasRouter());
 // El usuario del panel decide el alcance en TC (taller fijo o admin): ver contextoVehiculo.ts.
+// Fase 1 · F1-1: vínculo de cada vehículo con su empresa de TC (tyrecontrol/vinculoEmpresa.ts).
+// Solo con TC_VINCULO_EMPRESA=1; apagada, estas rutas no existen.
+if (vinculoEmpresaEncendido()) {
+  app.use("/api/tyrecontrol", createVinculosRouter({ guarda: requireSupervisorRole, usuario: getAssistPanelUser }));
+}
 app.use("/api/tyrecontrol", createTyreControlRouter(requireSupervisorRole, getAssistPanelUser));
 mountCorreo(app, requireSupervisorRole);
 app.use("/api/excepciones", createExcepcionesRouter(requireSupervisorRole));
@@ -24948,6 +24955,13 @@ initDb()
   .then(() => prepararEsquema("Documentos", initDocumentos))
   .then(() => prepararEsquema("Mapeo TyreControl", initMapeoEmpresas))
   .then(() => prepararEsquema("Sincronización TyreControl", initTyreControlAssist))
+  // F1-1: tablas y disparador del vínculo por empresa del vehículo, solo con la
+  // llave. Apagada se quita el disparador para que la cola no crezca sin nadie
+  // que la vacíe.
+  .then(() => prepararEsquema("Vínculos TyreControl", async () => {
+    if (vinculoEmpresaEncendido()) { await initVinculos(); arrancarColaVinculos(); }
+    else await db.query(`DROP TRIGGER IF EXISTS trg_asistencia_tc_vinculos_apuntar ON roadside_assistances`);
+  }))
   // Después de documentos: los recordatorios miran qué documentación falta.
   .then(() => prepararEsquema("Correo del expediente", initCorreo))
   .then(() => prepararEsquema("Bandeja y costes", initExcepciones))

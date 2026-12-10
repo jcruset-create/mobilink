@@ -1,0 +1,236 @@
+/**
+ * Fase 1 · F1-1 — Rutas de los vínculos asistencia ↔ empresa del vehículo en
+ * TyreControl, y de las flotas que gestiona un cliente.
+ *
+ * Solo se montan con `TC_VINCULO_EMPRESA=1`. Todas detrás de la guarda de
+ * supervisor del panel; las de una asistencia, además, solo si quien pregunta
+ * la ve (mismo `contextoDeAsistencia`/`puedeVerAsistencia` de #897): si no, 404.
+ *
+ * Nunca se devuelve nada de una empresa de TC fuera del ámbito de la asistencia
+ * a quien no tiene permiso sobre ella en TyreControl: ni en la lista, ni en un
+ * contador, ni en un error. Un id que no es candidato da el mismo 409 que uno
+ * que no existe.
+ */
+
+import { json, Router, type Request, type RequestHandler, type Response } from "express";
+
+import db from "../db.ts";
+import { alcanceDePanel, contextoDeAsistencia, puedeVerAsistencia, type UsuarioPanel } from "./contextoVehiculo.ts";
+import { guardarRelacionFlota, listarRelacionesFlota, revocarRelacionFlota } from "./flotas.ts";
+import {
+  perfilTc, puedeConsultarVehiculos, puedeCrearRelacionFlota, puedeVincularFueraDeAmbito, type PerfilTc, type Quien,
+} from "./permisosVinculo.ts";
+import {
+  ambitoDeClientes, auditar, coincidencias, leerVinculos, recalcular, ROLES, type FilaVinculo, type Rol,
+} from "./vinculoEmpresa.ts";
+
+export type UsuarioDelPanel = (UsuarioPanel & { userId?: string | null; username?: string | null }) | null;
+
+type Deps = { guarda: RequestHandler; usuario: (req: Request) => Promise<UsuarioDelPanel> };
+
+const fallo = (res: Response, e: unknown) => {
+  console.error("[TC vínculos]", (e as Error)?.message);
+  if (!res.headersSent) res.status(500).json({ error: "No se ha podido completar la operación" });
+};
+
+/** Datos presentables de vehículos y empresas. Solo se llama con ids ya permitidos. */
+async function detalles(vehiculos: string[], empresas: string[]) {
+  const v = vehiculos.length ? (await db.query(
+    `SELECT v.id, v.matricula, v.marca, v.modelo, t.nombre AS tipo
+       FROM tc_vehiculos v LEFT JOIN tc_tipos_vehiculo t ON t.id = v.tipo_vehiculo_id WHERE v.id = ANY($1::uuid[])`,
+    [vehiculos]).catch(async () => db.query(`SELECT id, matricula, marca, modelo, NULL AS tipo FROM tc_vehiculos WHERE id = ANY($1::uuid[])`, [vehiculos]))).rows : [];
+  const e = empresas.length ? (await db.query(`SELECT id, nombre FROM tc_empresas WHERE id = ANY($1::uuid[])`, [empresas])).rows : [];
+  return {
+    vehiculo: new Map(v.map((x) => [String(x.id), { matricula: x.matricula, marca: x.marca ?? null, modelo: x.modelo ?? null, tipo: x.tipo ?? null }])),
+    empresa: new Map(e.map((x) => [String(x.id), String(x.nombre)])),
+  };
+}
+
+export function createVinculosRouter(deps: Deps): Router {
+  const r = Router();
+  r.use(json({ limit: "32kb" }));
+  r.use(deps.guarda);
+
+  const quienDe = async (req: Request): Promise<{ quien: Quien; usuario: UsuarioDelPanel; perfil: PerfilTc }> => {
+    const usuario = await deps.usuario(req).catch(() => null);
+    const quien: Quien = {
+      userId: usuario?.userId ?? null,
+      nombre: usuario?.username ?? (usuario ? "usuario del panel" : "token del panel"),
+      esAdminAssist: usuario ? usuario.esAdmin === true : true, // el token clásico es administrador del panel
+    };
+    return { quien, usuario, perfil: await perfilTc(quien.userId) };
+  };
+
+  /** La asistencia, si se ve. Si no, 404 sin confirmar que exista. */
+  async function visible(req: Request, res: Response) {
+    const id = Number(req.params.id);
+    const { quien, usuario, perfil } = await quienDe(req);
+    const ctx = Number.isInteger(id) ? await contextoDeAsistencia(id) : null;
+    if (!ctx || !puedeVerAsistencia(alcanceDePanel(usuario), ctx)) {
+      res.status(404).json({ error: "Asistencia no encontrada" });
+      return null;
+    }
+    const a = (await db.query(`SELECT id, "solicitanteClienteId", "clienteFacturacionId" FROM roadside_assistances WHERE id = $1`, [id])).rows[0];
+    return { id, a, quien, perfil };
+  }
+
+  const rolDe = (req: Request, res: Response): Rol | null => {
+    const rol = String(req.params.rol) as Rol;
+    if (!ROLES.includes(rol)) { res.status(422).json({ error: "rol_invalido" }); return null; }
+    return rol;
+  };
+
+  /** Lo que se enseña de un vínculo. Vehículo y empresa solo si está vinculado (ya autorizado). */
+  async function presentar(vs: FilaVinculo[]) {
+    const d = await detalles(
+      vs.filter((v) => v.tc_vehiculo_id).map((v) => v.tc_vehiculo_id!),
+      vs.filter((v) => v.tc_empresa_id).map((v) => v.tc_empresa_id!));
+    return vs.map((v) => ({
+      rol: v.rol, matricula: v.matricula, estado: v.estado, motivo: v.motivo,
+      permiso: v.permiso_origen, validadoPor: v.validado_por, validadoAtMs: v.validado_at_ms,
+      vehiculo: v.tc_vehiculo_id ? d.vehiculo.get(v.tc_vehiculo_id) ?? null : null,
+      empresa: v.tc_empresa_id ? d.empresa.get(v.tc_empresa_id) ?? null : null,
+    }));
+  }
+
+  r.get("/asistencias/:id/vinculos", async (req, res) => {
+    try {
+      const v = await visible(req, res); if (!v) return;
+      res.json({ vinculos: await presentar(await leerVinculos(v.id)) });
+    } catch (e) { fallo(res, e); }
+  });
+
+  r.post("/asistencias/:id/vinculos/recalcular", async (req, res) => {
+    try {
+      const v = await visible(req, res); if (!v) return;
+      res.json({ vinculos: await presentar(await recalcular(v.id, v.quien.nombre)) });
+    } catch (e) { fallo(res, e); }
+  });
+
+  /** Candidatos que QUIEN PREGUNTA puede ver: los del ámbito y, fuera, solo los de empresas sobre las que tiene permiso en TC. */
+  type ClientesAsistencia = { solicitanteClienteId: number | null; clienteFacturacionId: number | null };
+  async function candidatosVisibles(id: number, a: ClientesAsistencia, rol: Rol, perfil: PerfilTc) {
+    const vin = (await leerVinculos(id)).find((x) => x.rol === rol);
+    if (!vin) return { vin: null, lista: [] as { vehiculoId: string; empresaId: string; dentro: boolean }[] };
+    const ambito = await ambitoDeClientes(a.solicitanteClienteId, a.clienteFacturacionId);
+    const todas = await coincidencias(vin.matricula);
+    const lista = todas
+      .map((c) => ({ ...c, dentro: ambito.has(c.empresaId) }))
+      .filter((c) => c.dentro || puedeConsultarVehiculos(perfil, c.empresaId));
+    return { vin, lista, ambito };
+  }
+
+  r.get("/asistencias/:id/vinculos/:rol/candidatos", async (req, res) => {
+    try {
+      const v = await visible(req, res); if (!v) return;
+      const rol = rolDe(req, res); if (!rol) return;
+      const { lista } = await candidatosVisibles(v.id, v.a, rol, v.perfil);
+      const d = await detalles(lista.map((c) => c.vehiculoId), lista.map((c) => c.empresaId));
+      res.json({
+        candidatos: lista.map((c) => ({
+          tcVehiculoId: c.vehiculoId, dentroDelAmbito: c.dentro,
+          vehiculo: d.vehiculo.get(c.vehiculoId) ?? null, empresa: d.empresa.get(c.empresaId) ?? null,
+          puedeRecordar: !c.dentro && puedeCrearRelacionFlota(v.quien, v.perfil, c.empresaId),
+        })),
+      });
+    } catch (e) { fallo(res, e); }
+  });
+
+  r.put("/asistencias/:id/vinculos/:rol", async (req, res) => {
+    try {
+      const v = await visible(req, res); if (!v) return;
+      const rol = rolDe(req, res); if (!rol) return;
+      const tcVehiculoId = String(req.body?.tcVehiculoId ?? "");
+      const { vin, lista } = await candidatosVisibles(v.id, v.a, rol, v.perfil);
+      const elegido = lista.find((c) => c.vehiculoId === tcVehiculoId);
+      // Mismo error si no existe, no es de esta matrícula o es de una empresa sin permiso.
+      if (!vin || !elegido) return res.status(409).json({ error: "no_es_candidato" });
+      if (!elegido.dentro && !puedeVincularFueraDeAmbito(v.perfil, elegido.empresaId)) return res.status(409).json({ error: "no_es_candidato" });
+
+      const recordar = req.body?.recordar;
+      if (recordar) {
+        const clienteId = Number(recordar.clienteId);
+        if (recordar.confirmar !== true) return res.status(400).json({ error: "falta_confirmacion" });
+        if (![v.a.solicitanteClienteId, v.a.clienteFacturacionId].map(Number).includes(clienteId)) {
+          return res.status(422).json({ error: "cliente_no_es_de_la_asistencia" });
+        }
+        if (!puedeCrearRelacionFlota(v.quien, v.perfil, elegido.empresaId)) return res.status(403).json({ error: "sin_permiso_flota" });
+      }
+
+      const cli = await db.connect();
+      try {
+        await cli.query("BEGIN");
+        const ahora = Date.now();
+        await cli.query(
+          `UPDATE asistencia_tc_vinculos SET estado = 'VINCULADO_OFICINA', motivo = NULL, tc_vehiculo_id = $3, tc_empresa_id = $4,
+                  permiso_origen = $5, validado_por = $6, validado_at_ms = $7, updated_at_ms = $7
+            WHERE assistance_id = $1 AND rol = $2`,
+          [v.id, rol, elegido.vehiculoId, elegido.empresaId, elegido.dentro ? "oficina" : "oficina_con_permiso_tc", v.quien.nombre, ahora]);
+        await auditar(cli, v.id, rol, "tc.vinculo.validado", v.quien.nombre,
+          { tcVehiculoId: elegido.vehiculoId, tcEmpresaId: elegido.empresaId, dentroDelAmbito: elegido.dentro, estadoAnterior: vin.estado },
+          v.quien.userId);
+        if (recordar) {
+          const rel = await guardarRelacionFlota(cli, Number(recordar.clienteId), elegido.empresaId, v.quien.nombre);
+          await auditar(cli, v.id, rol, "tc.flota.creada", v.quien.nombre,
+            { relacionId: rel.id, clienteId: rel.clienteId, tcEmpresaId: rel.empresaId, confirmado: true }, v.quien.userId);
+        }
+        await cli.query("COMMIT");
+      } catch (e) { await cli.query("ROLLBACK").catch(() => {}); throw e; } finally { cli.release(); }
+      res.json({ vinculos: await presentar(await leerVinculos(v.id)) });
+    } catch (e) { fallo(res, e); }
+  });
+
+  r.delete("/asistencias/:id/vinculos/:rol", async (req, res) => {
+    try {
+      const v = await visible(req, res); if (!v) return;
+      const rol = rolDe(req, res); if (!rol) return;
+      const motivo = String(req.body?.motivo ?? "").trim().slice(0, 300);
+      if (!motivo) return res.status(400).json({ error: "falta_motivo" });
+      const u = await db.query(
+        `UPDATE asistencia_tc_vinculos SET estado = 'DESCARTADO', motivo = NULL, tc_vehiculo_id = NULL, tc_empresa_id = NULL,
+                permiso_origen = NULL, validado_por = $3, validado_at_ms = $4, updated_at_ms = $4
+          WHERE assistance_id = $1 AND rol = $2 RETURNING id`, [v.id, rol, v.quien.nombre, Date.now()]);
+      if (!u.rows.length) return res.status(404).json({ error: "sin_vinculo" });
+      await auditar(db, v.id, rol, "tc.vinculo.descartado", v.quien.nombre, { motivo }, v.quien.userId);
+      res.json({ vinculos: await presentar(await leerVinculos(v.id)) });
+    } catch (e) { fallo(res, e); }
+  });
+
+  /* ── Flotas que gestiona un cliente (pantalla de administración) ─────── */
+
+  r.get("/flotas", async (req, res) => {
+    try {
+      const { quien, perfil } = await quienDe(req);
+      if (!quien.esAdminAssist || !perfil || !(perfil.superadmin || perfil.administrador)) return res.status(403).json({ error: "sin_permiso" });
+      // Solo las relaciones con empresas que este usuario puede consultar en TC.
+      const todas = (await listarRelacionesFlota()).filter((x) => puedeConsultarVehiculos(perfil, x.empresaId));
+      const emp = (await db.query(`SELECT id, nombre FROM tc_empresas WHERE id = ANY($1::uuid[])`, [todas.map((x) => x.empresaId)])).rows;
+      const cli = (await db.query(`SELECT id, name FROM connect_clients WHERE id = ANY($1::int[])`, [todas.map((x) => x.clienteId)])).rows;
+      const en = new Map(emp.map((x) => [String(x.id), x.nombre])), cn = new Map(cli.map((x) => [Number(x.id), x.name]));
+      res.json({ relaciones: todas.map((x) => ({ ...x, empresa: en.get(x.empresaId) ?? null, cliente: cn.get(x.clienteId) ?? null,
+        puedeRevocar: puedeCrearRelacionFlota(quien, perfil, x.empresaId) })) });
+    } catch (e) { fallo(res, e); }
+  });
+
+  r.delete("/flotas/:relId", async (req, res) => {
+    try {
+      const { quien, perfil } = await quienDe(req);
+      const motivo = String(req.body?.motivo ?? "").trim().slice(0, 300);
+      if (!motivo) return res.status(400).json({ error: "falta_motivo" });
+      const actual = (await listarRelacionesFlota()).find((x) => x.id === Number(req.params.relId));
+      if (!actual || !puedeConsultarVehiculos(perfil, actual.empresaId)) return res.status(404).json({ error: "no_encontrada" });
+      if (!puedeCrearRelacionFlota(quien, perfil, actual.empresaId)) return res.status(403).json({ error: "sin_permiso_flota" });
+      const cli = await db.connect();
+      try {
+        await cli.query("BEGIN");
+        const rel = await revocarRelacionFlota(cli, actual.id);
+        await auditar(cli, 0, null, "tc.flota.revocada", quien.nombre,
+          { relacionId: actual.id, clienteId: actual.clienteId, tcEmpresaId: actual.empresaId, motivo }, quien.userId);
+        await cli.query("COMMIT");
+        res.json({ relacion: rel });
+      } catch (e) { await cli.query("ROLLBACK").catch(() => {}); throw e; } finally { cli.release(); }
+    } catch (e) { fallo(res, e); }
+  });
+
+  return r;
+}
