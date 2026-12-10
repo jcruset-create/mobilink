@@ -161,10 +161,14 @@ export async function initVinculos(): Promise<void> {
  * se conservan (con RLS y sin acceso público) pero nadie las llena ni las lee.
  */
 export async function apagarVinculos(): Promise<void> {
-  await db.query(`DROP TRIGGER IF EXISTS trg_asistencia_tc_vinculos_apuntar ON roadside_assistances`);
-  await db.query(`DO $$ BEGIN
-      DROP TRIGGER IF EXISTS trg_asistencia_tc_vinculos_por_cliente ON integration_mappings;
-    EXCEPTION WHEN undefined_table THEN NULL; END $$`);
+  // Solo si existen: DROP TRIGGER bloquea la tabla en exclusiva aunque el
+  // disparador no esté, y esto corre en cada arranque con la llave apagada.
+  const vivos = (await db.query(
+    `SELECT tgname, tgrelid::regclass::text AS tabla FROM pg_trigger
+      WHERE tgname IN ('trg_asistencia_tc_vinculos_apuntar', 'trg_asistencia_tc_vinculos_por_cliente')`)).rows;
+  for (const t of vivos) {
+    await db.query(`DROP TRIGGER IF EXISTS ${t.tgname} ON ${t.tabla}`);
+  }
 }
 
 /* ── Ámbito ──────────────────────────────────────────────────────────────── */
