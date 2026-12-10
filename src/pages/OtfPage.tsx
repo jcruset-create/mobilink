@@ -1042,7 +1042,7 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
               onChange={(n, falta) => { setNeumaticos(n); setFaltaNeumaticos(falta); }}
             />
           ) : (
-            <TyreControlVehiculo plate={plate} modo="completo" />
+            <TyreControlVehiculo plate={plate} otfId={otf.id} modo="completo" />
           )}
         </div>
         {/*
