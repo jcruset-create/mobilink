@@ -9,6 +9,8 @@
  *     extracción hecha con expresiones regulares sobre los mensajes. Nunca
  *     llama a ningún proveedor.
  *   · Enlaces cortos: `GET /corto/<id>` redirige a un Google Maps largo.
+ *   · Almacén (Supabase Storage) en memoria: subir, firmar, descargar y
+ *     servir, para probar el archivado de fotos y documentos de verdad.
  *
  * SOLO PARA LOCAL O STAGING. Se arranca a mano:
  *   node scripts/alta-movil/dobles-locales.mjs            (puerto 54399)
@@ -59,6 +61,17 @@ function extraer(texto) {
   return { campos, resumen: `Extracción de prueba (doble local) sobre ${lineas.length} mensajes.` };
 }
 
+function leerBinario(req) {
+  return new Promise((ok) => {
+    const trozos = [];
+    req.on("data", (d) => trozos.push(d));
+    req.on("end", () => ok(Buffer.concat(trozos)));
+  });
+}
+
+/** Almacén en memoria: «bucket/ruta» → fichero. Se pierde al parar los dobles. */
+const almacen = new Map();
+
 function leerCuerpo(req) {
   return new Promise((ok) => {
     let b = "";
@@ -102,7 +115,37 @@ const servidor = http.createServer(async (req, res) => {
     return res.end();
   }
 
+  // ── Almacén (lo que usa supabase-js storage) ──
+  const m = url.pathname.match(/^\/storage\/v1\/object\/(sign\/|public\/|authenticated\/)?([^/]+)\/?(.*)$/);
+  if (m) {
+    const [, modo, bucket, ruta] = m;
+    const clave = `${bucket}/${decodeURIComponent(ruta)}`;
+    if (req.method === "POST" && !modo && ruta) {
+      if (almacen.has(clave) && String(req.headers["x-upsert"]) !== "true") return json(400, { statusCode: "409", error: "Duplicate", message: "The resource already exists" });
+      almacen.set(clave, { cuerpo: await leerBinario(req), tipo: String(req.headers["content-type"] ?? "application/octet-stream") });
+      return json(200, { Key: clave, Id: clave });
+    }
+    if (req.method === "POST" && modo === "sign/" && ruta) {
+      return json(200, { signedURL: `/object/sign/${bucket}/${ruta}?token=doble` });
+    }
+    if (req.method === "POST" && modo === "sign/" && !ruta) {
+      const c = JSON.parse((await leerCuerpo(req)) || "{}");
+      return json(200, (c.paths ?? []).map((p) => ({ path: p, signedURL: `/object/sign/${bucket}/${p}?token=doble`, error: null })));
+    }
+    if (req.method === "GET") {
+      const f = almacen.get(clave);
+      if (!f) return json(404, { statusCode: "404", error: "not_found", message: "Object not found" });
+      res.writeHead(200, { "content-type": f.tipo });
+      return res.end(f.cuerpo);
+    }
+    if (req.method === "DELETE") {
+      const c = JSON.parse((await leerCuerpo(req)) || "{}");
+      for (const p of c.prefixes ?? []) almacen.delete(`${bucket}/${p}`);
+      return json(200, []);
+    }
+  }
+
   json(404, { error: "ruta no simulada" });
 });
 
-servidor.listen(PUERTO, "127.0.0.1", () => console.log(`[dobles locales] http://127.0.0.1:${PUERTO} (auth, IA, enlaces cortos)`));
+servidor.listen(PUERTO, "127.0.0.1", () => console.log(`[dobles locales] http://127.0.0.1:${PUERTO} (auth, IA, enlaces cortos, almacén)`));

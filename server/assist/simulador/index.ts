@@ -89,7 +89,8 @@ export function medioSimulado(url: string, env: Env = process.env): string | nul
   } catch {
     return null;
   }
-  if (u.protocol !== "https:" || u.hostname !== base.hostname) return null;
+  // Mismo esquema y host que el Supabase configurado (en staging, https y el proyecto de pruebas).
+  if (u.protocol !== base.protocol || u.host !== base.host) return null;
   const prefijo = `/storage/v1/object/sign/${SUPABASE_ROADSIDE_BUCKET}/`;
   if (!u.pathname.startsWith(prefijo)) return null;
   const ruta = decodeURIComponent(u.pathname.slice(prefijo.length));

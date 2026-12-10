@@ -122,7 +122,12 @@ export function paginaSimulador(): string {
   var t = token();
   var $ = function (id) { return document.getElementById(id); };
   function api(ruta, cuerpo) {
-    return fetch(ruta, { method: cuerpo ? "POST" : "GET", headers: Object.assign({ Authorization: "Bearer " + t }, cuerpo ? { "Content-Type": "application/json" } : {}), body: cuerpo ? JSON.stringify(cuerpo) : undefined })
+    // Las mismas cabeceras que el panel: la sesión personal y, si la hay, la credencial del panel.
+    var cab = { Authorization: "Bearer " + t };
+    var admin = localStorage.getItem("sea-admin-token");
+    if (admin) cab["x-admin-token"] = admin;
+    if (cuerpo) cab["Content-Type"] = "application/json";
+    return fetch(ruta, { method: cuerpo ? "POST" : "GET", headers: cab, body: cuerpo ? JSON.stringify(cuerpo) : undefined })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); });
   }
   function hora(ms) { return new Date(ms).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
