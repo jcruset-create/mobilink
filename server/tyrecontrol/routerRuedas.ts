@@ -24,6 +24,7 @@ import db from "../db.ts";
 import { alcanceDePanel, contextoDeAsistencia, puedeVerAsistencia, type UsuarioPanel } from "./contextoVehiculo.ts";
 import { perfilTc, puedeConsultarVehiculos } from "./permisosVinculo.ts";
 import { leerPlanoVehiculo } from "./planoVehiculo.ts";
+import { hojaEncendida } from "./operacionesRuedas/hoja.ts";
 import { planoParaTecnico, ruedasEncendido } from "./ruedas.ts";
 import { ambitoDeClientes, dentroDelPiloto, leerVinculos, vinculoEmpresaEncendido, type FilaVinculo } from "./vinculoEmpresa.ts";
 
@@ -77,7 +78,11 @@ export function createRuedasRouter(deps: { guarda: RequestHandler; usuario: (req
           const { veh, plano } = await leerPlanoVehiculo(v.tc_vehiculo_id, true);
           return {
             ...base,
-            vehiculo: veh ? { matricula: veh.matricula, marca: veh.marca, modelo: veh.modelo, tipo: veh.tipoVehiculo } : null,
+            // F2-4 (D8): el km que tiene TC, para que la hoja avise si el que se teclea es menor. Nunca se rellena con él.
+            vehiculo: veh ? {
+              matricula: veh.matricula, marca: veh.marca, modelo: veh.modelo, tipo: veh.tipoVehiculo,
+              kmTc: veh.kmActual, kmTcActualizadoAt: veh.updatedAt,
+            } : null,
             plano,
           };
         } catch (e) {
@@ -85,8 +90,9 @@ export function createRuedasRouter(deps: { guarda: RequestHandler; usuario: (req
           return { ...base, vehiculo: null, plano: null, error: "tc_no_disponible" };
         }
       }));
-      // Las operaciones llegan con F2-2; hoy la lista va vacía para que el panel no cambie después.
-      res.json({ vehiculos, operaciones: [] });
+      // Las operaciones se leen de su propia ruta (unidad 1). `hoja`: la unidad 4
+      // está encendida (TC_RUEDAS_HOJA) y el panel puede activar las acciones.
+      res.json({ vehiculos, operaciones: [], hoja: hojaEncendida() });
     } catch (e) { fallo(res, e); }
   });
 
@@ -123,7 +129,8 @@ export function createRuedasOperadorRouter(deps: { guarda: RequestHandler }): Ro
           return { rol: v.rol, matricula: v.matricula, plano: null, error: "tc_no_disponible" };
         }
       }));
-      res.json({ vehiculos });
+      // `hoja`: la APK puede abrir la hoja (unidad 4, TC_RUEDAS_HOJA). Apagada, solo el plano.
+      res.json({ vehiculos, hoja: hojaEncendida() });
     } catch (e) { fallo(res, e); }
   });
 

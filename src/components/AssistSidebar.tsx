@@ -9,6 +9,7 @@
 
 import { useState } from "react";
 import MenuOtf, { type PestanaOtf } from "./MenuOtf";
+import EnlaceRuedasValidar from "./tyrecontrol/EnlaceRuedasValidar";
 import {
   AlertTriangle,
   Plus,
@@ -32,7 +33,7 @@ import {
 
 type Props = {
   /** Clave de la entrada activa (p. ej. "otf"). */
-  active?: "flota" | "central" | "talleres" | "proveedores" | "clientes" | "lugares" | "otf" | "vehiculo" | "panel" | "bandeja" | "calidad" | "satisfaccion" | "estadisticas";
+  active?: "flota" | "central" | "talleres" | "proveedores" | "clientes" | "lugares" | "otf" | "vehiculo" | "panel" | "bandeja" | "calidad" | "satisfaccion" | "estadisticas" | "ruedas";
   /** La pestaña de la sección OTF que está abierta, si es una pantalla de OTF. */
   otf?: PestanaOtf | null;
 };
@@ -112,6 +113,8 @@ export default function AssistSidebar({ active, otf }: Props) {
           <a href="/asistencias/bandeja" className={itemCls(active === "bandeja")}>
             <AlertTriangle className="h-4 w-4 shrink-0" /> Bandeja
           </a>
+          {/* F2-5: solo con la llave de validación y para validadores de neumáticos. */}
+          <EnlaceRuedasValidar className={itemCls(active === "ruedas")} />
           {/* Calidad va junto a la bandeja: las dos son trabajo pendiente. */}
           <a href="/asistencias/calidad" className={itemCls(active === "calidad")}>
             <Star className="h-4 w-4 shrink-0" /> Calidad
