@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, RefreshCw, Store, Plus, User, Building2, ShieldCheck } from "lucide-react";
 import { API_BASE, getAdminHeaders } from "../modules/workshopApi";
+import AsistenciasSinTaller from "../components/assist/AsistenciasSinTaller";
 
 type Taller = {
   id: number;
@@ -380,6 +381,9 @@ export default function TalleresPage() {
             ))}
           </div>
         </section>
+
+        {/* Solo administradores: el componente se oculta solo si el servidor dice 403. */}
+        <AsistenciasSinTaller />
       </main>
     </div>
   );
