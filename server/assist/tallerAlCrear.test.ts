@@ -32,6 +32,6 @@ describe("index.ts aplica la regla al crear, sin tocar lo que ya existe", () => 
     expect(cuerpo).toContain("tallerAlCrear(await getAssistPanelUser(req))");
   });
   it("solo escribe si la recién creada no tiene taller", () => {
-    expect(cuerpo).toMatch(/SET "tallerId" = \$2 WHERE id = \$1 AND "tallerId" IS NULL/);
+    expect(cuerpo).toMatch(/SET "tallerId" = \$2, "tallerOrigen" = 'alta_usuario' WHERE id = \$1 AND "tallerId" IS NULL/);
   });
 });
