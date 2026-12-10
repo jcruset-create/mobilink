@@ -98,6 +98,15 @@ select 'ffffffff-0000-4000-8000-0000000000a5', 'aaaaaaaa-0000-4000-8000-00000000
 where exists (select 1 from tc_empresas where id = 'aaaaaaaa-0000-4000-8000-000000000001')
 on conflict (id) do nothing;
 
+-- F1-1 (vínculo por empresa del vehículo): un semirremolque que SOLO está en la
+-- flota sintética. Con solicitante MOBILINK TEST queda fuera del ámbito: sirve
+-- para probar «pendiente de oficina · sin permiso» y «recordar para el cliente».
+insert into tc_vehiculos (id, empresa_id, tipo_vehiculo_id, matricula, marca, modelo, km_actual, origen_km, activo)
+select 'ffffffff-0000-4000-8000-0000000000a6', 'aaaaaaaa-0000-4000-8000-000000000001',
+       'eeeeeeee-0000-4000-8000-000000000002', 'R9000TST', 'MARCA AJENA', 'Semirremolque S9', 0, 'manual', true
+where exists (select 1 from tc_empresas where id = 'aaaaaaaa-0000-4000-8000-000000000001')
+on conflict (id) do nothing;
+
 -- ── Neumáticos montados: uno por posición en los cuatro vehículos principales ─
 -- numero_interno es único en TODA la base: prefijo TST- para no chocar nunca.
 insert into tc_neumaticos (id, empresa_id, numero_interno, numero_serie, dot, marca, modelo, medida,
