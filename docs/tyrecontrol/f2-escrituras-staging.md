@@ -56,7 +56,8 @@ integración `server/tyrecontrol/operacionesRuedas/cola.integration.test.ts`):
 - Las unidades 4 (hoja de la operación) y 5 (validación de oficina) en el
   mismo despliegue: la validación es la que deja la operación `VALIDADA` con
   `estado_sync = PENDIENTE` (llaves encendidas) o `SIMULADA` (apagadas), con
-  `estadoSyncAlValidar()` de esta unidad.
+  `estadoSyncAlValidar()` de esta unidad, y con PENDIENTE la encola en la
+  MISMA transacción (`encolarAlValidar()`): si encolar falla, no se valida.
 - Migraciones pegadas a mano en staging, en orden:
   `supabase/migrations/assist_tc_ruedas_f2_1.sql` y
   `supabase/migrations/assist_tc_ruedas_f2_6.sql` (las dos idempotentes).
@@ -110,7 +111,7 @@ printf '%s\n' "$SUPABASE_URL $VITE_SUPABASE_URL" | grep -q qhbtpebfkckzmtdcutvv 
 
 En cada caso: crear la operación en la ficha de la asistencia de prueba,
 enviarla a validar y validarla. Con las llaves del tipo encendidas la
-validación la deja `PENDIENTE` y el worker (cada minuto) la encola y la envía;
+validación la deja `PENDIENTE` y ya encolada, y el worker (cada minuto) la envía;
 si se valida con ellas apagadas queda `SIMULADA` y hay que pulsar **Encolar**
 (superadmin de TC) después de encenderlas. Anotar en `scripts/staging/REGISTRO.md`
 el id de la operación, el estado final y lo comprobado en TC.

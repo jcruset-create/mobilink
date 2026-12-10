@@ -268,8 +268,44 @@ export async function encolarOperacion(p: { opId: number; autor?: Autor; c?: Poo
 }
 
 /**
- * El enganche con la validación (unidad 5): las operaciones VALIDADAS con
- * `estado_sync = PENDIENTE` y sin fila viva en la cola se encolan. PENDIENTE
+ * El enganche con la validación (unidad 5), DENTRO de su transacción (`c`):
+ * `validarOperacion` deja `estado_sync = estadoSyncAlValidar(op)` y, si es
+ * PENDIENTE, llama aquí. Si esto lanza, la validación entera se deshace.
+ *
+ * Revalidar desde CONFLICTO: la operación ya tiene su fila en la cola, parada
+ * por el montaje (FAILED con código de conflicto). No se crea otra (el índice
+ * único no lo dejaría y sería otro envío): esa misma vuelve a empezar desde
+ * cero, y el worker repetirá TODAS las comprobaciones con TC recién leído.
+ */
+export async function encolarAlValidar(p: { op: Operacion; autor: Autor; c: PoolClient }): Promise<ResultadoEncolado | null> {
+  const { op, c } = p;
+  if (op.estado !== "VALIDADA" || op.estadoSync !== "PENDIENTE") return null;
+  if (colaRuedasEncendida()) {
+    // La suya: la enlazada o, si se perdió el enlace, la de su correlación.
+    const q = (await c.query(
+      `SELECT * FROM integration_operations
+        WHERE (id = $1 OR (operation_type = $2 AND correlation_id = $3)) AND status = 'FAILED'
+        ORDER BY (id = $1) DESC, id DESC LIMIT 1 FOR UPDATE`,
+      [op.integrationOperationId ?? 0, OPERACION_COLA[op.tipo], op.correlationId])).rows[0];
+    if (q && estadoSyncDeCola(q.status, Number(q.retry_count ?? 0), q.error_code).estado === "CONFLICTO") {
+      const ts = Date.now();
+      await c.query(
+        `UPDATE integration_operations SET status = 'RECEIVED', retry_count = 0, error_code = NULL, error_message = NULL,
+                completed_at_ms = NULL, updated_at_ms = $2 WHERE id = $1`, [q.id, ts]);
+      await c.query(`UPDATE asistencia_tc_operaciones SET sync_detalle = 'EN_COLA', integration_operation_id = $2, updated_at_ms = $3 WHERE id = $1`,
+        [op.id, q.id, ts]);
+      await registrarEvento(c, { op, autor: p.autor, evento: "cola.reencolada_revalidada", antes: "CONFLICTO", despues: "PENDIENTE",
+        integrationOperationId: Number(q.id), intento: 0, detalle: q.error_code });
+      await logCola(c, q, `Operación de ruedas ${op.id} revalidada: vuelve a la cola`, "info", "RECEIVED");
+      return { encolada: true, operationId: Number(q.id), correlationId: op.correlationId };
+    }
+  }
+  return encolarOperacion({ opId: op.id, autor: p.autor, c });
+}
+
+/**
+ * Red de seguridad del enganche con la validación (unidad 5): las operaciones
+ * VALIDADAS con `estado_sync = PENDIENTE` y sin fila viva en la cola se encolan. PENDIENTE
  * solo lo pone la validación con las llaves encendidas (`estadoSyncAlValidar`);
  * las SIMULADAS no se tocan nunca desde aquí.
  */

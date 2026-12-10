@@ -1,9 +1,9 @@
 /**
  * Fase 2 · Unidad 5 — Validación de oficina de las operaciones de ruedas.
  *
- *   validar    PENDIENTE_VALIDAR → VALIDADA (estado_sync SIMULADA)
+ *   validar    PENDIENTE_VALIDAR → VALIDADA (estado_sync PENDIENTE y en cola, o SIMULADA)
  *   rechazar   PENDIENTE_VALIDAR → RECHAZADA (motivo obligatorio, terminal)
- *   revalidar  VALIDADA en CONFLICTO → VALIDADA (SIMULADA), con la misma comprobación
+ *   revalidar  VALIDADA en CONFLICTO → VALIDADA (ídem), con la misma comprobación
  *
  * Quién: `puedeValidarEnAsistencia` (permisosRuedas.ts, D6). Lo decide el
  * router ANTES de entrar aquí; el token clásico y el administrador de Assist
@@ -25,8 +25,12 @@
  *   4. se RELEE TC: posición, testigo de montaje y neumático. Si algo cambió,
  *      vuelta a revisión (BORRADOR, aviso `montaje_cambiado`) y 409
  *      `conflicto_tc`: no se valida y hay que recomprobar antes de reenviar;
- *   5. todo bien: VALIDADA con `estado_sync = SIMULADA` (lo que #915 prevé con
- *      las escrituras apagadas). Auditoría con lo comprobado.
+ *   5. todo bien: VALIDADA con `estado_sync = estadoSyncAlValidar(op)` (cola.ts):
+ *      PENDIENTE solo con `TC_RUEDAS_COLA`, las escrituras del tipo y la
+ *      empresa en despliegue; si no, SIMULADA, como con las escrituras
+ *      apagadas. Con PENDIENTE se ENCOLA (`encolarAlValidar`) en la misma
+ *      transacción: si encolar falla, no se valida nada. Auditoría con lo
+ *      comprobado.
  *
  * Lo que cambia estado en 2 y 4 se CONFIRMA (commit) y después se responde
  * 409: la operación no se queda en un estado que ya no es verdad.
@@ -34,13 +38,13 @@
  * Dos validaciones a la vez: la segunda espera el cerrojo del vínculo y
  * encuentra la versión cambiada → 409. Solo una gana.
  *
- * ── Enganche para la cola (unidad 6) ────────────────────────────────────────
+ * ── Enganche con la cola (unidad 6) ──────────────────────────────────────
  *
- * Aquí NO se encola nada ni se escribe en TC. La unidad 6 recoge las
- * VALIDADA/SIMULADA cuando se enciendan las escrituras, o se apunta con
- * `alValidar(fn)`: `fn` se llama DENTRO de la transacción, después de dejar la
- * operación validada, con el mismo cliente; si lanza, no se valida nada.
- * Hoy no hay ningún oyente apuntado.
+ * Aquí no se escribe en TC: solo se deja la fila en la cola (paso 5), que el
+ * worker de la unidad 6 envía con sus propias comprobaciones (testigo de
+ * montaje, vínculo, rueda). `alValidar(fn)` sigue disponible para otros
+ * oyentes: `fn` se llama DENTRO de la transacción, después de encolar, con el
+ * mismo cliente; si lanza, no se valida nada.
  */
 
 import type { PoolClient } from "pg";
@@ -51,6 +55,7 @@ import {
   AVISO_VEHICULO_CAMBIADO, comprobarTestigo, esUuid, transicion, validarDatos,
   type ErrorCampo,
 } from "./dominio.ts";
+import { encolarAlValidar, estadoSyncAlValidar } from "./cola.ts";
 import { clasesDeFoto, fotosQueFaltan } from "./fotosObligatorias.ts";
 import { aOperacion, ErrorOperacion, ruedaEnTc, type Autor, type Operacion } from "./servicio.ts";
 
@@ -210,20 +215,28 @@ export async function validarOperacion(p: {
       return { ok: false, status: 409, error: "conflicto_tc", extra: { motivo, campo }, operacion: nueva };
     }
 
-    // 5. Validada. Nada se encola ni se escribe en TC (unidad 6).
+    // 5. Validada. Con la cola (unidad 6) y las escrituras del tipo encendidas
+    //    y la empresa en despliegue, PENDIENTE y a la cola en ESTA transacción;
+    //    si no, SIMULADA, como siempre. Aquí no se escribe en TC.
     const ahora = Date.now();
+    const sync = estadoSyncAlValidar(op);
     const u = await c.query(
-      `UPDATE asistencia_tc_operaciones SET estado = 'VALIDADA', estado_sync = 'SIMULADA', sync_detalle = NULL, aviso = NULL,
+      `UPDATE asistencia_tc_operaciones SET estado = 'VALIDADA', estado_sync = $6, sync_detalle = NULL, aviso = NULL,
               validado_por = $3, validado_user_id = $4, validado_at_ms = $5, motivo_rechazo = NULL,
               version = version + 1, updated_at_ms = $5
         WHERE id = $1 AND version = $2 RETURNING *`,
-      [op.id, op.version, p.autor.nombre, esUuid(p.autor.userId) ? p.autor.userId : null, ahora]);
+      [op.id, op.version, p.autor.nombre, esUuid(p.autor.userId) ? p.autor.userId : null, ahora, sync]);
     if (!u.rows.length) throw new ErrorOperacion(409, "version_obsoleta");
-    const nueva = aOperacion(u.rows[0]);
+    let nueva = aOperacion(u.rows[0]);
     await auditarOp(c, nueva, p.accion === "validar" ? "tc.rueda.validada" : "tc.rueda.revalidada", p.autor, {
-      version: nueva.version, estadoAnterior: op.estado, syncAnterior: op.estadoSync,
+      version: nueva.version, estadoAnterior: op.estado, syncAnterior: op.estadoSync, estadoSync: sync,
       comprobado: { tcVehiculoId: op.tcVehiculoId, posicionId: rueda.posicionId, montaje: rueda.montajeActualId, neumatico: rueda.neumaticoId, atMs: ahora },
     });
+    if (sync === "PENDIENTE") {
+      // Si encolar falla (lanza), la transacción entera se deshace: no queda validada.
+      await encolarAlValidar({ op: nueva, autor: p.autor, c });
+      nueva = aOperacion((await c.query(`SELECT * FROM asistencia_tc_operaciones WHERE id = $1`, [nueva.id])).rows[0]);
+    }
     for (const fn of oyentes) await fn(nueva, c);
     return { ok: true, operacion: nueva };
   });
