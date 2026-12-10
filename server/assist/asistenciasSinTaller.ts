@@ -49,6 +49,8 @@ export function clasificar(tec: number | null, fur: number | null): { clase: Cla
 
 export const ACCION_ASIGNAR = "assist.taller_asignado";
 export const ACCION_DESHACER = "assist.taller_desasignado";
+/** Origen que queda en la fila (columna de #871): la asignó una persona con esta herramienta. */
+export const ORIGEN_HERRAMIENTA = "herramienta_sin_taller";
 const MOTIVO_MIN = 5;
 const MOTIVO_MAX = 500;
 
@@ -186,7 +188,9 @@ export function routerAsistenciasSinTaller(deps: DepsSinTaller): Router {
       // Evidencias en el momento de asignar, para que la traza diga qué se vio.
       const ev = (await client.query(`SELECT * FROM (${SQL_SIN_TALLER}) s WHERE s.id = $1`, [id])).rows[0];
       const upd = await client.query(
-        `UPDATE roadside_assistances SET "tallerId" = $2 WHERE id = $1 AND "tallerId" IS NULL RETURNING id`,
+        `UPDATE roadside_assistances
+            SET "tallerId" = $2, "tallerOrigen" = '${ORIGEN_HERRAMIENTA}', "tallerRevisar" = NULL, "tallerRevisarDetalle" = NULL
+          WHERE id = $1 AND "tallerId" IS NULL RETURNING id`,
         [id, tallerId],
       );
       if (!upd.rows.length) {
@@ -247,7 +251,7 @@ export function routerAsistenciasSinTaller(deps: DepsSinTaller): Router {
       }
       const tallerId = Number(ultima.detalle?.tallerId);
       const upd = await client.query(
-        `UPDATE roadside_assistances SET "tallerId" = NULL WHERE id = $1 AND "tallerId" = $2 RETURNING id`,
+        `UPDATE roadside_assistances SET "tallerId" = NULL, "tallerOrigen" = NULL WHERE id = $1 AND "tallerId" = $2 RETURNING id`,
         [id, tallerId],
       );
       if (!upd.rows.length) {
