@@ -154,6 +154,8 @@ export type Relleno = {
   distintos: { campo: string; formulario: string; captura: string }[];
   /** Propuestas que no se han aplicado por una regla de seguridad. */
   rechazados: { campo: string; motivo: string }[];
+  /** Valor que la captura ha puesto en cada campo (para saber si alguien lo ha tocado después). */
+  puestos: Record<string, string>;
   /** De dónde salen las coordenadas puestas (si se han puesto). */
   fuenteUbicacion: string | null;
 };
@@ -170,43 +172,68 @@ export function rellenoDesdeCaptura(
   datos: Record<string, CampoBorrador>,
   telefonosOperador: string[],
   ya: ReadonlySet<string> = new Set(),
+  puestos: Readonly<Record<string, string>> = {},
 ): Relleno {
-  const r: Relleno = { cambios: {}, aplicados: [], distintos: [], rechazados: [], fuenteUbicacion: null };
+  const r: Relleno = { cambios: {}, aplicados: [], distintos: [], rechazados: [], fuenteUbicacion: null, puestos: {} };
+  // El formulario sigue con lo que puso la captura (nadie lo ha tocado) y la
+  // captura ahora dice otra cosa: es porque el operador ha decidido en el
+  // bloque de la captura (elegir, corregir). Eso manda; lo escrito a mano, no.
+  const sinTocar = (campo: string, actual: string) => puestos[campo] != null && mismoValor(campo, actual, puestos[campo]);
   const delOperador = new Set(telefonosOperador.map(normalizarTelefono));
   for (const [campo, destino] of Object.entries(AL_FORMULARIO) as [CampoCaptura, keyof RoadsideAssistanceDraft][]) {
     const c = datos[campo];
     if (!c || vacio(c.valor) || c.estado === "discrepante") continue;
     const actual = String(form[destino] ?? "");
-    if (actual.trim()) {
+    const decidido = actual.trim() !== "" && sinTocar(campo, actual) && !mismoValor(campo, actual, c.valor);
+    if (actual.trim() && !decidido) {
       if (!mismoValor(campo, actual, c.valor)) r.distintos.push({ campo, formulario: actual, captura: textoDe(campo, c.valor) });
       continue;
     }
-    if (ya.has(campo)) continue;
+    if (ya.has(campo) && !decidido) continue;
     if (campo === "conductorTelefono" && delOperador.has(normalizarTelefono(c.valor))) {
       r.rechazados.push({ campo, motivo: "Es uno de tus teléfonos de reenvío, no el del conductor." });
       continue;
     }
     (r.cambios as Record<string, unknown>)[destino] = String(c.valor);
     r.aplicados.push(campo);
+    r.puestos[campo] = String(c.valor);
   }
   const u = datos.ubicacion;
-  if (u && !vacio(u.valor) && u.estado !== "discrepante" && !ya.has("ubicacion")) {
+  if (u && !vacio(u.valor) && u.estado !== "discrepante") {
     const v = u.valor as Ubicacion;
+    const conCoords = v.lat != null && v.lng != null;
+    const coordsForm = `${form.latitude.trim()},${form.longitude.trim()}`;
     const hayCoords = form.latitude.trim() !== "" || form.longitude.trim() !== "";
+    const iguales = conCoords && hayCoords && distanciaAprox(Number(form.latitude), Number(form.longitude), v.lat as number, v.lng as number) <= 30;
+    // Las coordenadas que puso la captura siguen ahí y la captura ahora dice otras: decidió el operador.
+    const decidida = conCoords && hayCoords && !iguales && puestos.ubicacion === coordsForm;
     let aplicada = false;
-    if (v.lat != null && v.lng != null && !hayCoords) {
+    if (conCoords && (decidida || (!hayCoords && !ya.has("ubicacion")))) {
+      r.puestos.ubicacion = `${v.lat},${v.lng}`;
       r.cambios.latitude = String(v.lat);
       r.cambios.longitude = String(v.lng);
       r.fuenteUbicacion = NOMBRE_FUENTE_UBICACION[v.fuente ?? ""] ?? "captura de WhatsApp";
       aplicada = true;
-    } else if (v.lat != null && v.lng != null && hayCoords) {
+    } else if (conCoords && hayCoords && !iguales) {
       r.distintos.push({ campo: "ubicacion", formulario: `${form.latitude}, ${form.longitude}`, captura: textoDe("ubicacion", v) });
     }
-    if (v.direccion && !form.address.trim()) { r.cambios.address = v.direccion; aplicada = true; }
-    if (v.enlace && !form.googleMapsUrl.trim()) { r.cambios.googleMapsUrl = v.enlace; aplicada = true; }
+    const direccionSinTocar = decidida && puestos["ubicacion.direccion"] != null && form.address.trim() === puestos["ubicacion.direccion"];
+    if (v.direccion && ((!form.address.trim() && !ya.has("ubicacion")) || direccionSinTocar)) {
+      r.cambios.address = v.direccion; r.puestos["ubicacion.direccion"] = v.direccion; aplicada = true;
+    }
+    if (v.enlace && !form.googleMapsUrl.trim() && !ya.has("ubicacion")) { r.cambios.googleMapsUrl = v.enlace; aplicada = true; }
     if (aplicada) r.aplicados.push("ubicacion");
   }
   return r;
+}
+
+/** Distancia aproximada en metros (suficiente para «es el mismo punto»). */
+function distanciaAprox(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  if (![lat1, lng1, lat2, lng2].every(Number.isFinite)) return Infinity;
+  const k = 111_320;
+  const dy = (lat2 - lat1) * k;
+  const dx = (lng2 - lng1) * k * Math.cos(((lat1 + lat2) / 2) * Math.PI / 180);
+  return Math.hypot(dx, dy);
 }
 
 /** Discrepancias críticas sin resolver (bloquean «Crear asistencia»). */

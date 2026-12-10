@@ -48,15 +48,18 @@ function MensajeOriginal({ sids, mensajes }: { sids: string[]; mensajes: Mensaje
 }
 
 function FilaCampo({ campo, dato, c }: { campo: string; dato: CampoBorrador; c: CapturaAlta }) {
-  const [abierto, setAbierto] = useState(dato.estado === "discrepante");
+  // Sin tocar: abierto si hay discrepancia (también si aparece al reanalizar
+  // con la fila ya en pantalla). En cuanto la persona lo pliega o despliega, manda ella.
+  const [abiertoManual, setAbierto] = useState<boolean | null>(null);
   const [corrigiendo, setCorrigiendo] = useState(false);
   const [texto, setTexto] = useState("");
   const critico = CRITICOS.has(campo) || dato.revisionObligatoria;
   const discrepante = dato.estado === "discrepante";
+  const abierto = abiertoManual ?? discrepante;
 
   return (
     <li className={`rounded-lg border px-2 py-1.5 ${discrepante && critico ? "border-red-500/50 bg-red-500/5" : "border-slate-700 bg-slate-900/60"}`} data-campo={campo}>
-      <button type="button" className="flex w-full min-h-9 items-center justify-between gap-2 text-left" onClick={() => setAbierto((x) => !x)}>
+      <button type="button" className="flex w-full min-h-9 items-center justify-between gap-2 text-left" onClick={() => setAbierto(!abierto)}>
         <span className="min-w-0">
           <span className="block text-[11px] font-bold text-slate-400">{ETIQUETAS[campo] ?? campo}</span>
           <span className="block truncate text-sm font-semibold text-slate-100">{textoDe(campo, dato.valor)}</span>

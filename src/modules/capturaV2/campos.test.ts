@@ -74,3 +74,36 @@ describe("captura → formulario", () => {
     expect(seguimientoPideConfirmacion({ ...f, sendTrackingWhatsapp: false }, new Set(["conductorTelefono"]), null)).toBe(false);
   });
 });
+
+describe("rellenoDesdeCaptura · decisiones en el bloque de la captura", () => {
+  const VACIO2 = { ...VACIO };
+  const conf = (valor: unknown) => ({ valor, estado: "confirmado" as const, origen: "manual" as const, evidencia: [] as string[], actualizadoAtMs: 1 });
+
+  it("si el formulario sigue con lo que puso la captura, la elección del operador lo actualiza", () => {
+    const r = rellenoDesdeCaptura({ ...VACIO2, plate: "5555BCD" }, { plate: conf("7777XYZ") }, [], new Set(["plate"]), { plate: "5555BCD" });
+    expect(r.cambios.plate).toBe("7777XYZ");
+    expect(r.puestos.plate).toBe("7777XYZ");
+    expect(r.distintos).toEqual([]);
+  });
+
+  it("lo escrito a mano no se pisa nunca", () => {
+    const r = rellenoDesdeCaptura({ ...VACIO2, plate: "1111AAA" }, { plate: conf("7777XYZ") }, [], new Set(["plate"]), { plate: "5555BCD" });
+    expect(r.cambios.plate).toBeUndefined();
+    expect(r.distintos.map((d) => d.campo)).toEqual(["plate"]);
+  });
+
+  it("el teléfono del operador tampoco entra por esta vía", () => {
+    const r = rellenoDesdeCaptura({ ...VACIO2, customerPhone: "+34622999888" }, { conductorTelefono: conf("+34611223344") }, ["+34611223344"], new Set(["conductorTelefono"]), { conductorTelefono: "+34622999888" });
+    expect(r.cambios.customerPhone).toBeUndefined();
+    expect(r.rechazados).toHaveLength(1);
+  });
+
+  it("coordenadas: se actualizan si nadie las ha tocado; si se tocaron, se enseña la diferencia", () => {
+    const u = conf({ lat: 40.4168, lng: -3.7038, direccion: "Madrid", fuente: "whatsapp_gps" });
+    const sin = rellenoDesdeCaptura({ ...VACIO2, latitude: "41.1", longitude: "1.2" }, { ubicacion: u }, [], new Set(["ubicacion"]), { ubicacion: "41.1,1.2" });
+    expect(sin.cambios.latitude).toBe("40.4168");
+    const tocadas = rellenoDesdeCaptura({ ...VACIO2, latitude: "41.15", longitude: "1.2" }, { ubicacion: u }, [], new Set(["ubicacion"]), { ubicacion: "41.1,1.2" });
+    expect(tocadas.cambios.latitude).toBeUndefined();
+    expect(tocadas.distintos.map((d) => d.campo)).toEqual(["ubicacion"]);
+  });
+});

@@ -6,7 +6,8 @@
  * a Safari: nunca hace falta recargar ni empezar otra captura.
  */
 
-import { CircleDot, FileText, Image as ImageIcon, MapPin, MessageCircle, Mic, Pause, Play, RotateCcw, Sparkles, WifiOff } from "lucide-react";
+import { useState } from "react";
+import { CircleDot, Copy, FileText, Image as ImageIcon, MapPin, MessageCircle, Mic, Pause, Play, RotateCcw, Sparkles, WifiOff } from "lucide-react";
 
 import type { CapturaAlta } from "../../modules/capturaV2/useCapturaAlta";
 import { enlaceWhatsapp } from "../../modules/capturaV2/useCapturaAlta";
@@ -57,11 +58,7 @@ export function BloqueCaptura({ c }: { c: CapturaAlta }) {
         </div>
       )}
 
-      {sinTelefono && (
-        <p className="mt-2 text-xs text-slate-400">
-          Para capturar necesitas un teléfono de reenvío verificado: manda «MOBILINK VERIFICAR» y el código desde tu WhatsApp. Mientras, puedes rellenar el alta a mano.
-        </p>
-      )}
+      {sinTelefono && <RegistroTelefono c={c} wa={wa} />}
 
       {cap && (
         <div className="mt-2 grid grid-cols-4 gap-1.5 text-center text-xs" data-testid="contadores-captura">
@@ -134,5 +131,68 @@ export function BloqueCaptura({ c }: { c: CapturaAlta }) {
         )}
       </div>
     </section>
+  );
+}
+
+/**
+ * Alta del WhatsApp del operador. El sistema no manda nada: enseña el texto
+ * «MOBILINK VERIFICAR 123456» para que la persona lo envíe DESDE ese teléfono.
+ * El código solo vive en pantalla; si se pierde, se pide otro.
+ */
+function RegistroTelefono({ c, wa }: { c: CapturaAlta; wa: string | null }) {
+  const [telefono, setTelefono] = useState("");
+  const [mensaje, setMensaje] = useState<{ texto: string; caducaAtMs: number | null } | null>(null);
+  const [copiado, setCopiado] = useState(false);
+  const pendiente = c.telefonos.find((t) => t.estado === "pendiente");
+
+  async function pedir() {
+    const r = await c.registrarTelefono(telefono.trim()).catch(() => null);
+    if (r) { setMensaje({ texto: r.mensaje, caducaAtMs: r.caducaAtMs }); setCopiado(false); }
+  }
+  async function copiar() {
+    if (!mensaje) return;
+    try { await navigator.clipboard.writeText(mensaje.texto); setCopiado(true); } catch { setCopiado(false); }
+  }
+
+  return (
+    <div className="mt-2 space-y-2 rounded-lg border border-slate-700 bg-slate-800/60 p-2" data-testid="registro-telefono">
+      <p className="text-xs text-slate-300">
+        Para capturar, registra el WhatsApp desde el que vas a reenviar. Mientras, puedes rellenar el alta a mano.
+      </p>
+      {!mensaje && (
+        <div className="flex gap-2">
+          <input
+            type="tel" inputMode="tel" autoComplete="tel" placeholder={pendiente ? pendiente.telefono : "+34 600 000 000"}
+            value={telefono} onChange={(e) => setTelefono(e.target.value)}
+            className="min-h-11 min-w-0 flex-1 rounded-lg border border-slate-600 bg-slate-950 px-3 text-base text-white"
+            data-testid="telefono-reenvio"
+          />
+          <button type="button" className={`${BOTON} border-emerald-500/50 bg-emerald-600 text-white`} disabled={c.ocupado || telefono.replace(/\D/g, "").length < 9} onClick={() => void pedir()} data-testid="pedir-codigo">
+            Pedir código
+          </button>
+        </div>
+      )}
+      {mensaje && (
+        <div className="space-y-2" data-testid="codigo-verificacion">
+          <p className="text-xs text-slate-300">Manda este mensaje <b>desde ese teléfono</b> por WhatsApp a Mobilink. Nada se envía solo.</p>
+          <div className="select-all rounded-lg border border-emerald-500/40 bg-slate-950 px-3 py-2 text-center font-mono text-base font-bold text-emerald-300">{mensaje.texto}</div>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" className={`${BOTON} border-slate-600 bg-slate-800 text-slate-200`} onClick={() => void copiar()} data-testid="copiar-codigo">
+              <Copy className="h-4 w-4" /> {copiado ? "Copiado" : "Copiar"}
+            </button>
+            {wa && (
+              <a href={wa} target="_blank" rel="noopener noreferrer" className={`${BOTON} border-emerald-500/40 bg-emerald-500/10 text-emerald-300`}>
+                <MessageCircle className="h-4 w-4" /> Abrir WhatsApp
+              </a>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-400">
+            {mensaje.caducaAtMs ? `Caduca a las ${new Date(mensaje.caducaAtMs).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })}. ` : ""}
+            Esta pantalla se actualiza sola cuando llegue.{" "}
+            <button type="button" className="font-bold text-sky-300 underline" onClick={() => setMensaje(null)}>Pedir otro</button>
+          </p>
+        </div>
+      )}
+    </div>
   );
 }

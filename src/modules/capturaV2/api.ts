@@ -102,7 +102,7 @@ export type EstadoCapturaV2 =
   | { activa: false }
   | { activa: true; sesionPersonal: boolean; supervisor: boolean; margenMs: number; inactividadMs: number; numeroWhatsapp: string | null };
 
-export type TelefonoReenvio = { id: number; telefono: string; etiqueta: string | null; estado: "pendiente" | "verificado" | "revocado" };
+export type TelefonoReenvio = { id: number; telefono: string; etiqueta: string | null; estado: "pendiente" | "verificado" | "revocado"; codigoCaducaAtMs?: number | null };
 
 export type Accion =
   | { accion: "escribir"; valor: unknown }

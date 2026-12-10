@@ -888,23 +888,26 @@ export default function RoadsideAssistanceView({
   const tecladoAbierto = useTecladoAbierto(modoMovil);
   const [masDatos, setMasDatos] = useState(false);
   const [aplicadosCaptura, setAplicadosCaptura] = useState<string[]>(() => altaMovilGuardada?.aplicados ?? []);
+  const [puestosCaptura, setPuestosCaptura] = useState<Record<string, string>>(() => altaMovilGuardada?.puestos ?? {});
   const [seguimientoConfirmadoPara, setSeguimientoConfirmadoPara] = useState<string | null>(() => altaMovilGuardada?.seguimientoConfirmadoPara ?? null);
   const draftRef = useRef(draft);
   const aplicadosRef = useRef(aplicadosCaptura);
+  const puestosRef = useRef(puestosCaptura);
   useEffect(() => {
     draftRef.current = draft;
     aplicadosRef.current = aplicadosCaptura;
-  }, [draft, aplicadosCaptura]);
+    puestosRef.current = puestosCaptura;
+  }, [draft, aplicadosCaptura, puestosCaptura]);
 
   // Se guarda en este dispositivo mientras se escribe (se recupera al reabrir Safari).
   const { guardar: guardarAltaMovil } = capturaAlta;
   useEffect(() => {
     if (!modoMovil) return;
     const t = window.setTimeout(() => guardarAltaMovil({
-      form: draft, aplicados: aplicadosCaptura, fuenteUbicacion: fuenteUbicacion.alta, seguimientoConfirmadoPara,
+      form: draft, aplicados: aplicadosCaptura, puestos: puestosCaptura, fuenteUbicacion: fuenteUbicacion.alta, seguimientoConfirmadoPara,
     }), 400);
     return () => window.clearTimeout(t);
-  }, [modoMovil, draft, aplicadosCaptura, fuenteUbicacion.alta, seguimientoConfirmadoPara, guardarAltaMovil]);
+  }, [modoMovil, draft, aplicadosCaptura, puestosCaptura, fuenteUbicacion.alta, seguimientoConfirmadoPara, guardarAltaMovil]);
 
   // Lo que llega de la captura rellena lo vacío (nunca pisa lo escrito).
   const datosCaptura = capturaAlta.detalle?.borrador.estado === "abierto" ? capturaAlta.detalle.borrador.datos : null;
@@ -914,7 +917,7 @@ export default function RoadsideAssistanceView({
   useEffect(() => {
     if (!datosCaptura || revisionCaptura == null) return;
     const ya = new Set(aplicadosRef.current);
-    const r = rellenoDesdeCaptura(draftRef.current, datosCaptura, telefonosOperadorClave ? telefonosOperadorClave.split(",") : [], ya);
+    const r = rellenoDesdeCaptura(draftRef.current, datosCaptura, telefonosOperadorClave ? telefonosOperadorClave.split(",") : [], ya, puestosRef.current);
     // Lo que el formulario no tiene (neumático, carga, ADR…) se añade a las observaciones, una vez.
     const lineas: string[] = [];
     for (const [campo, dato] of Object.entries(datosCaptura)) {
@@ -929,6 +932,7 @@ export default function RoadsideAssistanceView({
       ...(lineas.length ? { notes: [prev.notes.trim(), ...lineas].filter(Boolean).join("\n") } : {}),
     }));
     setAplicadosCaptura((prev) => [...new Set([...prev, ...r.aplicados])]);
+    setPuestosCaptura((prev) => ({ ...prev, ...r.puestos }));
     if (r.fuenteUbicacion) setFuenteUbicacion((f) => ({ ...f, alta: r.fuenteUbicacion }));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- solo cuando cambia el borrador (revisión)
   }, [revisionCaptura, telefonosOperadorClave]);
@@ -941,7 +945,7 @@ export default function RoadsideAssistanceView({
   }, [borradorConvertido, terminarCaptura]);
 
   const distintosCaptura = datosCaptura
-    ? rellenoDesdeCaptura(draft, datosCaptura, telefonosOperador, new Set(aplicadosCaptura)).distintos
+    ? rellenoDesdeCaptura(draft, datosCaptura, telefonosOperador, new Set(aplicadosCaptura), puestosCaptura).distintos
     : [];
   const bloqueosCaptura = datosCaptura ? bloqueantes(datosCaptura) : [];
   const confirmarSeguimiento = modoMovil && seguimientoPideConfirmacion(draft, new Set(aplicadosCaptura), seguimientoConfirmadoPara);
@@ -1437,6 +1441,7 @@ export default function RoadsideAssistanceView({
       if (modoMovil) {
         capturaAlta.terminado();
         setAplicadosCaptura([]);
+        setPuestosCaptura({});
         setSeguimientoConfirmadoPara(null);
         setFuenteUbicacion((f) => ({ ...f, alta: null }));
       }

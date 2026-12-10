@@ -38,6 +38,8 @@ export type Guardado = {
   sesionId: number | null;
   form: RoadsideAssistanceDraft | null;
   aplicados: string[];
+  /** Valor que la captura puso en cada campo del formulario. */
+  puestos?: Record<string, string>;
   fuenteUbicacion: string | null;
   seguimientoConfirmadoPara: string | null;
   guardadoAtMs: number;
@@ -225,6 +227,7 @@ export function useCapturaAlta(activo: boolean, conAltaSegura: boolean) {
         sesionId: sesionRef.current,
         form: prev?.form ?? null,
         aplicados: prev?.aplicados ?? [],
+        puestos: prev?.puestos ?? {},
         fuenteUbicacion: prev?.fuenteUbicacion ?? null,
         seguimientoConfirmadoPara: prev?.seguimientoConfirmadoPara ?? null,
         ...parcial,
@@ -248,6 +251,20 @@ export function useCapturaAlta(activo: boolean, conAltaSegura: boolean) {
       setOcupado(false);
     }
   }, [refrescar]);
+
+  /**
+   * Alta de un teléfono de reenvío. Devuelve el texto que hay que mandar DESDE
+   * ese teléfono («MOBILINK VERIFICAR 123456»); el sistema no envía nada. El
+   * código no se guarda en el navegador: si se pierde, se pide otro.
+   */
+  const registrarTelefono = useCallback(async (telefono: string) => {
+    let r: { mensaje: string; caducaAtMs: number | null } | null = null;
+    await accion(async () => {
+      const x = await capturaV2Api.altaTelefono(telefono, "Mi WhatsApp");
+      r = { mensaje: x.mensajeVerificacion, caducaAtMs: x.telefono.codigoCaducaAtMs ?? null };
+    });
+    return r as { mensaje: string; caducaAtMs: number | null } | null;
+  }, [accion]);
 
   /** Empezar: crea el borrador (si no hay) y abre la captura. */
   const empezar = useCallback(() => accion(async () => {
@@ -358,6 +375,7 @@ export function useCapturaAlta(activo: boolean, conAltaSegura: boolean) {
     borradorId,
     guardar,
     refrescar,
+    registrarTelefono,
     empezar,
     pausar,
     reanudar,

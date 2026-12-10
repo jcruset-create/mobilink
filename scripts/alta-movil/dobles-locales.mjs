@@ -73,7 +73,7 @@ const servidor = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/auth/v1/user") {
     const token = String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
-    if (!/^operador-\d+$/.test(token)) return json(401, { msg: "token no válido (doble local)" });
+    if (!/^operador-[a-z0-9-]{1,60}$/.test(token)) return json(401, { msg: "token no válido (doble local)" });
     return json(200, { id: uuidDe(token), aud: "authenticated", email: `${token}@prueba.invalid`, app_metadata: {}, user_metadata: {} });
   }
 
