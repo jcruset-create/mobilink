@@ -137,6 +137,13 @@ export async function avisosDe(c: Consultor, asistenciaId: number): Promise<Fila
   return r.rows.map(fila);
 }
 
+/** Los avisos de varias asistencias de una vez (la lista del panel). */
+export async function avisosDeVarias(c: Consultor, ids: number[]): Promise<FilaAviso[]> {
+  if (!ids.length) return [];
+  const r = await c.query(`SELECT * FROM assist_notificaciones WHERE "asistenciaId" = ANY($1::int[]) ORDER BY id`, [ids]);
+  return r.rows.map(fila);
+}
+
 export async function porId(c: Consultor, id: number): Promise<FilaAviso | null> {
   const r = await c.query(`SELECT * FROM assist_notificaciones WHERE id = $1`, [id]);
   return r.rows[0] ? fila(r.rows[0]) : null;

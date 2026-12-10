@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 
 import { belongsToWorkshop } from "./assignmentMutations";
+import { AVISOS_PANEL } from "./avisosWhatsapp/activo";
+import { textoEnvioLegado } from "./avisosWhatsapp/estados";
 import {
   createRoadsideAssistanceInBackend,
   createRoadsideVehicleInBackend,
@@ -241,7 +243,9 @@ export function useRoadside({
         const result = await sendRoadsideTrackingWhatsappInBackend(created.id);
         assistanceToStore = result.assistance;
         appendLog(
-          `WhatsApp seguimiento enviado a ${created.customerPhone}: ${
+          AVISOS_PANEL
+          ? textoEnvioLegado(result.aviso, created.customerPhone, created.plate || created.customerName || created.id)
+          : `WhatsApp seguimiento enviado a ${created.customerPhone}: ${
             created.plate || created.customerName || created.id
           }.`
         );
@@ -298,7 +302,9 @@ export function useRoadside({
         const result = await sendRoadsideTrackingWhatsappInBackend(updated.id);
         updated = result.assistance;
         appendLog(
-          `WhatsApp seguimiento enviado a ${updated.customerPhone}: ${
+          AVISOS_PANEL
+          ? textoEnvioLegado(result.aviso, updated.customerPhone, updated.plate || updated.customerName || updated.id)
+          : `WhatsApp seguimiento enviado a ${updated.customerPhone}: ${
             updated.plate || updated.customerName || updated.id
           }.`
         );
@@ -333,7 +339,9 @@ export function useRoadside({
     );
 
     appendLog(
-      `WhatsApp seguimiento enviado a ${assistance.customerPhone}: ${
+      AVISOS_PANEL
+          ? textoEnvioLegado(result.aviso, assistance.customerPhone, assistance.plate || assistance.customerName || assistance.id)
+          : `WhatsApp seguimiento enviado a ${assistance.customerPhone}: ${
         assistance.plate || assistance.customerName || assistance.id
       }.`
     );
@@ -357,7 +365,9 @@ export function useRoadside({
         const result = await sendRoadsideTrackingWhatsappInBackend(updated.id);
         updated = result.assistance;
         appendLog(
-          `WhatsApp seguimiento enviado a ${updated.customerPhone}: ${
+          AVISOS_PANEL
+          ? textoEnvioLegado(result.aviso, updated.customerPhone, updated.plate || updated.customerName || updated.id)
+          : `WhatsApp seguimiento enviado a ${updated.customerPhone}: ${
             updated.plate || updated.customerName || updated.id
           }.`
         );
