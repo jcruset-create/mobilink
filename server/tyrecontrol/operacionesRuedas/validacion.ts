@@ -51,6 +51,7 @@ import {
   AVISO_VEHICULO_CAMBIADO, comprobarTestigo, esUuid, transicion, validarDatos,
   type ErrorCampo, type TipoOperacion,
 } from "./dominio.ts";
+import { clasesDeFoto, fotosQueFaltan } from "./fotosObligatorias.ts";
 import { aOperacion, ErrorOperacion, ruedaEnTc, type Autor, type Operacion } from "./servicio.ts";
 
 type Ejecutor = Pick<PoolClient, "query">;
@@ -62,34 +63,16 @@ const VINCULADO = ["VINCULADO_AUTO", "VINCULADO_OFICINA"];
 
 /* ── Fotos obligatorias ──────────────────────────────────────────────────── */
 
-/**
- * Fotos mínimas por tipo (diseño §6.3):
- *   reparación   antes y después;
- *   sustitución  antes, DOT del que sale, DOT/serie del que entra y después;
- *   desmontaje   antes y profundímetro.
- * `tc_km` (cuadro, D8) y `tc_dano` nunca son obligatorias.
+/*
+ * La regla es UNA, la de `fotosObligatorias.ts`, la misma con la que la hoja
+ * deja (o no) enviar a validar: tabla de `shared/hojaRuedas.ts` (reparación
+ * antes y después; sustitución antes, DOT del que sale, DOT/serie del que
+ * entra y después; desmontaje antes y profundímetro; `tc_km` y `tc_dano` nunca
+ * obligatorias) y filtro por `clientOpId`, papel y empresa de TC.
  */
-export const FOTOS_OBLIGATORIAS: Record<TipoOperacion, readonly string[]> = {
-  REPARACION: ["tc_antes", "tc_despues"],
-  SUSTITUCION: ["tc_antes", "tc_dot", "tc_serie", "tc_despues"],
-  DESMONTAJE: ["tc_antes", "tc_profundimetro"],
-};
-
-export function fotosQueFaltan(tipo: TipoOperacion, presentes: Iterable<string>): string[] {
-  const hay = new Set(presentes);
-  return FOTOS_OBLIGATORIAS[tipo].filter((k) => !hay.has(k));
-}
-
-/** Clases de foto de la operación (de su rol y asistencia). Sin tabla de evidencias = ninguna. */
-export async function clasesDeFoto(op: Pick<Operacion, "assistanceId" | "clientOpId" | "rol">, c: Ejecutor = db): Promise<string[]> {
-  const r = await c.query(
-    `SELECT DISTINCT kind FROM asistencia_tc_evidencias WHERE assistance_id = $1 AND client_op_id = $2 AND rol = $3`,
-    [op.assistanceId, op.clientOpId, op.rol]).catch((e) => {
-    if ((e as { code?: string })?.code === "42P01") return { rows: [] as { kind: string }[] };
-    throw e;
-  });
-  return r.rows.map((x) => String(x.kind));
-}
+export {
+  clasesDeFoto, clasesDeFotoPorOperacion as fotosPorOperacion, FOTOS_OBLIGATORIAS, fotosQueFaltan,
+} from "./fotosObligatorias.ts";
 
 /* ── Bloqueos ────────────────────────────────────────────────────────────── */
 
@@ -329,21 +312,6 @@ export async function candidatasBandeja(filtro: FiltroBandeja, c: Ejecutor = db)
       matricula: (x.rol === "remolque" ? x.a_plate_remolque : x.a_plate) ?? null,
     },
   }));
-}
-
-/** Clases de foto por client_op_id, para una página de la bandeja. */
-export async function fotosPorOperacion(ops: Pick<Operacion, "assistanceId" | "clientOpId" | "rol">[], c: Ejecutor = db): Promise<Map<string, string[]>> {
-  const m = new Map<string, string[]>();
-  if (!ops.length) return m;
-  const r = await c.query(
-    `SELECT client_op_id::text AS op, assistance_id, rol, array_agg(DISTINCT kind) AS kinds FROM asistencia_tc_evidencias
-      WHERE client_op_id = ANY($1::uuid[]) GROUP BY client_op_id, assistance_id, rol`, [ops.map((o) => o.clientOpId)])
-    .catch((e) => { if ((e as { code?: string })?.code === "42P01") return { rows: [] }; throw e; });
-  for (const f of r.rows) {
-    const op = ops.find((o) => o.clientOpId === f.op && o.assistanceId === Number(f.assistance_id) && o.rol === f.rol);
-    if (op) m.set(op.clientOpId, f.kinds ?? []);
-  }
-  return m;
 }
 
 /* ── Historial ───────────────────────────────────────────────────────────── */

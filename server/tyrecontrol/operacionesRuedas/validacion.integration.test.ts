@@ -392,8 +392,35 @@ describe.skipIf(!RUN)("F2 · unidad 5 · validación de oficina", () => {
       // Una foto de OTRO rol con el mismo clientOpId no cuenta.
       await ponerFotos({ ...op, rol: "remolque" }, ["tc_despues"]);
       expect((await validar(op, VAL)).status).toBe(422);
+      // Ni una de OTRA empresa de TC (vehículo de antes de un cambio de vínculo): el mismo filtro que la hoja.
+      await ponerFotos({ ...op, tcEmpresaId: E2 }, ["tc_despues"]);
+      expect((await validar(op, VAL)).status).toBe(422);
       await ponerFotos(op, ["tc_despues"]);
       expect((await validar(op, VAL)).status).toBe(200);
+    });
+
+    it("la hoja (al enviar) y la validación (al validar y en la bandeja) aplican LA MISMA regla de fotos", async () => {
+      const { comprobarFotos } = await import("./hoja.ts");
+      const FO = await import("./fotosObligatorias.ts");
+      expect(SV.FOTOS_OBLIGATORIAS).toBe(FO.FOTOS_OBLIGATORIAS);
+      expect(SV.fotosQueFaltan).toBe(FO.fotosQueFaltan);
+      expect(SV.clasesDeFoto).toBe(FO.clasesDeFoto);
+      expect(SV.fotosPorOperacion).toBe(FO.clasesDeFotoPorOperacion);
+      const rep = await pendiente(A, "tractora", "E7_DER", { fotos: ["tc_antes"] });
+      await ponerFotos({ ...rep, tcEmpresaId: E2 }, ["tc_despues"]);
+      await ponerFotos({ ...rep, rol: "remolque" }, ["tc_despues"]);
+      const operacion = (await db.query(`SELECT * FROM asistencia_tc_operaciones WHERE id = $1`, [rep.id])).rows[0];
+      const { aOperacion } = await import("./servicio.ts");
+      const o = aOperacion(operacion);
+      const deLaHoja = (await comprobarFotos(o, db)).map((e) => e.campo.replace(/^fotos\./, ""));
+      const r = await validar(rep, VAL);
+      expect(r.status).toBe(422);
+      expect(r.body.errores[0].faltan).toEqual(deLaHoja);
+      expect(deLaHoja).toEqual(["tc_despues"]);
+      const det = await api(ruta(A, `/${rep.id}/validacion`), VAL);
+      expect(det.body.fotos.faltan).toEqual(deLaHoja);
+      const b = await api(`${BANDEJA}?estado=PENDIENTE_VALIDAR&porPagina=100`, VAL);
+      expect(b.body.data.find((x: Json) => x.operacion.id === rep.id)?.fotos.faltan).toEqual(deLaHoja);
     });
 
     it("destino por confirmar (D3)", async () => {
