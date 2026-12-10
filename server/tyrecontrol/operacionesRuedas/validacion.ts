@@ -49,7 +49,7 @@ import db from "../../db.ts";
 import { auditar, type FilaVinculo } from "../vinculoEmpresa.ts";
 import {
   AVISO_VEHICULO_CAMBIADO, comprobarTestigo, esUuid, transicion, validarDatos,
-  type ErrorCampo, type TipoOperacion,
+  type ErrorCampo,
 } from "./dominio.ts";
 import { clasesDeFoto, fotosQueFaltan } from "./fotosObligatorias.ts";
 import { aOperacion, ErrorOperacion, ruedaEnTc, type Autor, type Operacion } from "./servicio.ts";
