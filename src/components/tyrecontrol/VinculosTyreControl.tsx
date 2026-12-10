@@ -7,7 +7,8 @@
  *
  * Lo que enseña lo decide el servidor con los permisos de quien mira
  * (server/tyrecontrol/routerVinculos.ts): aquí no se filtra nada. Si las rutas
- * no existen (llave TC_VINCULO_EMPRESA apagada), el bloque no se pinta.
+ * no existen (llave TC_VINCULO_EMPRESA apagada), el bloque no se pinta; tampoco
+ * si la asistencia queda fuera del piloto (`fueraDePiloto`, TC_VINCULO_CLIENTES).
  */
 import { useEffect, useState } from "react";
 
@@ -59,7 +60,11 @@ export default function VinculosTyreControl(p: { assistanceId: number }) {
     llamar(`/asistencias/${p.assistanceId}/vinculos`)
       .then(async (r) => (r.ok ? await r.json() : null))
       .catch(() => null)
-      .then((x) => { if (vivo) { setVinculos(x ? x.vinculos ?? [] : null); setClientes(x?.clientes ?? []); } });
+      .then((x) => {
+        if (!vivo) return;
+        const ver = x && !x.fueraDePiloto;
+        setVinculos(ver ? x.vinculos ?? [] : null); setClientes(ver ? x.clientes ?? [] : []);
+      });
     return () => { vivo = false; };
   }, [p.assistanceId]);
 
@@ -74,7 +79,7 @@ export default function VinculosTyreControl(p: { assistanceId: number }) {
     setAbierto(null); setConfirmar(null); setDescartando(null);
     setAviso("La matrícula ha cambiado mientras la revisabas. No se ha aplicado nada: revisa el vínculo de nuevo.");
     const r = await llamar(`/asistencias/${p.assistanceId}/vinculos`);
-    if (r.ok) setVinculos((await r.json()).vinculos);
+    if (r.ok) { const x = await r.json(); setVinculos(x.fueraDePiloto ? null : x.vinculos); }
   };
   const vincular = async (rol: Vinculo["rol"], cand: Candidato, recordar?: { clienteId: number }) => {
     setError(""); setAviso("");
@@ -84,7 +89,8 @@ export default function VinculosTyreControl(p: { assistanceId: number }) {
         ...(recordar ? { recordar: { ...recordar, confirmar: true, alcance: "flota_completa" } } : {}),
       }),
     });
-    if (r.status === 409 && (await r.clone().json().catch(() => null))?.error === "matricula_cambiada") { await cambiada(); return; }
+    const err409 = r.status === 409 ? (await r.clone().json().catch(() => null))?.error : null;
+    if (err409 === "matricula_cambiada" || err409 === "fuera_de_piloto") { await cambiada(); return; }
     if (!r.ok) { setError(r.status === 403 ? "No tienes permiso para autorizar esta flota." : "No se ha podido vincular."); return; }
     setVinculos((await r.json()).vinculos); setAbierto(null); setConfirmar(null);
   };
