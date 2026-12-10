@@ -190,7 +190,7 @@ describe.skipIf(!RUN)("Central → Assist: inyección completa", () => {
     expect(ra.notes).toContain("Solicitante: email laura@flota.test · obs. avisar al llegar");
     expect(ra.notes).toContain("SLA: 45 min");
     // El taller propio lo decide el disparador del taller automático, no la inyección.
-    expect(ra.tallerOrigen).toBeNull();
+    expect(ra.tallerOrigen ?? null).toBeNull(); // la columna solo existe si otro test inicializó el taller automático
     expect(ra.tallerId).toBeNull();
     const ev = await db.query(`SELECT note FROM roadside_assistance_events WHERE "assistanceId" = $1`, [ra.id]);
     expect(ev.rows.map((r) => r.note)).toContain("Creada vía Mobilink Connect Pro");
