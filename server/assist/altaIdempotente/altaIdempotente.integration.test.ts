@@ -29,7 +29,18 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 
 import express from "express";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+/*
+ * Aquí solo se cuentan los avisos encolados, no se procesan. Sin esto, cada
+ * alta en modo simulado disparaba una vuelta de la cola GLOBAL de avisos y se
+ * llevaba por delante los de las pruebas de A1 que corrían a la vez en la
+ * misma base (fallos intermitentes de la suite completa).
+ */
+vi.mock("../notificaciones/worker.ts", async (original) => ({
+  ...(await original<typeof import("../notificaciones/worker.ts")>()),
+  procesarAhora: () => {},
+}));
 
 import {
   crearAsistenciaSegura, descartarPendiente, leerPendiente, revisarPendiente,

@@ -46,6 +46,8 @@ const MIN = 60_000;
 /* ── Dobles ──────────────────────────────────────────────────────────── */
 
 let adjuntoFalla = false;
+
+let iaFalla = false;
 let borrados: string[] = [];
 let extraccion: Record<string, unknown> = { campos: {} };
 let extracciones = 0;
@@ -61,7 +63,7 @@ function dobles() {
     firmar: async (filas) => filas,
     alGuardarFichero: async () => {},
     transcribir: () => {},
-    extraer: async () => { extracciones++; return extraccion; },
+    extraer: async () => { extracciones++; if (iaFalla) throw new Error("IA caída (prueba)"); return extraccion; },
     // Sin red: solo se «expande» el enlace corto de la prueba.
     expandirEnlace: async (url) => {
       if (url.endsWith("/C3bCorto")) return "https://www.google.com/maps/place/A-2/@40.512340,-3.401230,17z";
@@ -621,6 +623,33 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
       .rejects.toMatchObject({ codigo: "GPS_SIN_CONFIRMAR" });
     await v2.borradores.cambiarCampos(a, b.id, r, [{ campo: "ubicacion", accion: { accion: "escribir", valor: { lat: 40.1, lng: -3.1, fuente: "gps_operador", junto: true } } }]);
     expect((await v2.borradores.borradorPropio(db, a, b.id)).datos!.ubicacion).toMatchObject({ estado: "confirmado", valor: { fuente: "gps_operador" } });
+  });
+
+  it("si la IA falla, la ubicación por GPS se aplica igual y el análisis queda como error, repetible", async () => {
+    const a = operador("iacaida", 901);
+    const T = Date.now();
+    const tel = await telefonoVerificado(a, T);
+    const b = await v2.borradores.crearBorrador(a, T);
+    await v2.capturas.iniciarCaptura(a, b.id, {}, T + 10);
+    await entra(tel, T + 100, { Body: "Matrícula 1234 ABC" });
+    await entra(tel, T + 200, { Latitude: "41.1234", Longitude: "1.2345", Address: "AP-7 km 245" });
+    iaFalla = true;
+    try {
+      const id = (await v2.analisis.pedirAnalisis(a, b.id, Date.now(), false)).id;
+      await v2.analisis.ejecutarAnalisis(a, id);
+      const d = (await v2.borradores.borradorPropio(db, a, b.id)).datos!;
+      expect(d.ubicacion).toMatchObject({ valor: { lat: 41.1234, lng: 1.2345, fuente: "whatsapp_gps" } });
+      expect(d.plate).toBeUndefined(); // lo que necesita IA no se inventa
+      const fila = (await db.query(`SELECT estado, error FROM assist_captura_analisis WHERE id = $1`, [id])).rows[0];
+      expect(fila.estado).toBe("error");
+      expect(fila.error).toMatch(/IA no disponible.*ubicacion/);
+    } finally {
+      iaFalla = false;
+    }
+    // Repetir con la IA de vuelta completa lo demás.
+    extraccion = { campos: { plate: { valor: "1234ABC", evidencia: ["M1"], tipo: "literal" } } };
+    await v2.analisis.ejecutarAnalisis(a, (await v2.analisis.pedirAnalisis(a, b.id, Date.now(), false)).id);
+    expect((await v2.borradores.borradorPropio(db, a, b.id)).datos!.plate).toMatchObject({ valor: "1234ABC" });
   });
 
   it("guardas: protegen capturas v2 activas, pausadas, cerradas y vinculadas, también con el interruptor apagado", async () => {

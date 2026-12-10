@@ -335,8 +335,17 @@ export async function ejecutarAnalisis(op: Operador, analisisId: number): Promis
     const mensajes = await mensajesDelBorrador(a.borradorId);
     const enlaces = await expandirEnlacesCortos(mensajes);
     const ctx = contextoDeMensajes(mensajes);
-    const salida = await dependencias().extraer({ system: promptSistema(telefonos), text: ctx.texto, images: ctx.imagenes });
-    const { propuestas, descartados } = validarExtraccion(salida, ctx.ids, telefonos, analisisId);
+    // Si la IA falla (caída, cupo, staging sin salida), lo que no la necesita
+    // —ubicación por GPS o coordenadas escritas, número de cita— se aplica
+    // igual; el análisis queda como «error» para poder repetirlo.
+    let salida: Awaited<ReturnType<ReturnType<typeof dependencias>["extraer"]>> | null = null;
+    let errorIA: string | null = null;
+    try {
+      salida = await dependencias().extraer({ system: promptSistema(telefonos), text: ctx.texto, images: ctx.imagenes });
+    } catch (e) {
+      errorIA = motivo(e).slice(0, 300);
+    }
+    const { propuestas, descartados } = salida ? validarExtraccion(salida, ctx.ids, telefonos, analisisId) : { propuestas: {}, descartados: [] };
     const deterministas = propuestasDeterministas(mensajes, enlaces);
     await enTransaccion(async (c) => {
       const b = (await c.query(`SELECT * FROM assist_borradores_alta WHERE id = $1 FOR UPDATE`, [a.borradorId])).rows[0];
@@ -350,8 +359,14 @@ export async function ejecutarAnalisis(op: Operador, analisisId: number): Promis
         await c.query(`UPDATE assist_borradores_alta SET datos = $2, revision = revision + 1, "actualizadoAtMs" = $3 WHERE id = $1`, [b.id, JSON.stringify(datos), ahoraMs]);
       }
       await c.query(
-        `UPDATE assist_captura_analisis SET estado = 'hecho', resultado = $2, "terminadoAtMs" = $3 WHERE id = $1`,
-        [analisisId, JSON.stringify({ resumen: typeof salida?.resumen === "string" ? salida.resumen.slice(0, 1000) : null, cambiados, descartados }), ahoraMs],
+        `UPDATE assist_captura_analisis SET estado = $4, resultado = $2, error = $5, "terminadoAtMs" = $3 WHERE id = $1`,
+        [
+          analisisId,
+          JSON.stringify({ resumen: typeof salida?.resumen === "string" ? salida.resumen.slice(0, 1000) : null, cambiados, descartados }),
+          ahoraMs,
+          errorIA ? "error" : "hecho",
+          errorIA ? `IA no disponible (${errorIA}). Se ha aplicado lo que no la necesita${cambiados.length ? `: ${cambiados.join(", ")}` : ""}.` : null,
+        ],
       );
       await apuntar(c, { usuario: op.usuario, ambito: op.ambito, accion: "analisis_hecho", recurso: "borrador", recursoId: b.id, detalle: { analisisId, cambiados, descartados: descartados.length } });
     });
