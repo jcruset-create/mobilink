@@ -37,7 +37,7 @@ const URL_ESTADO = `https://${HOST}/api/whatsapp/status`;
 const VARIABLES = [
   "ASSIST_WHATSAPP_MODO", "ASSIST_WHATSAPP_TELEFONOS_PRUEBA", "ASSIST_WHATSAPP_MAX_HORA",
   "ASSIST_WHATSAPP_CADUCIDAD_MIN", "TWILIO_ROADSIDE_CONTENT_SID", "TWILIO_TEMPLATE_ASIGNADA", "TWILIO_TEMPLATE_EN_CAMINO",
-  "TWILIO_AUTH_TOKEN", "PUBLIC_APP_URL",
+  "TWILIO_AUTH_TOKEN", "PUBLIC_APP_URL", "TWILIO_TEMPLATE_FINALIZADA",
 ] as const;
 const antes: Record<string, string | undefined> = {};
 
@@ -88,7 +88,6 @@ describe.skipIf(!RUN)("Avisos de WhatsApp de Assist (outbox)", () => {
 
   beforeEach(async () => {
     await calma().catch(() => {});
-    recuperacion.olvidarPendientesEnMemoria();
     await db.query(`TRUNCATE assist_notificaciones, assist_notificacion_eventos RESTART IDENTITY`);
     llamadas = [];
     respuesta = async () => ({ tipo: "aceptado", sid: `SM${Date.now()}${Math.random().toString(36).slice(2)}`, estadoTwilio: "queued" });
@@ -373,30 +372,121 @@ describe.skipIf(!RUN)("Avisos de WhatsApp de Assist (outbox)", () => {
     expect(fin.rows[0]).toEqual({ aplicado: true, estadoDespues: "reencolada" });
   });
 
-  it("si ni el fallo se puede guardar, se queda en memoria y se recupera cuando vuelve la base", async () => {
+  it("si ni el fallo se puede guardar, encolarAvisoEstado devuelve failed: no queda nada solo en memoria", async () => {
     const asis = await crearAsistencia();
     await db.query(`ALTER TABLE assist_notificaciones RENAME TO assist_notificaciones_fuera`);
     await db.query(`ALTER TABLE assist_notificacion_eventos RENAME TO assist_notificacion_eventos_fuera`);
+    let r;
     try {
-      await avisos.encolarAvisoEstado(asis, "asignada", undefined, URL_ESTADO);
-      expect(recuperacion.pendientesEnMemoria()).toBe(1);
+      r = await avisos.encolarAvisoEstado(asis, "asignada", undefined, URL_ESTADO);
     } finally {
       await db.query(`ALTER TABLE assist_notificaciones_fuera RENAME TO assist_notificaciones`);
       await db.query(`ALTER TABLE assist_notificacion_eventos_fuera RENAME TO assist_notificacion_eventos`);
     }
+    expect(r.status).toBe("failed");
+  });
+
+  /* ── Cambio de estado y aviso en una transacción ───────────────────── */
+
+  const actualizarA = (id: number, estado: string) => (c: any) =>
+    c.query(`UPDATE roadside_assistances SET status = $2, "updatedAtMs" = $3 WHERE id = $1 RETURNING *`, [id, estado, Date.now()]);
+  const estadoDe = async (id: number) =>
+    (await db.query(`SELECT status, "reportToken" FROM roadside_assistances WHERE id = $1`, [id])).rows[0];
+
+  it("cambio de estado con aviso: los dos se guardan juntos y el aviso sale una vez", async () => {
+    const asis = await crearAsistencia();
+    const r = await avisos.cambiarEstadoConAviso(actualizarA(asis.id, "asignada"), () => ({ estado: "asignada" }), URL_ESTADO);
+    expect(r.rows[0].status).toBe("asignada");
+    // La llamada de después (la de siempre en index.ts) encuentra el aviso ya creado.
+    const otra = await avisos.encolarAvisoEstado(r.rows[0], "asignada", undefined, URL_ESTADO);
+    expect(otra.aviso?.nuevo).toBe(false);
+    await calma();
+    const lista = await repo.avisosDe(db, asis.id);
+    expect(lista).toHaveLength(1);
+    expect(lista[0].estado).toBe("simulada");
+  });
+
+  it("si la condición de la ruta no pide aviso, solo cambia el estado", async () => {
+    const asis = await crearAsistencia();
+    await avisos.cambiarEstadoConAviso(actualizarA(asis.id, "asignada"), () => null, URL_ESTADO);
+    expect((await estadoDe(asis.id)).status).toBe("asignada");
+    expect(await repo.avisosDe(db, asis.id)).toHaveLength(0);
+  });
+
+  it("si encolar falla dentro de la transacción, el estado cambia y el fallo queda guardado en ella; el worker lo reencola", async () => {
+    const asis = await crearAsistencia();
+    // Una plantilla que revienta al encolar: el aviso se deshace (savepoint), el estado no.
+    await db.query(`ALTER TABLE assist_notificaciones RENAME TO assist_notificaciones_fuera`);
+    try {
+      await avisos.cambiarEstadoConAviso(actualizarA(asis.id, "asignada"), () => ({ estado: "asignada" }), URL_ESTADO);
+    } finally {
+      await db.query(`ALTER TABLE assist_notificaciones_fuera RENAME TO assist_notificaciones`);
+    }
+    expect((await estadoDe(asis.id)).status).toBe("asignada");
+    const ev = await db.query(`SELECT detalle FROM assist_notificacion_eventos WHERE tipo = 'encolado_fallido' AND aplicado = false`);
+    expect(ev.rowCount).toBe(1);
     await calma();
     await calma();
-    expect(recuperacion.pendientesEnMemoria()).toBe(0);
     expect(await repo.avisosDe(db, asis.id)).toHaveLength(1);
+  });
+
+  it("si ni el fallo se puede guardar, la transacción entera falla y el estado NO cambia", async () => {
+    const asis = await crearAsistencia();
+    await db.query(`ALTER TABLE assist_notificaciones RENAME TO assist_notificaciones_fuera`);
+    await db.query(`ALTER TABLE assist_notificacion_eventos RENAME TO assist_notificacion_eventos_fuera`);
+    let error: unknown = null;
+    try {
+      await avisos.cambiarEstadoConAviso(actualizarA(asis.id, "asignada"), () => ({ estado: "asignada" }), URL_ESTADO);
+    } catch (e) {
+      error = e;
+    } finally {
+      await db.query(`ALTER TABLE assist_notificaciones_fuera RENAME TO assist_notificaciones`);
+      await db.query(`ALTER TABLE assist_notificacion_eventos_fuera RENAME TO assist_notificacion_eventos`);
+    }
+    expect(error).not.toBeNull();
+    expect((await estadoDe(asis.id)).status).not.toBe("asignada");
+  });
+
+  it("una caída a mitad (antes del COMMIT) no deja estado sin aviso: no queda ninguno de los dos", async () => {
+    const asis = await crearAsistencia();
+    await expect(avisos.cambiarEstadoConAviso(actualizarA(asis.id, "asignada"), () => {
+      throw new Error("proceso interrumpido");
+    }, URL_ESTADO)).rejects.toThrow("proceso interrumpido");
+    expect((await estadoDe(asis.id)).status).not.toBe("asignada");
+    expect(await repo.avisosDe(db, asis.id)).toHaveLength(0);
+  });
+
+  it("al finalizar, el token del informe se genera en la misma transacción y el aviso lleva su enlace", async () => {
+    process.env.TWILIO_TEMPLATE_FINALIZADA = `HX${"f".repeat(32)}`;
+    const asis = await crearAsistencia();
+    const r = await avisos.cambiarEstadoConAviso(actualizarA(asis.id, "finalizada"),
+      (f) => (f.reportToken ? { estado: "finalizada" } : null), URL_ESTADO);
+    const token = r.rows[0].reportToken;
+    expect(token).toBeTruthy();
+    expect((await estadoDe(asis.id)).reportToken).toBe(token);
+    const [a] = await repo.avisosDe(db, asis.id);
+    expect(Object.values(a.variables)).toContain(`https://${HOST}/informe/${token}`);
+    delete process.env.TWILIO_TEMPLATE_FINALIZADA;
+  });
+
+  it("en modo legado cambiarEstadoConAviso es el UPDATE de siempre, con el pool y sin aviso", async () => {
+    delete process.env.ASSIST_WHATSAPP_MODO;
+    const asis = await crearAsistencia();
+    let recibido: unknown = null;
+    await avisos.cambiarEstadoConAviso(async (c) => { recibido = c; return actualizarA(asis.id, "asignada")(c); },
+      () => ({ estado: "asignada" }), URL_ESTADO);
+    expect(recibido).toBe(db);
+    expect((await estadoDe(asis.id)).status).toBe("asignada");
+    expect((await db.query(`SELECT count(*)::int n FROM assist_notificaciones`)).rows[0].n).toBe(0);
   });
 
   it("un fallo de encolado en simulado no se convierte en envío real al pasar a real; uno viejo caduca", async () => {
     const asis = await crearAsistencia();
     const base = { asistenciaId: asis.id, tipo: "asignada" as const, clave: `asignada:${asis.id}`,
       urls: { seguimiento: null, informe: null }, urlEstado: URL_ESTADO, error: "x" };
-    await recuperacion.guardarFalloDeEncolado({ ...base, modo: "simulado", atMs: Date.now() });
+    await recuperacion.guardarFalloDeEncolado(db, { ...base, modo: "simulado", atMs: Date.now() });
     const otra = await crearAsistencia();
-    await recuperacion.guardarFalloDeEncolado({ ...base, asistenciaId: otra.id, clave: `asignada:${otra.id}`, modo: "real", atMs: Date.now() - 3_600_000 });
+    await recuperacion.guardarFalloDeEncolado(db, { ...base, asistenciaId: otra.id, clave: `asignada:${otra.id}`, modo: "real", atMs: Date.now() - 3_600_000 });
     process.env.ASSIST_WHATSAPP_MODO = "real";
     process.env.ASSIST_WHATSAPP_TELEFONOS_PRUEBA = "todos";
     await calma();
