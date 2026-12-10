@@ -98,6 +98,7 @@ import SubcontratacionExterna from "./SubcontratacionExterna";
 import TimelineAsistencia from "./TimelineAsistencia";
 import DatosConductor from "./driver/DatosConductor";
 import VinculosTyreControl from "./tyrecontrol/VinculosTyreControl";
+import RuedasTyreControl from "./tyrecontrol/RuedasTyreControl";
 import { DRIVER_UI } from "../modules/driver/activo";
 import MovimientosFurgonetaModal from "./MovimientosFurgonetaModal";
 import KilometrosDelRastro from "./KilometrosDelRastro";
@@ -4070,6 +4071,12 @@ export default function RoadsideAssistanceView({
                 {editingAssistance && (editingAssistance.plate || editingAssistance.plateRemolque) && (
                   <div className="md:col-span-2">
                     <VinculosTyreControl assistanceId={editingAssistance.id} />
+                  </div>
+                )}
+                {/* F2-1: plano real de ruedas de los vehículos vinculados. Solo con TC_RUEDAS=1 (si no, la ruta da 404 y no se pinta). */}
+                {editingAssistance && (editingAssistance.plate || editingAssistance.plateRemolque) && (
+                  <div className="md:col-span-2">
+                    <RuedasTyreControl assistanceId={editingAssistance.id} />
                   </div>
                 )}
 
