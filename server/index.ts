@@ -201,11 +201,16 @@ import { createHistorialAsistenciasRouter } from "./tyrecontrol/routerHistorialA
 import { historialAsistenciasEncendido, initHistorialAsistencias, usuarioConPanelTc } from "./tyrecontrol/historialAsistencias.ts";
 import { apagarVinculos, arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
 import { initRuedas } from "./tyrecontrol/operacionesRuedas/esquema.ts";
+import { initColaRuedas } from "./tyrecontrol/operacionesRuedas/esquemaCola.ts";
+import { arrancarColaRuedas } from "./tyrecontrol/operacionesRuedas/cola.ts";
 import { montarOperacionesRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
+import { montarValidacionRuedas, validacionEncendida } from "./tyrecontrol/operacionesRuedas/routerValidacion.ts";
+import { initPoliticaFacturacion } from "./tyrecontrol/operacionesRuedas/facturacionTc.ts";
+import { montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
+import { montarHojaRuedas } from "./tyrecontrol/operacionesRuedas/hoja.ts";
 import { almacenSupabase as almacenEvidenciasTc, asegurarBucketUnaVez, evidenciasEncendidas, initEvidencias } from "./tyrecontrol/evidenciasTc.ts";
 import { asignarValidadorNeumaticos, initPermisosRuedas } from "./tyrecontrol/permisosRuedas.ts";
 import { createEvidenciasRouter } from "./tyrecontrol/routerEvidencias.ts";
-import { montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
 import { createPresenciaRouter } from "./tyrecontrol/presencia/router.ts";
 import { createSateliteRouter } from "./tyrecontrol/satelite/router.ts";
@@ -24744,7 +24749,25 @@ if (vinculoEmpresaEncendido()) {
   app.use("/api/tyrecontrol", createVinculosRouter({ guarda: requireSupervisorRole, usuario: getAssistPanelUser }));
   // Fase 2 · unidad 1: operaciones de ruedas. Exige además TC_RUEDAS_OPERACIONES=1.
   montarOperacionesRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser });
+  // Fase 2 · unidad 5: validación de oficina y bandeja. Exige además
+  // TC_RUEDAS_OPERACIONES=1, TC_RUEDAS_EVIDENCIAS=1 y TC_RUEDAS_VALIDACION=1.
+  montarValidacionRuedas(app, {
+    guarda: requireSupervisorRole, usuario: getAssistPanelUser,
+    // Lo mismo que exige PATCH /api/assist-panel-users para conceder el permiso de validador.
+    esAdminPanel: async (req) => {
+      const u = await getAssistPanelUser(req).catch(() => null);
+      return u ? u.esAdmin === true : (await getRoleFromRequestAsync(req)) === "admin";
+    },
+  });
 }
+// Fase 2 · F2-1: plano real de ruedas de los vehículos vinculados (solo lectura).
+// Solo con TC_VINCULO_EMPRESA=1 y TC_RUEDAS=1; apagadas, estas rutas no existen.
+montarPlanoRuedas(app, { guardaPanel: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
+// Fase 2 · F2-4: hoja de reparación / sustitución / desmontaje (fotos obligatorias
+// al enviar a validar, stock de la empresa del vehículo y rutas del técnico).
+// Solo con TC_RUEDAS_HOJA=1 además de TC_VINCULO_EMPRESA, TC_RUEDAS,
+// TC_RUEDAS_OPERACIONES y TC_RUEDAS_EVIDENCIAS; apagada, las rutas no existen.
+montarHojaRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
 // Fase 2 · F2-2: evidencias de neumáticos en un bucket PRIVADO con URL firmada
 // tras comprobar permisos (tyrecontrol/routerEvidencias.ts). Solo con
 // TC_RUEDAS_EVIDENCIAS=1 y TC_VINCULO_EMPRESA=1; apagadas, las rutas no existen.
@@ -24756,9 +24779,6 @@ if (evidenciasEncendidas()) {
     almacen: almacenEvidenciasTc,
   }));
 }
-// Fase 2 · F2-1: plano real de ruedas de los vehículos vinculados (solo lectura).
-// Solo con TC_VINCULO_EMPRESA=1 y TC_RUEDAS=1; apagadas, estas rutas no existen.
-montarPlanoRuedas(app, { guardaPanel: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
 app.use("/api/tyrecontrol", createTyreControlRouter(requireSupervisorRole, getAssistPanelUser));
 mountCorreo(app, requireSupervisorRole);
 app.use("/api/excepciones", createExcepcionesRouter(requireSupervisorRole));
@@ -25075,6 +25095,8 @@ initDb()
     if (vinculoEmpresaEncendido()) {
       await initVinculos(); arrancarColaVinculos(); await initRuedas();
       if (historialAsistenciasEncendido()) await initHistorialAsistencias();
+      // Fase 2 · unidad 6: cola de operaciones de ruedas. Solo con TC_RUEDAS_COLA=1 (y las de la unidad 1).
+      await initColaRuedas(); arrancarColaRuedas();
     }
     else await apagarVinculos();
   }))
@@ -25082,6 +25104,8 @@ initDb()
   // assist_panel_users) y evidencias en el bucket privado. Solo con las llaves.
   .then(() => prepararEsquema("Permisos y evidencias de ruedas TC", async () => {
     if (vinculoEmpresaEncendido()) await initPermisosRuedas();
+    // F2-5: política de facturación por empresa de TC (D10). Solo con la llave de validación.
+    if (validacionEncendida()) await initPoliticaFacturacion();
     if (evidenciasEncendidas()) {
       await initEvidencias();
       void asegurarBucketUnaVez(await almacenEvidenciasTc())

@@ -34,6 +34,84 @@ export function escrituraHabilitada(): boolean {
   return String(process.env.TYRE_CONTROL_WRITE_ENABLED ?? "").toLowerCase() === "true";
 }
 
+/* ── Fase 2 · unidad 6: dos cerrojos más para escribir ───────────────────── */
+
+/** Referencia del proyecto de Supabase de PRODUCCIÓN (Assist y TyreControl). */
+export const REF_PRODUCCION_TC = "qhbtpebfkckzmtdcutvv";
+
+/**
+ * `TC_ESCRITURA_EMPRESAS=<uuid,uuid…>`: lista blanca de empresas de TC en las
+ * que el conector deja escribir. `null` = la variable no está (comportamiento
+ * de antes: el conector no filtra por empresa). Puesta pero vacía = ninguna.
+ */
+export function empresasEscrituraAutorizadas(env: Record<string, string | undefined> = process.env): string[] | null {
+  const v = env.TC_ESCRITURA_EMPRESAS;
+  if (v == null) return null;
+  return String(v).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
+/**
+ * ¿El entorno al que apunta el conector NO es producción? Falla CERRADO: sin
+ * URL, con una URL que no se entiende o con la de producción en cualquiera de
+ * las variables de Supabase, no se escribe. No hay forma de saltárselo por
+ * configuración: escribir en producción exigirá un cambio de código revisado.
+ */
+export function entornoEscrituraPermitido(env: Record<string, string | undefined> = process.env):
+  { ok: true } | { ok: false; codigo: "tc_entorno_produccion" | "tc_entorno_desconocido" } {
+  const candidatas = [env.SUPABASE_URL, env.VITE_SUPABASE_URL].filter((x) => x != null && String(x).trim() !== "");
+  if (candidatas.some((u) => String(u).toLowerCase().includes(REF_PRODUCCION_TC))) return { ok: false, codigo: "tc_entorno_produccion" };
+  const url = String(env.SUPABASE_URL ?? "").trim();
+  if (!url) return { ok: false, codigo: "tc_entorno_desconocido" };
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (!host) return { ok: false, codigo: "tc_entorno_desconocido" };
+  } catch {
+    return { ok: false, codigo: "tc_entorno_desconocido" };
+  }
+  return { ok: true };
+}
+
+export type ContextoEscritura = { empresaId?: string | null };
+
+/**
+ * La puerta por la que pasa TODA escritura del conector. `null` = adelante;
+ * si no, el motivo (nunca reintentable: son decisiones, no fallos).
+ *   1. `TYRE_CONTROL_WRITE_ENABLED` (el cerrojo de siempre).
+ *   2. El entorno no es producción (falla cerrado).
+ *   3. Con `TC_ESCRITURA_EMPRESAS` puesta, la empresa de la operación está en ella.
+ */
+export function puertaEscritura(operacion: OperacionTc, contexto: ContextoEscritura = {}):
+  { codigo: string; mensaje: string } | null {
+  if (!escribe(operacion)) return null;
+  if (!escrituraHabilitada()) {
+    return { codigo: "tc_write_disabled", mensaje: "La escritura en TyreControl está desactivada (TYRE_CONTROL_WRITE_ENABLED)" };
+  }
+  const entorno = entornoEscrituraPermitido();
+  if (!entorno.ok) {
+    return {
+      codigo: (entorno as { codigo: string }).codigo,
+      mensaje: "El conector no escribe: la URL de TyreControl es la de producción o no se reconoce",
+    };
+  }
+  const lista = empresasEscrituraAutorizadas();
+  if (lista && !(contexto.empresaId && lista.includes(String(contexto.empresaId).toLowerCase()))) {
+    return { codigo: "empresa_no_autorizada", mensaje: "La empresa de la operación no está en TC_ESCRITURA_EMPRESAS" };
+  }
+  return null;
+}
+
+/**
+ * El cliente de TC para una ESCRITURA que no es un RPC suelto (la reparación
+ * en sitio de Fase 0 abre una incidencia antes de resolverla). Pasa por la
+ * misma puerta que `llamarRpc`: si no se puede escribir, no hay cliente.
+ */
+export async function clienteEscrituraTc(operacion: OperacionTc, contexto: ContextoEscritura = {}):
+  Promise<{ ok: true; cliente: SupabaseClient } | { ok: false; codigo: string; mensaje: string }> {
+  const cerrada = puertaEscritura(operacion, contexto);
+  if (cerrada) return { ok: false, ...cerrada };
+  return { ok: true, cliente: await clienteTyreControl() };
+}
+
 function normalizar(e: any): { codigo: string; mensaje: string } {
   const mensaje = String(e?.message ?? e ?? "Error desconocido");
   if (e?.codigo) return { codigo: String(e.codigo), mensaje };
@@ -57,13 +135,10 @@ export async function llamarRpc<T = unknown>(
   operacion: OperacionTc,
   rpc: string,
   argumentos: Record<string, unknown> = {},
+  contexto: ContextoEscritura = {},
 ): Promise<ResultadoRpc<T>> {
-  if (escribe(operacion) && !escrituraHabilitada()) {
-    return {
-      ok: false, codigo: "tc_write_disabled", reintentable: false,
-      mensaje: "La escritura en TyreControl está desactivada (TYRE_CONTROL_WRITE_ENABLED)",
-    };
-  }
+  const cerrada = puertaEscritura(operacion, contexto);
+  if (cerrada) return { ok: false, ...cerrada, reintentable: false };
 
   const intentar = async (cliente: SupabaseClient) => cliente.rpc(rpc, argumentos);
 

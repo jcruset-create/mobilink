@@ -65,6 +65,13 @@ export type PlanReparacion = {
 export type OpcionesEjecucion = {
   alCrearIncidencia?: (incidenciaId: string) => Promise<void>;
   intentoPrevioIncierto?: boolean;
+  /**
+   * Fase 2 · unidad 6: el cliente con el que se ESCRIBE. La cola de ruedas
+   * pasa el del conector (`clienteEscrituraTc`), que antes comprueba la
+   * puerta de escritura (llave, entorno y lista blanca de empresas). Sin él,
+   * el de siempre.
+   */
+  clienteEscritura?: () => Promise<Awaited<ReturnType<typeof clienteTyreControl>>>;
 };
 
 export type Desenlace =
@@ -145,7 +152,7 @@ export async function buscarEvidencia(incidenciaId: string): Promise<string | nu
  * para esto y la APK lo hace igual.
  */
 async function repararEnSitio(p: PlanReparacion, situacion: Situacion, o: OpcionesEjecucion = {}): Promise<Desenlace> {
-  const cliente = await clienteTyreControl();
+  const cliente = await (o.clienteEscritura ?? clienteTyreControl)();
   const accion = accionEnSitio(p.tipo);
   const problema = problemaEnSitio(p.tipo);
   if (!accion || !problema) {
@@ -232,7 +239,7 @@ async function repararEnTaller(p: PlanReparacion, neumaticoId: string, o: Opcion
               "registrarse. Compruébalo en la ficha del neumático antes de reintentar.",
     };
   }
-  const cliente = await clienteTyreControl();
+  const cliente = await (o.clienteEscritura ?? clienteTyreControl)();
   const { data, error } = await cliente.rpc("tc_registrar_reparacion", {
     p_neumatico: neumaticoId,
     p_tipo_reparacion: p.tipo,
