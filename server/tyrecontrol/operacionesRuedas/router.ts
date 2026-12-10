@@ -19,6 +19,10 @@
  *
  * Quien usa el panel actúa como «oficina» en la máquina de estados.
  *
+ * Piloto (`TC_VINCULO_CLIENTES`, #913): con una asistencia fuera del piloto,
+ * la lista va vacía con `fueraDePiloto: true`, una operación concreta da 404 y
+ * lo que cambia algo, 409 `fuera_de_piloto`; ninguno lleva datos de TC.
+ *
  * Con las llaves encendidas, montar el router apunta además el oyente de D4
  * (`revisarPorCambioDeVehiculo`) en los cambios de vehículo de los vínculos.
  */
@@ -28,7 +32,7 @@ import { json, Router, type Express, type Request, type Response } from "express
 import db from "../../db.ts";
 import { accesoAsistencia, rolRestringido, type AsistenciaVisible, type DepsAcceso } from "../accesoAsistencia.ts";
 import { alcanceDePanel, contextoDeAsistencia, puedeVerAsistencia } from "../contextoVehiculo.ts";
-import { alCambiarVehiculo, ambitoDeClientes } from "../vinculoEmpresa.ts";
+import { alCambiarVehiculo, ambitoDeClientes, dentroDelPiloto } from "../vinculoEmpresa.ts";
 import { convertirMarcasFase0, type AccesoConversion } from "./conversionFase0.ts";
 import { ruedasOperacionesEncendido } from "./esquema.ts";
 import { puedeConvertirMarcas } from "./permisoConversion.ts";
@@ -60,11 +64,18 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
       !rolRestringido({ tc_empresa_id: x.tc_empresa_id ?? x.tcEmpresaId ?? null }, ambito, v.perfil);
   }
   const autorDe = (v: AsistenciaVisible): Autor => ({ nombre: v.quien.nombre, userId: v.quien.userId });
+  /** Lo que cambia algo, fuera del piloto: 409 sin más. Devuelve true si ha respondido. */
+  const rechazarFuera = (v: AsistenciaVisible, res: Response): boolean => {
+    if (!v.fueraDePiloto) return false;
+    res.status(409).json({ error: "fuera_de_piloto" });
+    return true;
+  };
   const opIdDe = (req: Request) => Number(req.params.opId);
 
   r.get("/asistencias/:id/ruedas/operaciones", ...g, async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
+      if (v.fueraDePiloto) return res.json({ fueraDePiloto: true, operaciones: [] });
       const ve = await filtroDe(v);
       res.json({ operaciones: (await listarOperaciones(v.id)).filter((o) => ve(o)) });
     } catch (e) { fallo(res, e); }
@@ -73,6 +84,7 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
   r.get("/asistencias/:id/ruedas/operaciones/:opId", ...g, async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
+      if (v.fueraDePiloto) return res.status(404).json({ error: "operacion_no_encontrada" });
       const ve = await filtroDe(v);
       const op = await leerOperacion(v.id, opIdDe(req));
       if (!op || !ve(op)) return res.status(404).json({ error: "operacion_no_encontrada" });
@@ -83,6 +95,7 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
   r.post("/asistencias/:id/ruedas/operaciones", ...g, async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
+      if (rechazarFuera(v, res)) return;
       const ve = await filtroDe(v);
       const { operacion, creada } = await crearOperacion({
         assistanceId: v.id, autor: autorDe(v), origen: "panel", cuerpo: req.body ?? {}, rolVisible: (vin) => ve(vin),
@@ -94,6 +107,7 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
   r.patch("/asistencias/:id/ruedas/operaciones/:opId", ...g, async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
+      if (rechazarFuera(v, res)) return;
       const ve = await filtroDe(v);
       const operacion = await editarOperacion({
         assistanceId: v.id, opId: opIdDe(req), autor: autorDe(v), actor: "oficina", cuerpo: req.body ?? {},
@@ -106,6 +120,7 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
   r.post("/asistencias/:id/ruedas/operaciones/:opId/recomprobar", ...g, async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
+      if (rechazarFuera(v, res)) return;
       const ve = await filtroDe(v);
       const operacion = await recomprobarOperacion({
         assistanceId: v.id, opId: opIdDe(req), autor: autorDe(v), actor: "oficina", version: req.body?.version,
@@ -118,6 +133,7 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
   r.post("/asistencias/:id/ruedas/operaciones/:opId/enviar-validar", ...g, async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
+      if (rechazarFuera(v, res)) return;
       const ve = await filtroDe(v);
       const operacion = await enviarAValidar({
         assistanceId: v.id, opId: opIdDe(req), autor: autorDe(v), actor: "oficina", version: req.body?.version,
@@ -130,6 +146,7 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
   r.delete("/asistencias/:id/ruedas/operaciones/:opId", ...g, async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
+      if (rechazarFuera(v, res)) return;
       const ve = await filtroDe(v);
       const operacion = await anularOperacion({
         assistanceId: v.id, opId: opIdDe(req), autor: autorDe(v), actor: "oficina",
@@ -160,10 +177,11 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
       const acceso: AccesoConversion = async (assistanceId, tcEmpresaId) => {
         const ctx = await contextoDeAsistencia(assistanceId);
         if (!ctx || !puedeVerAsistencia(alcance, ctx)) return false;
-        if (!tcEmpresaId) return true;
         const a = (await db.query(`SELECT "solicitanteClienteId", "clienteFacturacionId" FROM roadside_assistances WHERE id = $1`,
           [assistanceId])).rows[0];
-        if (!a) return false;
+        // Fuera del piloto de #913 no se toca nada de TC: cuenta como sin acceso.
+        if (!a || !dentroDelPiloto(a.solicitanteClienteId, a.clienteFacturacionId)) return false;
+        if (!tcEmpresaId) return true;
         return !rolRestringido({ tc_empresa_id: tcEmpresaId }, await ambitoDeClientes(a.solicitanteClienteId, a.clienteFacturacionId), perfil);
       };
       res.json(await convertirMarcasFase0({

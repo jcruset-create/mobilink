@@ -582,6 +582,25 @@ describe.skipIf(!RUN)("F2 · unidad 1 · operaciones de ruedas", () => {
     });
   });
 
+  it("piloto de #913 (TC_VINCULO_CLIENTES): fuera del piloto, lista vacía, 404 al leer una y 409 al cambiar", async () => {
+    const op = (await api(ruta(A), ADMIN, { method: "POST", body: reparacion({ codigoPosicion: "E8_DER" }) })).body.operacion;
+    const antes = process.env.TC_VINCULO_CLIENTES;
+    process.env.TC_VINCULO_CLIENTES = String(C1 + 1_000_000);
+    try {
+      expect((await api(ruta(A), ADMIN)).body).toEqual({ fueraDePiloto: true, operaciones: [] });
+      expect((await api(ruta(A, `/${op.id}`), ADMIN)).status).toBe(404);
+      expect((await api(ruta(A), ADMIN, { method: "POST", body: reparacion({ codigoPosicion: "E8_DER", tipo: "DESMONTAJE" }) })).body.error).toBe("fuera_de_piloto");
+      for (const [m, r] of [["PATCH", ""], ["POST", "/recomprobar"], ["POST", "/enviar-validar"], ["DELETE", ""]] as const) {
+        expect((await api(ruta(A, `/${op.id}${r}`), ADMIN, { method: m, body: { version: 1, motivo: "m" } })))
+          .toMatchObject({ status: 409, body: { error: "fuera_de_piloto" } });
+      }
+      process.env.TC_VINCULO_CLIENTES = String(C1);
+      expect((await api(ruta(A, `/${op.id}`), ADMIN)).status).toBe(200);
+    } finally {
+      if (antes === undefined) delete process.env.TC_VINCULO_CLIENTES; else process.env.TC_VINCULO_CLIENTES = antes;
+    }
+  });
+
   it("auditoría con entidad propia en cada transición", async () => {
     const { body } = await api(ruta(A), ADMIN, { method: "POST", body: reparacion({ codigoPosicion: "E6_IZQ" }) });
     await api(ruta(A, `/${body.operacion.id}`), ADMIN, { method: "PATCH", body: { version: 1, observaciones: "o" } });
