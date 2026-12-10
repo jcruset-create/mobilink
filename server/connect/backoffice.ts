@@ -41,6 +41,7 @@ import { puede as puedeEconomico } from "./pricing/permissions.ts";
 import type { ResultadoTarifa } from "./pricing/types.ts";
 import { extractJson, hasAi, AI_IMAGE_RULES, AI_BACKOFFICE_PROMPT } from "../core/ai.ts";
 import { leerBackoffice, guardarBackoffice } from "./backofficeData.ts";
+import { esCapturaAssistV2 } from "../assist/capturaV2/guardas.ts";
 import {
   activeCaptureSession, captureMessages, saveCaptureAnalysis, normalize as normalizeCapture,
 } from "../core/whatsappCapture.ts";
@@ -1461,6 +1462,7 @@ export function createConnectBackofficeRouter(): Router {
    * el alta la sigue confirmando el operador campo a campo.
    */
   router.get("/whatsapp-capture/:id/workshops", ...requireConnectRole("operator"), async (req, res) => {
+    if (await esCapturaAssistV2(req.params.id)) return err(res, 404, "not_found", "Sesión no encontrada"); // C3a: captura de Assist v2, no de Central
     const r = await db.query(
       `SELECT ai_suggestions, ai_status, ai_error FROM whatsapp_capture_sessions WHERE id = $1`,
       [Number(req.params.id)],
@@ -2155,6 +2157,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   router.get("/whatsapp-capture/:id", ...requireConnectRole("operator"), async (req, res) => {
+    if (await esCapturaAssistV2(req.params.id)) return err(res, 404, "not_found", "Sesión no encontrada"); // C3a: captura de Assist v2, no de Central
     const r = await db.query(`SELECT * FROM whatsapp_capture_sessions WHERE id = $1`, [Number(req.params.id)]);
     if (!r.rows[0]) return err(res, 404, "not_found", "Sesión no encontrada");
     const session = normalizeCapture(r.rows[0]);
@@ -2204,6 +2207,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
    * y lanza el análisis con IA.
    */
   router.post("/whatsapp-capture/:id/close", ...requireConnectRole("operator"), async (req, res) => {
+    if (await esCapturaAssistV2(req.params.id)) return err(res, 404, "not_found", "Sesión no encontrada"); // C3a: captura de Assist v2, no de Central
     const id = Number(req.params.id);
     const r = await db.query(`SELECT * FROM whatsapp_capture_sessions WHERE id = $1`, [id]);
     if (!r.rows[0]) return err(res, 404, "not_found", "Sesión no encontrada");
@@ -2226,6 +2230,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
 
   /** Vincula una captura a la asistencia recién creada y archiva lo recibido. */
   router.post("/whatsapp-capture/:id/link", ...requireConnectRole("operator"), async (req, res) => {
+    if (await esCapturaAssistV2(req.params.id)) return err(res, 404, "not_found", "Sesión no encontrada"); // C3a: captura de Assist v2, no de Central
     const id = Number(req.params.id);
     const assistanceId = Number(req.body?.assistanceId);
     const a = await db.query(`SELECT id FROM connect_assistances WHERE id = $1`, [assistanceId]);
@@ -2242,6 +2247,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
 
   /** Análisis con IA a demanda (sin cerrar la sesión). */
   router.post("/whatsapp-capture/:id/analyze", ...requireConnectRole("operator"), async (req, res) => {
+    if (await esCapturaAssistV2(req.params.id)) return err(res, 404, "not_found", "Sesión no encontrada"); // C3a: captura de Assist v2, no de Central
     const id = Number(req.params.id);
     const suggestions = await saveCaptureAnalysis(id);
     res.json({ suggestions });

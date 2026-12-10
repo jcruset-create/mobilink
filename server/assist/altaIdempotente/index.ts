@@ -12,7 +12,7 @@ export { altaIdempotenteActiva } from "./config.ts";
 export { initAltaIdempotente } from "./esquema.ts";
 export { identidadDelAlta, type Identidad } from "./identidad.ts";
 export {
-  altaIdempotente, marcarAltaCompletada, pasoDeAltaUnaVez, recuperarAltasIncompletas, registrarCompletarAlta,
+  altaIdempotente, marcarAltaCompletada, usaIdempotencia, pasoDeAltaUnaVez, recuperarAltasIncompletas, registrarCompletarAlta,
   type CompletarAlta, type PeticionIdempotente, type ResultadoAlta,
 } from "./alta.ts";
 export { createAltaIdempotenteRouter } from "./router.ts";

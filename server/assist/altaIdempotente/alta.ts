@@ -41,6 +41,13 @@ export type PeticionIdempotente = {
   cuerpo: unknown;
   /** Lo que necesita el final del alta; se guarda con la reserva para poder terminarla. */
   contexto?: unknown;
+  /**
+   * Lo que tiene que quedar escrito EN LA MISMA transacción que la asistencia
+   * (C3a: el vínculo borrador–captura–asistencia). Si lanza, el alta entera
+   * se deshace. Solo corre en el alta nueva, no al repetir la clave: lo que
+   * hizo la primera vez ya quedó confirmado con ella.
+   */
+  enTransaccion?: (c: Consultor, fila: any) => Promise<void>;
 };
 
 export type CodigoConflicto = "ALTA_YA_CREADA_CON_OTROS_DATOS" | "ALTA_ANULADA" | "ALTA_SIN_ASISTENCIA";
@@ -61,6 +68,9 @@ export async function altaIdempotente(
   insertar: (c: Consultor) => Promise<QueryResult>,
 ): Promise<ResultadoAlta> {
   if (!usaIdempotencia(peticion)) {
+    // Lo que tiene que ir en la misma transacción no se puede hacer por el
+    // camino antiguo: antes que crear la asistencia sin ello, no se crea.
+    if (peticion?.enTransaccion) throw new Error("enTransaccion exige el alta idempotente (interruptor, clave e identidad)");
     return { tipo: "nueva", resultado: await altaConSeguimiento(seguimiento, insertar) };
   }
   const { clave, identidad } = peticion;
@@ -129,6 +139,7 @@ export async function altaIdempotente(
       `UPDATE assist_altas_idempotentes SET "asistenciaId" = $3 WHERE usuario = $1 AND clave = $2`,
       [identidad.usuario, clave, filaAsistencia.id],
     );
+    if (peticion.enTransaccion) await peticion.enTransaccion(cliente, filaAsistencia);
     if (altaLlevaSeguimiento(seguimiento)) {
       resultado.avisoSeguimiento = await encolarSeguimientoDeAlta(cliente, filaAsistencia, seguimiento);
     }

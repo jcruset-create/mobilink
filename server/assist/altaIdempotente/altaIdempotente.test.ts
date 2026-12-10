@@ -85,7 +85,7 @@ function completar(): string {
 
 describe("cableado del alta idempotente en index.ts", () => {
   it("apagada no se lee la cabecera: la petición idempotente es null", () => {
-    expect(alta()).toMatch(/const peticionIdem = altaIdempotenteActiva\(\)\s*\?[\s\S]*?:\s*null;/);
+    expect(alta()).toMatch(/const peticionIdem(?:: PeticionIdempotente \| null)? = altaIdempotenteActiva\(\)\s*\?[\s\S]*?:\s*null;/);
   });
 
   it("un reintento responde ANTES de cualquier efecto: taller, diario, push, eventos, ocupación", () => {
