@@ -113,6 +113,9 @@ describe("cableado del alta idempotente en index.ts", () => {
     const c = completar();
     expect(c).toMatch(/INSERT INTO roadside_assistance_events[\s\S]*?WHERE NOT EXISTS/);
     expect(c).toContain('await modo.pasoUnaVez("push")');
+    // El push del alta reclama el envío justo antes de llamar a FCM.
+    expect(c).toContain('modo.envio("push")');
+    expect(CODIGO).toMatch(/if \(envio && !\(await envio\.reclamar\(\)\)\) return;\s*reclamado = true;\s*const projectId/);
     expect(c).toContain("SELECT 1 FROM roadside_backoffice");
     expect(CODIGO).toContain("registrarCompletarAlta(completarAltaAsistencia);");
   });

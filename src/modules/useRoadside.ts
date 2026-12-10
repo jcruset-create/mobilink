@@ -4,6 +4,7 @@ import { belongsToWorkshop } from "./assignmentMutations";
 import { AVISOS_PANEL } from "./avisosWhatsapp/activo";
 import { textoEnvioLegado } from "./avisosWhatsapp/estados";
 import {
+  ErrorEnvioSeguimiento,
   createRoadsideAssistanceInBackend,
   createRoadsideVehicleInBackend,
   deactivateRoadsideVehicleInBackend,
@@ -251,8 +252,12 @@ export function useRoadside({
         );
       } catch (error) {
         console.error("Error enviando WhatsApp seguimiento:", error);
+        // El permiso de envío ya se gastó (una vez por alta): no se reintenta
+        // solo. Se marca para que la pantalla lo diga claro y se mande a mano.
+        const incierto = error instanceof ErrorEnvioSeguimiento && error.incierto;
+        assistanceToStore = { ...assistanceToStore, seguimientoFallido: incierto ? "incierto" : "no_enviado" } as typeof assistanceToStore;
         appendLog(
-          `Asistencia creada pero WhatsApp no enviado: ${
+          `Asistencia creada pero WhatsApp ${incierto ? "sin confirmar" : "no enviado"}: ${
             created.plate || created.customerName || created.id
           }.`
         );

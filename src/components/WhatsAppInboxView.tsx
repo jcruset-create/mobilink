@@ -62,7 +62,12 @@ type Message = {
 
 type Props = {
   onBack: () => void;
-  onCreateAssistance: (draft: ExtractedData, fromPhone: string) => void;
+  /**
+   * `claveAlta`: la misma para el mismo borrador de la bandeja. Con el alta
+   * segura encendida, el servidor no crea dos asistencias del mismo mensaje
+   * aunque se pulse dos veces o desde dos pestañas.
+   */
+  onCreateAssistance: (draft: ExtractedData, fromPhone: string, claveAlta: string) => void;
 };
 
 /* ── Helpers ────────────────────────────────────────────── */
@@ -394,6 +399,11 @@ function MessageCard({
 
 /* ── Main view ──────────────────────────────────────────── */
 
+/** Clave de alta estable por borrador (o por mensaje si no hay borrador). */
+export function claveAltaDeBandeja(msg: { id: number | string; draft_id?: number | string | null }): string {
+  return msg.draft_id != null ? `bandeja-borrador-${msg.draft_id}` : `bandeja-mensaje-${msg.id}`;
+}
+
 export default function WhatsAppInboxView({ onBack, onCreateAssistance }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [total, setTotal] = useState(0);
@@ -454,7 +464,7 @@ export default function WhatsAppInboxView({ onBack, onCreateAssistance }: Props)
       )
     );
     setPreviewMsg(null);
-    onCreateAssistance(edited, previewMsg.from_phone);
+    onCreateAssistance(edited, previewMsg.from_phone, claveAltaDeBandeja(previewMsg));
   }
 
   const filtered = messages.filter((m) => {

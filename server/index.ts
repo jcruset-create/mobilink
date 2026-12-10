@@ -143,7 +143,7 @@ import {
 // Alta idempotente de Assist (A2). Apagada si no se define ASSIST_ALTA_IDEMPOTENTE=1.
 import {
   altaIdempotente, altaIdempotenteActiva, createAltaIdempotenteRouter, identidadDelAlta, initAltaIdempotente,
-  marcarAltaCompletada, pasoDeAltaUnaVez, registrarCompletarAlta, startAltaIdempotente, type PeticionIdempotente,
+  marcarAltaCompletada, pasoDeAltaUnaVez, envioDeAlta, registrarCompletarAlta, startAltaIdempotente, type PeticionIdempotente, type EnvioDeAlta,
   usaIdempotencia,
 } from "./assist/altaIdempotente/index.ts";
 // Captura WhatsApp v2 de Assist (Alta móvil y WhatsApp · C3a). Apagada por defecto.
@@ -1332,7 +1332,15 @@ async function getFcmAccessToken(): Promise<string | null> {
   }
 }
 
-async function sendFcmNotification(techName: string, title: string, body: string) {
+async function sendFcmNotification(
+  techName: string,
+  title: string,
+  body: string,
+  // Alta idempotente: el derecho a enviar se reclama justo antes de llamar a
+  // FCM y se anota el resultado (assist/altaIdempotente/alta.ts · envioDeAlta).
+  envio?: EnvioDeAlta,
+) {
+  let reclamado = false;
   try {
     const result = await db.query(
       `SELECT "fcmToken" FROM techs WHERE name = $1 LIMIT 1`,
@@ -1344,8 +1352,10 @@ async function sendFcmNotification(techName: string, title: string, body: string
     const accessToken = await getFcmAccessToken();
     if (!accessToken) return;
 
+    if (envio && !(await envio.reclamar())) return;
+    reclamado = true;
     const projectId = "sea-tarragona";
-    await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
+    const r = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1359,7 +1369,9 @@ async function sendFcmNotification(techName: string, title: string, body: string
         },
       }),
     });
+    await envio?.anotar(r.ok ? "enviado" : r.status >= 500 ? "incierto" : "rechazado");
   } catch (error) {
+    if (reclamado) await envio?.anotar("incierto");
     console.error("sendFcmNotification error:", error);
   }
 }
@@ -10088,7 +10100,7 @@ type ContextoAlta = {
 async function completarAltaAsistencia(
   assistance: any,
   ctx: ContextoAlta,
-  modo: { recuperacion: boolean; pasoUnaVez: (paso: string) => Promise<boolean> },
+  modo: { recuperacion: boolean; pasoUnaVez: (paso: string) => Promise<boolean>; envio?: (paso: string) => EnvioDeAlta },
 ): Promise<void> {
   const rec = modo.recuperacion;
   /*
@@ -10170,13 +10182,24 @@ async function completarAltaAsistencia(
     [assistance.id, assistance.status, ctx.createdBy, ctx.nowMs]
   );
 
-  // Notificación push al técnico asignado (como mucho una vez por alta)
-  if (assistance.assignedTechName && assistance.status === "asignada" && (await modo.pasoUnaVez("push"))) {
-    void sendFcmNotification(
-      assistance.assignedTechName,
-      "Nueva asistencia asignada",
-      `${assistance.plate || "Vehículo"} · ${assistance.address || assistance.customerName}`
-    );
+  // Notificación push al técnico asignado (como mucho una vez por alta). El
+  // derecho a enviar se reclama justo antes de llamar a FCM: si el proceso cae
+  // antes, la recuperación lo envía; si cae en pleno envío, no se repite.
+  if (assistance.assignedTechName && assistance.status === "asignada") {
+    if (modo.envio) {
+      void sendFcmNotification(
+        assistance.assignedTechName,
+        "Nueva asistencia asignada",
+        `${assistance.plate || "Vehículo"} · ${assistance.address || assistance.customerName}`,
+        modo.envio("push"),
+      );
+    } else if (await modo.pasoUnaVez("push")) {
+      void sendFcmNotification(
+        assistance.assignedTechName,
+        "Nueva asistencia asignada",
+        `${assistance.plate || "Vehículo"} · ${assistance.address || assistance.customerName}`
+      );
+    }
   }
 
   await syncTechRoadsideOccupation(
@@ -10396,6 +10419,7 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
     await completarAltaAsistencia(assistance, contextoAlta, {
       recuperacion: false,
       pasoUnaVez: (paso) => pasoDeAltaUnaVez(peticionIdem, paso),
+      envio: (paso) => envioDeAlta(peticionIdem, paso),
     });
 
     await marcarAltaCompletada(peticionIdem);

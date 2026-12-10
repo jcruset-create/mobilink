@@ -588,11 +588,27 @@ export async function updateRoadsideAssistanceStatusInBackend(
   return (await response.json()) as RoadsideAssistance;
 }
 
+/**
+ * El envío del seguimiento falló. `incierto`: no hubo respuesta, o el
+ * servidor falló a medias (5xx), así que pudo salir: NO se reintenta solo;
+ * se mira su estado en la ficha. Si no es incierto (4xx), no salió seguro.
+ */
+export class ErrorEnvioSeguimiento extends Error {
+  readonly incierto: boolean;
+  constructor(mensaje: string, incierto: boolean) {
+    super(mensaje);
+    this.name = "ErrorEnvioSeguimiento";
+    this.incierto = incierto;
+  }
+}
+
 export async function sendRoadsideTrackingWhatsappInBackend(id: number) {
   const trackingBaseUrl =
     typeof window === "undefined" ? undefined : window.location.origin;
 
-  const response = await fetchWithTimeout(
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
     `${API_BASE}/api/roadside-assistances/${id}/send-tracking-whatsapp`,
     {
       method: "POST",
@@ -605,11 +621,15 @@ export async function sendRoadsideTrackingWhatsappInBackend(id: number) {
     },
     15000
   );
+  } catch {
+    throw new ErrorEnvioSeguimiento("No hubo respuesta al enviar el WhatsApp.", true);
+  }
 
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new Error(
-      error?.message || error?.error || "No se pudo enviar el WhatsApp."
+    throw new ErrorEnvioSeguimiento(
+      error?.message || error?.error || "No se pudo enviar el WhatsApp.",
+      response.status >= 500
     );
   }
 

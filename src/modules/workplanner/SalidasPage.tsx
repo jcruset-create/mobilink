@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MapPin, Plus, RefreshCw, Settings2, Truck } from "lucide-react";
 import { getAdminHeaders } from "../adminHeaders";
 import { apiFetch } from "../apiFetch";
 import { API_BASE, loadTechsFromBackend } from "../workshopApi";
 import {
   createRoadsideAssistanceInBackend,
+  ErrorAltaHttp,
   fetchKnownPlaces,
   geocodeAddress,
   loadRoadsideAssistancesFromBackend,
@@ -277,7 +278,14 @@ function NuevaSalida({
   const furgoneta = furgonetas.find((f) => String(f.id) === furgonetaId) ?? null;
   const lugar = lugares.find((p) => String(p.id) === lugarId) ?? null;
 
+  // Alta segura (A2): una clave por salida, la misma en todos los reintentos
+  // (doble pulsación, corte de red). Se olvida al crearse. Con el alta segura
+  // apagada en el servidor, la cabecera se ignora y todo sigue como antes.
+  const claveSalidaRef = useRef<string | null>(null);
+  const enviandoRef = useRef(false);
+
   async function crear() {
+    if (enviandoRef.current) return;
     setErrores([]);
     let address = "";
     let latitude: number | null = null;
@@ -310,6 +318,8 @@ function NuevaSalida({
       if (!furgoneta) { setErrores(["Elige la furgoneta."]); return; }
 
       setGuardando(true);
+      enviandoRef.current = true;
+      claveSalidaRef.current ??= crypto.randomUUID();
       const creada = await createRoadsideAssistanceInBackend({
         solicitanteEmpresa: "", solicitanteClienteId: null, solicitanteContactoId: null,
         solicitanteNombre: "", solicitanteTelefono: "", solicitanteAutorizacion: "",
@@ -328,11 +338,22 @@ function NuevaSalida({
         workshopId,
         // Lo que convierte la asistencia en salida de taller.
         ...({ tipo: TIPO_SALIDA, motivo, knownPlaceId } as object),
-      });
+      }, { claveIdempotencia: claveSalidaRef.current });
+      claveSalidaRef.current = null;
       await onCreada(creada);
     } catch (e: any) {
-      setErrores([e?.message || "No se pudo crear la salida."]);
+      if (e instanceof ErrorAltaHttp && e.status === 409 && e.cuerpo?.codigo === "ALTA_YA_CREADA_CON_OTROS_DATOS") {
+        // Ya se creó con lo de antes: no se crea otra. Se mira la lista.
+        claveSalidaRef.current = null;
+        setErrores([`Esta salida ya se había creado${e.cuerpo?.asistenciaId ? ` (#${String(e.cuerpo.asistenciaId)})` : ""} con los datos de antes. Revísala en la lista antes de crear otra.`]);
+      } else if (e instanceof ErrorAltaHttp) {
+        setErrores([e.message || "No se pudo crear la salida."]);
+      } else {
+        // Sin respuesta: puede que se haya creado. Volver a pulsar no la duplica (misma clave).
+        setErrores([`${e?.message || "Sin conexión"}. No sabemos si la salida se ha creado: vuelve a pulsar «Crear salida» (no se duplica) o mira la lista.`]);
+      }
     } finally {
+      enviandoRef.current = false;
       setGuardando(false);
     }
   }

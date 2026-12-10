@@ -50,6 +50,7 @@ import {
   updateKnownPlace,
   deleteKnownPlace,
   fetchAsistenciasContexto,
+  ErrorEnvioSeguimiento,
 } from "../modules/roadsideAssistanceApi";
 import { avisoTaller } from "../modules/tallerAsistencia";
 
@@ -1357,8 +1358,11 @@ export default function RoadsideAssistanceView({
     try {
       await onSendTrackingWhatsapp(asistencia as unknown as RoadsideAssistance);
       return " Se ha enviado el WhatsApp de seguimiento.";
-    } catch {
-      return " No se pudo enviar el WhatsApp de seguimiento: envíalo desde la ficha.";
+    } catch (e) {
+      // Sin reintento automático: el permiso ya se usó y un reenvío a ciegas podría duplicarlo.
+      return e instanceof ErrorEnvioSeguimiento && e.incierto
+        ? " No sabemos si el WhatsApp de seguimiento ha salido: mira su estado en la ficha antes de reenviarlo."
+        : " No se pudo enviar el WhatsApp de seguimiento: envíalo desde la ficha.";
     }
   }
 
@@ -1435,6 +1439,16 @@ export default function RoadsideAssistanceView({
             }. Asígnala editando la asistencia.`
           );
         }
+      }
+      // El seguimiento por WhatsApp falló después de tener permiso para enviarlo:
+      // no se reintenta solo (podría duplicarse); se dice claro qué hacer.
+      const fallo = creada ? (creada as { seguimientoFallido?: string }).seguimientoFallido : undefined;
+      if (creada && fallo) {
+        setAvisoCola(
+          fallo === "incierto"
+            ? `Asistencia #${creada.id} creada. No sabemos si el WhatsApp de seguimiento ha salido: mira su estado en la ficha antes de reenviarlo.`
+            : `Asistencia #${creada.id} creada, pero el WhatsApp de seguimiento NO se ha enviado: envíalo desde la ficha («Enviar WhatsApp»).`
+        );
       }
       setDraft(INITIAL_DRAFT);
       setSubcontrata(SUBCONTRATA_VACIA);
