@@ -333,16 +333,24 @@ export async function recalcular(assistanceId: number, porQuien = "sistema",
 
 const EMPRESA_AUDITORIA = () => process.env.DEFAULT_EMPRESA_ID || "00000000-0000-4000-a000-000000000001";
 
+/**
+ * Entidades propias de auditoría. Sin `entidad`, la de siempre: el vínculo
+ * (`roadside_assistance_tc`) o la flota (`tc_flota`).
+ *   · `roadside_assistance_tc_op`: una operación de rueda (Fase 2), id = id de la operación.
+ */
+export type EntidadAuditoria = { tipo: "roadside_assistance_tc_op"; id: string };
+
 export async function auditar(c: Pick<PoolClient, "query">, assistanceId: number, rol: Rol | null, accion: string,
-  porQuien: string, detalle: Record<string, unknown>, userId: string | null = null): Promise<void> {
+  porQuien: string, detalle: Record<string, unknown>, userId: string | null = null, entidad?: EntidadAuditoria): Promise<void> {
   // Las relaciones de flota no son de una asistencia: van con su propia entidad.
   const flota = assistanceId === 0 && detalle.relacionId != null;
+  const tipo = entidad ? entidad.tipo : flota ? "tc_flota" : "roadside_assistance_tc";
+  const id = entidad ? entidad.id : flota ? String(detalle.relacionId) : rol ? `${assistanceId}:${rol}` : String(assistanceId);
   await c.query(
     `INSERT INTO app_auditoria (empresa_id, user_id, accion, entidad, entidad_id, detalle)
      VALUES ($1, $2, $3, $4, $5, $6)`,
-    [EMPRESA_AUDITORIA(), userId, accion, flota ? "tc_flota" : "roadside_assistance_tc",
-     flota ? String(detalle.relacionId) : rol ? `${assistanceId}:${rol}` : String(assistanceId),
-     JSON.stringify({ ...detalle, porQuien })],
+    [EMPRESA_AUDITORIA(), userId, accion, tipo, id,
+     JSON.stringify(entidad ? { ...detalle, assistanceId, rol, porQuien } : { ...detalle, porQuien })],
   );
 }
 
