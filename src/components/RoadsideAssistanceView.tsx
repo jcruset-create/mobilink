@@ -4039,11 +4039,7 @@ export default function RoadsideAssistanceView({
                 {/* F1-1: tractora y remolque con su empresa de TyreControl. No se pinta si la llave está apagada. */}
                 {editingAssistance && (editingAssistance.plate || editingAssistance.plateRemolque) && (
                   <div className="md:col-span-2">
-                    <VinculosTyreControl
-                      assistanceId={editingAssistance.id}
-                      solicitante={{ id: editingAssistance.solicitanteClienteId ?? null, nombre: editingAssistance.solicitanteEmpresa ?? null }}
-                      facturacion={{ id: editingAssistance.clienteFacturacionId ?? null, nombre: editingAssistance.subcontrataSnapshot?.clienteNombre ?? null }}
-                    />
+                    <VinculosTyreControl assistanceId={editingAssistance.id} />
                   </div>
                 )}
 

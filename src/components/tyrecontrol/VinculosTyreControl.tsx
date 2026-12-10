@@ -39,10 +39,11 @@ const PERMISO: Record<string, string> = {
 const llamar = (ruta: string, init?: RequestInit) =>
   apiFetch(`${API_BASE}/api/tyrecontrol${ruta}`, { ...init, headers: getAdminHeaders({ "Content-Type": "application/json" }) });
 
-export default function VinculosTyreControl(p: {
-  assistanceId: number; solicitante: { id: number | null; nombre: string | null }; facturacion: { id: number | null; nombre: string | null };
-}) {
+type Cliente = { id: number; papel: "solicitante" | "facturacion"; nombre: string | null };
+
+export default function VinculosTyreControl(p: { assistanceId: number }) {
   const [vinculos, setVinculos] = useState<Vinculo[] | null>(null);
+  const [clientes, setClientes] = useState<Cliente[]>([]);
   const [abierto, setAbierto] = useState<string | null>(null);
   const [candidatos, setCandidatos] = useState<Candidato[]>([]);
   const [error, setError] = useState("");
@@ -52,9 +53,9 @@ export default function VinculosTyreControl(p: {
   useEffect(() => {
     let vivo = true;
     llamar(`/asistencias/${p.assistanceId}/vinculos`)
-      .then(async (r) => (r.ok ? ((await r.json()).vinculos ?? []) as Vinculo[] : null))
+      .then(async (r) => (r.ok ? await r.json() : null))
       .catch(() => null)
-      .then((x) => { if (vivo) setVinculos(x); });
+      .then((x) => { if (vivo) { setVinculos(x ? x.vinculos ?? [] : null); setClientes(x?.clientes ?? []); } });
     return () => { vivo = false; };
   }, [p.assistanceId]);
 
@@ -81,7 +82,7 @@ export default function VinculosTyreControl(p: {
   };
 
   if (!vinculos) return null;
-  const clientes = [p.solicitante, p.facturacion].filter((c, i, a) => c.id != null && a.findIndex((x) => x.id === c.id) === i);
+  const nombreCliente = (c: Cliente | undefined) => c ? `${c.nombre ?? `cliente ${c.id}`} (${c.papel === "solicitante" ? "solicitante" : "facturación"})` : "el cliente";
 
   return (
     <section className="rounded-xl border border-cyan-500/30 bg-slate-900/60 p-3 text-sm text-slate-100">
@@ -136,7 +137,7 @@ export default function VinculosTyreControl(p: {
                         <button type="button" onClick={() => void vincular(v.rol, c)} className="rounded-md bg-emerald-500 px-2 py-1 text-xs font-black text-emerald-950">Vincular</button>
                         {c.puedeRecordar && clientes.map((cl) => (
                           <button key={cl.id} type="button" onClick={() => setConfirmar({ cand: c, rol: v.rol, clienteId: cl.id! })}
-                            className="rounded-md border border-cyan-400/60 px-2 py-1 text-xs font-bold text-cyan-200">Vincular y recordar para {cl.nombre ?? `cliente ${cl.id}`}</button>
+                            className="rounded-md border border-cyan-400/60 px-2 py-1 text-xs font-bold text-cyan-200">Vincular y recordar para {nombreCliente(cl)}</button>
                         ))}
                       </span>
                     </div>
@@ -152,8 +153,8 @@ export default function VinculosTyreControl(p: {
           <p className="font-black text-cyan-100">¿Recordar esta flota para el cliente?</p>
           <p className="mt-1 text-xs text-slate-300">
             A partir de ahora, los vehículos de <b>{confirmar.cand.empresa}</b> se vincularán solos en las asistencias de
-            <b> {clientes.find((c) => c.id === confirmar.clienteId)?.nombre ?? `cliente ${confirmar.clienteId}`}</b>.
-            Queda registrado y se puede revocar en Administración → TyreControl → Flotas.
+            <b> {nombreCliente(clientes.find((c) => c.id === confirmar.clienteId))}</b>.
+            Queda registrado en la auditoría y se puede revocar en Clientes de facturación → TyreControl · flotas.
           </p>
           <div className="mt-2 flex gap-2">
             <button type="button" onClick={() => void vincular(confirmar.rol, confirmar.cand, { clienteId: confirmar.clienteId })}
