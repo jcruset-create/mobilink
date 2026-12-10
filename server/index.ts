@@ -32,6 +32,7 @@ import { fallaAlFirmar, firmarEnFilas, firmarUrls } from "./core/fotosFirmadas.t
 import { asistenciaParaInforme, asistenciaParaSeguimiento, ficherosParaSeguimiento, telefonoDeAtencion } from "./core/seguimientoPublico.ts";
 import { tallerAlCrear } from "./assist/tallerAlCrear.ts";
 import { firmaTwilioEnEstado } from "./core/firmaCallbackEstado.ts";
+import { initTallerAutomatico } from "./assist/tallerAutomatico.ts";
 import { descargarMedioTwilio, rescatarMedioDeTwilio } from "./core/medioTwilio.ts";
 import { elegirPosicion, horaWebfleet, type PosicionElegida } from "./core/posicionDoble.ts";
 import { crearCacheEta, ESTADOS_ETA_ESTIMADA, type EtaEstimada } from "./core/etaEstimada.ts";
@@ -1064,6 +1065,11 @@ function normalizeRoadsideAssistanceRow(row: any) {
     fotosMiniaturas: Array.isArray(row.fotosMiniaturas) ? row.fotosMiniaturas : [],
     plateRemolque: row.plateRemolque ?? null,
     paisMatricula: row.paisMatricula ?? null,
+    // Taller de la asistencia y de dónde sale (assist/tallerAutomatico.ts).
+    tallerId: row.tallerId != null ? Number(row.tallerId) : null,
+    tallerOrigen: row.tallerOrigen ?? null,
+    tallerRevisar: row.tallerRevisar ?? null,
+    tallerRevisarDetalle: row.tallerRevisarDetalle ?? null,
     esRemolque: row.esRemolque === true || row.esRemolque === "true",
     origen: row.origen === "central" ? "central" : "taller",
     tipo: row.tipo === TIPO_SALIDA ? TIPO_SALIDA : "asistencia",
@@ -10188,7 +10194,7 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
     const tallerDelCreador = tallerAlCrear(await getAssistPanelUser(req));
     if (tallerDelCreador != null) {
       await db.query(
-        `UPDATE roadside_assistances SET "tallerId" = $2 WHERE id = $1 AND "tallerId" IS NULL`,
+        `UPDATE roadside_assistances SET "tallerId" = $2, "tallerOrigen" = 'alta_usuario' WHERE id = $1 AND "tallerId" IS NULL`,
         [assistance.id, tallerDelCreador],
       );
       (assistance as any).tallerId = tallerDelCreador;
@@ -24947,6 +24953,9 @@ initDb()
   .then(() => prepararEsquema("Bandeja y costes", initExcepciones))
   .then(() => prepararEsquema("Mobilink Cash", initCash))
   .then(() => prepararEsquema("MC Central", initCentral))
+  // Después de Cash, que asegura app_auditoria: el disparador escribe en ella.
+  // Taller de la asistencia deducido de técnico y furgoneta (assist/tallerAutomatico.ts).
+  .then(() => prepararEsquema("Taller automático de asistencias", initTallerAutomatico))
   .then(() => prepararEsquema("Tacógrafos", initTacografos))
   // Therefore: expedientes de las incidencias que llegan por correo. No
   // depende de ningún otro esquema, así que su sitio en la cadena da igual;

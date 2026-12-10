@@ -84,6 +84,12 @@ export type RoadsideAssistance = {
   plateRemolque?: string | null;
   /** País de la matrícula, si se indicó: solo decide cómo se dibuja la placa. */
   paisMatricula?: string | null;
+  /** Taller de la asistencia (assist_talleres.id) y de dónde sale. */
+  tallerId?: number | null;
+  tallerOrigen?: "alta_usuario" | "auto_tecnico_furgoneta" | "manual" | string | null;
+  /** Aviso para la oficina: técnico y furgoneta de talleres distintos, o que apuntan a otro taller. */
+  tallerRevisar?: "conflicto" | "reasignacion" | null;
+  tallerRevisarDetalle?: { tecnico: number | null; furgoneta: number | null; actual: number | null } | null;
   /**
    * El servicio lo hace un taller de la red y nadie va a ir mandando los ocho
    * estados. Marca ORTOGONAL: el estado operativo sigue siendo el que era.
