@@ -19,6 +19,7 @@ import { firmarEnFilas } from "../../core/fotosFirmadas.ts";
 import { descargarMedioTwilio } from "../../core/medioTwilio.ts";
 import { registrarFicheroDeAssist } from "../../documentos/servicio.ts";
 import { supabase, SUPABASE_ROADSIDE_BUCKET } from "../../supabase.ts";
+import { dependenciasReales as ubicacionReal } from "../ubicacion/index.ts";
 import { motivo } from "./filas.ts";
 
 export type AdjuntoGuardado = { url: string | null; sha256: string | null; error: string | null };
@@ -32,6 +33,8 @@ export type Dependencias = {
   transcribir: (mensajeId: number, mediaUrl: string) => void;
   /** Extracción con IA. Con `strict`: lanza con el motivo si falla. */
   extraer: (opts: { system: string; text: string; images: string[] }) => Promise<Record<string, unknown>>;
+  /** Sigue un enlace corto de Google Maps (lista blanca de hosts de C1) y devuelve la URL final. */
+  expandirEnlace: (url: string) => Promise<string>;
 };
 
 function rutaEnBucket(url: string): string | null {
@@ -67,6 +70,7 @@ export const dependenciasReales: Dependencias = {
   alGuardarFichero: (f) => registrarFicheroDeAssist(f),
   transcribir: () => {},
   extraer: (o) => extractJson({ system: o.system, text: o.text, images: o.images, maxTokens: 4000, strict: true }),
+  expandirEnlace: (url) => ubicacionReal.expandir(url),
 };
 
 let actuales: Dependencias = dependenciasReales;

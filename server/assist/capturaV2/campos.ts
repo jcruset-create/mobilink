@@ -25,7 +25,21 @@
 export type EstadoCampo = "recibido" | "interpretado" | "sugerido" | "confirmado" | "discrepante";
 export type OrigenCampo = "manual" | "ia_captura" | "ubicacion_pegada" | "sistema";
 
-export type Ubicacion = { lat: number | null; lng: number | null; direccion: string | null; enlace?: string | null };
+/**
+ * De dónde salió una ubicación. Se enseña siempre junto al dato:
+ *   whatsapp_gps     ubicación nativa de WhatsApp
+ *   coordenadas      decimales escritas en un mensaje o en el formulario
+ *   dms              grados, minutos y segundos
+ *   enlace_maps      enlace de Google Maps (largo o corto, ya expandido)
+ *   direccion        dirección buscada (geocodificada)
+ *   lugar_conocido   uno de los lugares guardados
+ *   gps_operador     el GPS del iPhone del operador, con su confirmación de estar junto al vehículo
+ *   manual           escrita a mano sin más
+ */
+export type FuenteUbicacion = "whatsapp_gps" | "coordenadas" | "dms" | "enlace_maps" | "direccion" | "lugar_conocido" | "gps_operador" | "manual";
+export const FUENTES_UBICACION: readonly FuenteUbicacion[] = ["whatsapp_gps", "coordenadas", "dms", "enlace_maps", "direccion", "lugar_conocido", "gps_operador", "manual"];
+
+export type Ubicacion = { lat: number | null; lng: number | null; direccion: string | null; enlace?: string | null; fuente?: FuenteUbicacion | null };
 
 export type Propuesta = {
   valor: unknown;
@@ -218,7 +232,12 @@ function limpiarValor(campo: string, v: unknown): unknown {
     if ((lat != null && (!Number.isFinite(lat) || Math.abs(lat) > 90)) || (lng != null && (!Number.isFinite(lng) || Math.abs(lng) > 180))) {
       throw new ErrorCampo("UBICACION_NO_VALIDA", "Las coordenadas no son válidas.");
     }
-    return { lat, lng, direccion: u.direccion ? String(u.direccion).slice(0, 300) : null, enlace: u.enlace ? String(u.enlace).slice(0, 500) : null };
+    const fuente = FUENTES_UBICACION.includes(u.fuente as FuenteUbicacion) ? (u.fuente as FuenteUbicacion) : null;
+    if (fuente === "gps_operador" && (u as { junto?: unknown }).junto !== true) {
+      // El GPS del iPhone del operador solo vale si confirma que está junto al vehículo.
+      throw new ErrorCampo("GPS_SIN_CONFIRMAR", "Confirma que estás junto al vehículo antes de usar la ubicación de tu iPhone.");
+    }
+    return { lat, lng, direccion: u.direccion ? String(u.direccion).slice(0, 300) : null, enlace: u.enlace ? String(u.enlace).slice(0, 500) : null, fuente };
   }
   if (tipo === "sino") {
     if (v === true || v === "si" || v === "sí") return "si";

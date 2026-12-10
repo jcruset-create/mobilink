@@ -34,7 +34,8 @@ export function UbicacionPegada({
   onAplicar,
 }: {
   actual: UbicacionDelFormulario;
-  onAplicar: (cambios: Partial<UbicacionDelFormulario>) => void;
+  /** `origen`: de dónde salió la ubicación, en palabras, para enseñarlo junto a las coordenadas. */
+  onAplicar: (cambios: Partial<UbicacionDelFormulario>, origen?: string) => void;
 }) {
   const [texto, setTexto] = useState("");
   const [propuesta, setPropuesta] = useState<UbicacionResuelta | null>(null);
@@ -86,7 +87,7 @@ export function UbicacionPegada({
     }
     turno.current++;
     setCargando(false);
-    onAplicar(todo);
+    onAplicar(todo, NOMBRE_ORIGEN[propuesta.origen]);
     setTexto("");
     setPropuesta(null);
   }

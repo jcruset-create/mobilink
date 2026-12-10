@@ -6,26 +6,19 @@
  * trae coordenadas, se añaden; el texto no se borra.
  */
 
+import { leerUbicacionPegada, type OrigenUbicacion } from "../../../src/modules/ubicacionPegada.ts";
+
 /**
- * Coordenadas escritas en un texto: «40.4168, -3.7038» o un enlace de mapas
- * con «@lat,lng», «q=lat,lng» o «ll=lat,lng». Lector mínimo a propósito: el
- * completo (grados-minutos-segundos, enlaces cortos) es el de C1
- * (`src/modules/ubicacionPegada.ts`), que aún no está en `main`; cuando entre,
- * esto pasa a usarlo. Las coordenadas leídas aquí solo sirven de respaldo para
- * aceptar las que proponga la IA; el texto original se guarda igual.
+ * Coordenadas escritas en un texto, con el MISMO lector que el alta (C1,
+ * `src/modules/ubicacionPegada.ts`): decimales, grados-minutos-segundos y
+ * enlaces de Google Maps que ya traen las coordenadas. Un enlace corto
+ * (`maps.app.goo.gl/…`) no se puede leer sin red: lo expande el análisis.
+ * Si el texto trae dos ubicaciones distintas, no se elige ninguna.
+ * El texto original se guarda igual.
  */
-export function coordenadasEnTexto(texto: string): { lat: number; lng: number } | null {
-  const patrones = [
-    /[@=](-?\d{1,2}\.\d{3,}),\s*(-?\d{1,3}\.\d{3,})/,
-    /(?:^|[\s(:])(-?\d{1,2}\.\d{3,})\s*[,;]\s*(-?\d{1,3}\.\d{3,})(?=$|[\s)])/m,
-  ];
-  for (const re of patrones) {
-    const m = texto.match(re);
-    if (!m) continue;
-    const lat = Number(m[1]), lng = Number(m[2]);
-    if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0)) return { lat, lng };
-  }
-  return null;
+export function coordenadasEnTexto(texto: string): { lat: number; lng: number; origen: OrigenUbicacion } | null {
+  const u = leerUbicacionPegada(texto);
+  return u.tipo === "coordenadas" ? { lat: u.lat, lng: u.lng, origen: u.origen } : null;
 }
 
 export type Payload = Record<string, unknown>;
