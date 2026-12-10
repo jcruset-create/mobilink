@@ -15,9 +15,10 @@ import * as Hoja from "./hoja.ts";
 type Fila = { assistance_id: number; client_op_id: string; rol: string; tc_empresa_id: string | null; kind: string };
 
 /** Ejecutor de mentira que aplica de verdad el WHERE que recibe (solo las formas que usa el módulo). */
-function falsa(filas: Fila[]) {
+type Ejecutor = NonNullable<Parameters<typeof F.clasesDeFoto>[1]>;
+function falsa(filas: Fila[]): Ejecutor & { sql: string[] } {
   const sql: string[] = [];
-  return {
+  const c = {
     sql,
     query: async (q: string, p: unknown[]) => {
       sql.push(q);
@@ -32,6 +33,7 @@ function falsa(filas: Fila[]) {
       return { rows: [...new Set(ks)].map((kind) => ({ kind })) };
     },
   };
+  return c as unknown as Ejecutor & { sql: string[] };
 }
 
 const OP = { assistanceId: 7, clientOpId: "11111111-1111-4111-8111-111111111111", rol: "tractora" as const, tcEmpresaId: "e1", tipo: "SUSTITUCION" as const };
@@ -82,7 +84,7 @@ describe("un solo filtro", () => {
   });
 
   it("sin tabla de evidencias falta todo", async () => {
-    const c = { query: async () => { throw Object.assign(new Error("no existe"), { code: "42P01" }); } };
+    const c = { query: async () => { throw Object.assign(new Error("no existe"), { code: "42P01" }); } } as unknown as Ejecutor;
     expect(await F.fotosQueFaltanDe({ ...OP, tipo: "DESMONTAJE" }, c)).toEqual(["tc_antes", "tc_profundimetro"]);
   });
 });
