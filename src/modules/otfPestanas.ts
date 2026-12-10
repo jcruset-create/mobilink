@@ -5,7 +5,9 @@
  *                      la fecha programada más cercana primero; sin fecha, al final.
  *   Activas          → en curso.
  *   Últimas cerradas → finalizadas o canceladas, la más reciente primero (30).
- *   Sin pestaña      → todas, como antes.
+ *   Sin pestaña      → solo las abiertas (planificadas y en curso): las
+ *                      finalizadas y canceladas viven en «Últimas cerradas»
+ *                      y en el Historial.
  */
 
 import type { PestanaOtf } from "../components/MenuOtf";
@@ -44,9 +46,13 @@ export function otfDeLaPestana<T extends OtfLista>(lista: T[], pestana: PestanaO
   if (pestana === "activas") return lista.filter((o) => o.status === "en_curso");
   if (pestana === "cerradas") {
     return lista
-      .filter((o) => o.status === "finalizada" || o.status === "cancelada")
+      .filter((o) => esCerrada(o.status))
       .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
       .slice(0, MAX_CERRADAS);
   }
-  return lista;
+  return lista.filter((o) => !esCerrada(o.status));
+}
+
+function esCerrada(status: string | null | undefined): boolean {
+  return status === "finalizada" || status === "cancelada";
 }
