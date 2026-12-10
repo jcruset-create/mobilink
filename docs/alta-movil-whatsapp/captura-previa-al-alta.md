@@ -2,6 +2,8 @@
 
 **Línea de trabajo:** «Mobilink Assist — Creación móvil y WhatsApp».
 **Fecha:** 10/12/2026.
+> **Superado en parte:** la arquitectura definitiva está en `c3a-arquitectura.md`. Donde se contradigan, manda ese documento.
+
 **Estado:** propuesta para revisar. **No hay nada implementado**: falta tu revisión, y también la pantalla real que aparece después del análisis con IA.
 
 > La recepción por WhatsApp es una parte central del alta, no un complemento. La propuesta conserva tu forma de trabajar actual y la adelanta a antes de crear la asistencia.
