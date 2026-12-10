@@ -155,7 +155,10 @@ import {
 } from "./documentos/servicio.ts";
 import { tipoDesdeKindAssist as tipoDocumentoDesdeKind } from "./documentos/tipos.ts";
 import { normalizarMatricula as normalizarMatriculaTc } from "./tyrecontrol/matricula.ts";
-import { INSTRUCCION_PAIS, paisLeidoValido, paisParaGuardar } from "./matriculaPais.ts";
+import { paisLeidoValido, paisParaGuardar } from "./matriculaPais.ts";
+import {
+  aplicarMatriculaDeFoto, detectarMatriculaConDudas, detectarMatriculaYPais, detectPlateFromImage, leerMatriculasDeFoto,
+} from "./assist/matriculaFoto.ts";
 import { horaCapturaValida, horaDeLaFirma } from "./horaCaptura.ts";
 import { hitosDeAsistencia, lineaDeTiempo, resumenMovimientos, ventanaDeAsistencia } from "./assist/movimientos.ts";
 import { routerAsistenciasSinTaller } from "./assist/asistenciasSinTaller.ts";
@@ -10781,177 +10784,9 @@ function normalizePlateText(value: unknown) {
   return normalizarMatriculaTc(value);
 }
 
-async function detectPlateFromImage(
-  imageUrl: string,
-  options: { preferColor?: "white" | "red" } = {}
-): Promise<string | null> {
-  const preferColor = options.preferColor ?? "white";
-  try {
-    const colorInstruction =
-      preferColor === "red"
-        ? "En España, la matrícula ROJA es la del REMOLQUE. " +
-          "Si en la imagen aparecen varias matrículas (blanca y roja), devuelve SOLO la matrícula ROJA (la del remolque). "
-        : "En España, la matrícula BLANCA es la del CAMIÓN/vehículo tractor y la matrícula ROJA es la del REMOLQUE. " +
-          "Si en la imagen aparecen varias matrículas (blanca y roja), devuelve SOLO la matrícula BLANCA (la del camión), ignorando la roja. ";
+// La lectura por IA de la matrícula de una foto vive en
+// server/assist/matriculaFoto.ts, donde se puede probar con la IA simulada.
 
-    const r = await pedirIA({
-      operacion: "assist.detectPlate",
-      proposito: "documento",
-      prompt:
-        "Esta es una foto de la matrícula de un vehículo español. " +
-        colorInstruction +
-        "Responde EXCLUSIVAMENTE con el texto de la matrícula (sin espacios ni guiones), " +
-        "o con la palabra NONE si no se puede leer ninguna matrícula en la imagen.",
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-    });
-
-    const text = r.texto.trim();
-    const plate = normalizePlateText(text);
-    return plate && plate !== "NONE" && plate.length >= 5 ? plate : null;
-  } catch (error) {
-    console.error("detectPlateFromImage error:", error);
-    return null;
-  }
-}
-
-/**
- * Como detectPlateFromImage, pero diciendo además qué caracteres ha leído con
- * duda (0/O, 8/B, 1/I, 5/S, 2/Z, una letra tapada por barro…). Lo usa el alta
- * de vehículos de la tablet: antes de crear un camión nuevo hay que estar
- * seguros de la matrícula, y una duda se resuelve repitiendo la foto.
- *
- * `dudosos` son posiciones (desde 0) sobre la matrícula ya normalizada.
- */
-async function detectarMatriculaConDudas(
-  imageUrl: string
-): Promise<{ plate: string | null; dudosos: number[] }> {
-  try {
-    const r = await pedirIA<{ matricula: string | null; dudosos: number[] }>({
-      operacion: "tyrecontrol.detectarMatricula",
-      proposito: "documento",
-      prompt:
-        "Esta es una foto de la matrícula de un vehículo español. " +
-        "En España la matrícula BLANCA es la del CAMIÓN/vehículo y la ROJA la del REMOLQUE. " +
-        "Si aparecen las dos, devuelve SOLO la BLANCA. " +
-        "Devuelve la matrícula sin espacios ni guiones, o null si no se puede leer. " +
-        "En `dudosos` pon las posiciones (empezando en 0, sobre la matrícula sin espacios) de los " +
-        "caracteres de los que NO estés seguro: confusiones como 0/O, 8/B, 1/I, 5/S, 2/Z, o letras " +
-        "tapadas, borrosas o cortadas. Lista vacía si la lees entera con seguridad.",
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-      esquema: {
-        nombre: "matricula_con_dudas",
-        schema: {
-          type: "object", additionalProperties: false,
-          required: ["matricula", "dudosos"],
-          properties: {
-            matricula: { type: ["string", "null"] },
-            dudosos: { type: "array", items: { type: "integer" } },
-          },
-        },
-      },
-    });
-    const datos: Partial<{ matricula: unknown; dudosos: unknown }> = r.datos ?? {};
-    const plate = normalizePlateText(datos.matricula);
-    if (!plate || plate === "NONE" || plate.length < 5) return { plate: null, dudosos: [] };
-    const posiciones: unknown[] = Array.isArray(datos.dudosos) ? datos.dudosos : [];
-    const dudosos = [...new Set(
-      posiciones.filter((i): i is number => Number.isInteger(i) && (i as number) >= 0 && (i as number) < plate.length)
-    )].sort((a, b) => a - b);
-    return { plate, dudosos };
-  } catch (error) {
-    console.error("detectarMatriculaConDudas error:", error);
-    return { plate: null, dudosos: [] };
-  }
-}
-
-// Detecta a la vez la matrícula BLANCA (camión) y la ROJA (remolque) de una sola foto.
-// Devuelve { white, red } con cada matrícula normalizada o null si no se lee.
-/**
- * Como detectPlateFromImage, pero devolviendo también el país de la banda
- * azul. La usa la foto de la matrícula de los trabajos de OTF.
- */
-async function detectarMatriculaYPais(
-  imageUrl: string,
-  options: { preferColor?: "white" | "red" } = {}
-): Promise<{ matricula: string | null; pais: string | null }> {
-  try {
-    const remolque = options.preferColor === "red";
-    const r = await pedirIA<{ matricula: string | null; pais: string | null }>({
-      operacion: "assist.detectPlateCountry",
-      proposito: "documento",
-      prompt:
-        "Foto de la matrícula de un vehículo, normalmente español pero puede ser de otro país. " +
-        (remolque
-          ? "En España la matrícula ROJA es la del REMOLQUE: si aparecen varias, devuelve la ROJA. "
-          : "En España la matrícula BLANCA es la del camión y la ROJA la del remolque: si aparecen las dos, devuelve la BLANCA. ") +
-        "En «matricula» pon el texto de la matrícula sin espacios ni guiones, o null si no se lee. " +
-        INSTRUCCION_PAIS,
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-      esquema: {
-        nombre: "matricula_pais",
-        schema: {
-          type: "object", additionalProperties: false,
-          required: ["matricula", "pais"],
-          properties: { matricula: { type: ["string", "null"] }, pais: { type: ["string", "null"] } },
-        },
-      },
-    });
-    const p = normalizePlateText(r.datos?.matricula);
-    return { matricula: p && p !== "NONE" && p.length >= 5 ? p : null, pais: r.datos?.pais ?? null };
-  } catch (error) {
-    console.error("detectarMatriculaYPais error:", error);
-    return { matricula: null, pais: null };
-  }
-}
-
-async function detectBothPlatesFromImage(
-  imageUrl: string
-): Promise<{ white: string | null; red: string | null; whiteCountry: string | null }> {
-  try {
-    const r = await pedirIA<{ blanca: string | null; roja: string | null; pais: string | null }>({
-      operacion: "assist.detectBothPlates",
-      proposito: "documento",
-      prompt:
-        // Casi siempre españoles, pero no siempre: el país se lee de la banda azul.
-        "Foto de matrículas de vehículos, normalmente españoles. En España la matrícula BLANCA es del CAMIÓN " +
-        "y la matrícula ROJA es del REMOLQUE. " +
-        "La matrícula del REMOLQUE (roja) tiene el formato: una 'R' seguida de 4 dígitos y 3 letras (ej. R0000BBB, R1234BCD). " +
-        "Identifica las matrículas que aparezcan. " +
-        "La 'roja' debe empezar por R y seguir el formato R+4 dígitos+3 letras. " +
-        "Usa null en el campo si esa matrícula no aparece o no es legible. Sin espacios ni guiones. " +
-        "Si el camión no es español, su matrícula va igualmente en «blanca». " +
-        INSTRUCCION_PAIS.replace("la placa", "la placa del camión"),
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-      esquema: {
-        nombre: "matriculas",
-        schema: {
-          type: "object", additionalProperties: false,
-          required: ["blanca", "roja", "pais"],
-          properties: {
-            blanca: { type: ["string", "null"] },
-            roja: { type: ["string", "null"] },
-            pais: { type: ["string", "null"] },
-          },
-        },
-      },
-    });
-
-    const parsed: any = r.datos ?? {};
-
-    const normOrNull = (v: unknown) => {
-      const p = normalizePlateText(v);
-      return p && p !== "NONE" && p.length >= 5 ? p : null;
-    };
-    return { white: normOrNull(parsed.blanca), red: normOrNull(parsed.roja), whiteCountry: parsed.pais ?? null };
-  } catch (error) {
-    console.error("detectBothPlatesFromImage error:", error);
-    return { white: null, red: null, whiteCountry: null };
-  }
-}
 
 app.post(
   "/api/roadside-assistances/:id/files",
@@ -10996,18 +10831,8 @@ app.post(
         .from(SUPABASE_ROADSIDE_BUCKET)
         .getPublicUrl(storagePath);
 
-      let detectedPlate: string | null = null;
-      let detectedRemolquePlate: string | null = null;
-      let detectedCountry: string | null = null;
-      if (kind === "matricula_camion") {
-        // Detecta blanca (camión) y roja (remolque) a la vez, y el país del camión
-        const both = await detectBothPlatesFromImage(publicData.publicUrl);
-        detectedPlate = both.white;
-        detectedRemolquePlate = both.red;
-        detectedCountry = both.whiteCountry;
-      } else if (kind === "matricula_remolque") {
-        detectedPlate = await detectPlateFromImage(publicData.publicUrl, { preferColor: "red" });
-      }
+      const lectura = await leerMatriculasDeFoto(kind, publicData.publicUrl);
+      const { detectedPlate, detectedRemolquePlate } = lectura;
 
       const result = await db.query(
         `INSERT INTO roadside_assistance_files ("assistanceId", kind, url, "fileName", "createdAtMs", "detectedPlate", "capturadaAtMs")
@@ -11056,51 +10881,9 @@ app.post(
         });
       }
 
-      let plateAction: "none" | "assigned" | "match" | "mismatch" = "none";
-      let currentPlateAfter: string | null = null;
-
-      if (kind === "matricula_camion" && detectedPlate) {
-        const assistanceResult = await db.query(
-          `SELECT plate FROM roadside_assistances WHERE id = $1 LIMIT 1`,
-          [id]
-        );
-        const currentPlate = normalizePlateText(assistanceResult.rows[0]?.plate);
-
-        if (!currentPlate) {
-          await db.query(
-            `UPDATE roadside_assistances SET plate = $2 WHERE id = $1`,
-            [id, detectedPlate]
-          );
-          plateAction = "assigned";
-          currentPlateAfter = detectedPlate;
-        } else if (currentPlate === detectedPlate) {
-          plateAction = "match";
-          currentPlateAfter = currentPlate;
-        } else {
-          await db.query(
-            `UPDATE roadside_assistances SET "plateMismatch" = true WHERE id = $1`,
-            [id]
-          );
-          plateAction = "mismatch";
-          currentPlateAfter = currentPlate;
-        }
-      }
-
-      /*
-       * El país de la matrícula, leído de la banda azul. Solo si la matrícula
-       * leída es la de la asistencia (no la de otro vehículo de la foto) y la
-       * oficina no había puesto ya uno: lo puesto a mano no se pisa.
-       */
-      let paisLeido: string | null = null;
-      if (kind === "matricula_camion" && currentPlateAfter) {
-        paisLeido = paisParaGuardar(detectedCountry, detectedPlate, currentPlateAfter, normalizePlateText);
-        if (paisLeido) {
-          await db.query(
-            `UPDATE roadside_assistances SET "paisMatricula" = $2 WHERE id = $1 AND "paisMatricula" IS NULL`,
-            [id, paisLeido]
-          ).catch((e) => console.error("país de la matrícula:", e?.message));
-        }
-      }
+      // Escribe la matrícula si estaba vacía; la puesta a mano no se pisa.
+      const { plateAction, currentPlate: currentPlateAfter, paisLeido } =
+        await aplicarMatriculaDeFoto(db, id, kind, lectura);
 
       res.json({
         file: result.rows[0],
