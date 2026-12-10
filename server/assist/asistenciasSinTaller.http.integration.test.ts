@@ -66,6 +66,7 @@ describe.skipIf(!RUN)("asistencias sin taller (HTTP)", () => {
     db = (await import("../db.ts")).default;
     await initDb();
     await (await import("../core/auditoriaSchema.ts")).initAuditoria();
+    await (await import("./tallerAutomatico.ts")).initTallerAutomatico();
     const ahora = Date.now();
     const taller = async (nombre: string, activo = true) =>
       Number((await db.query(
@@ -158,6 +159,8 @@ describe.skipIf(!RUN)("asistencias sin taller (HTTP)", () => {
     const r = await pedir("POST", `/api/assist-sin-taller/${ids.A}/asignar`, { tallerId: T1, motivo: "Técnico y furgoneta del T1", confirmar: true });
     expect(r.status).toBe(200);
     expect(await tallerDe(ids.A)).toBe(T1);
+    const fila = (await db.query(`SELECT "tallerOrigen", "tallerRevisar" FROM roadside_assistances WHERE id = $1`, [ids.A])).rows[0];
+    expect(fila).toEqual({ tallerOrigen: "herramienta_sin_taller", tallerRevisar: null });
     const [a] = await auditoria(ids.A);
     expect(a.accion).toBe("assist.taller_asignado");
     expect(a.user_id).toBe("00000000-0000-4000-a000-00000000ad01");
@@ -198,6 +201,7 @@ describe.skipIf(!RUN)("asistencias sin taller (HTTP)", () => {
     const r = await pedir("POST", url, { motivo: "Era de otro taller", confirmar: true });
     expect(r.status).toBe(200);
     expect(await tallerDe(ids.A)).toBeNull();
+    expect((await db.query(`SELECT "tallerOrigen" FROM roadside_assistances WHERE id = $1`, [ids.A])).rows[0].tallerOrigen).toBeNull();
     const traza = await auditoria(ids.A);
     expect(traza.map((t: any) => t.accion)).toEqual(["assist.taller_asignado", "assist.taller_desasignado"]);
     expect(traza[1].detalle).toMatchObject({ tallerIdQuitado: T1, motivo: "Era de otro taller", usuario: "admin-prueba" });
