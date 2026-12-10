@@ -136,6 +136,7 @@ import { cotejarPlano, generarPosiciones } from "./tyrecontrol/posicionesDesdeCo
 import { initConnect, mountConnect, startConnectWorker } from "./connect/index.ts";
 import { initDriver, montarDriver, moduloEncendido as driverEncendido, urlPublicaDriver } from "./driver/index.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
+import { createUbicacionPegadaRouter, ubicacionPegadaActiva } from "./assist/ubicacion/index.ts";
 import { createRecepcionVehiculosRouter } from "./recepcionVehiculos/router.ts";
 import { decidirConCuentaExistente, type DuenoDeCuenta } from "./core/altaUsuario.ts";
 import { initEventLog } from "./eventlog/schema.ts";
@@ -24493,6 +24494,8 @@ mountConnect(app, requireLicensesAdmin);
  * módulo que se llama a sí mismo.
  */
 app.use("/api/dispatch", createDispatchRouter(requireSupervisorRole));
+// Alta móvil y WhatsApp · C1: ubicación pegada. Apagada salvo ASSIST_ALTA_RAPIDA_UBICACION=1.
+if (ubicacionPegadaActiva()) app.use("/api/assist/ubicacion", createUbicacionPegadaRouter(requireSupervisorRole));
 
 /*
  * Recepción rápida de vehículos desde el patio.

@@ -105,6 +105,8 @@ import ExpedienteAdministrativo from "./ExpedienteAdministrativo";
 import TyreControlVehiculo from "./TyreControlVehiculo";
 import SatisfactionSummaryCard from "./SatisfactionSummaryCard";
 import CorreoExpediente from "./CorreoExpediente";
+import { UbicacionPegada } from "./assist/UbicacionPegada";
+import { UBICACION_PEGADA } from "../modules/ubicacionPegadaApi";
 import SelectorSubcontrata, {
   guardarSubcontrata,
   SUBCONTRATA_VACIA,
@@ -2220,6 +2222,10 @@ export default function RoadsideAssistanceView({
                     ))}
                   </select>
                 </label>
+              )}
+
+              {UBICACION_PEGADA && (
+                <UbicacionPegada actual={draft} onAplicar={(c) => setDraft((prev) => ({ ...prev, ...c }))} />
               )}
 
               <label className="block">
