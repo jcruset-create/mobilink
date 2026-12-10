@@ -2,7 +2,7 @@
 
 **Línea de trabajo:** «Mobilink Assist — Creación móvil y WhatsApp» · rama base `claude/optimistic-albattani-gew2f3`
 **Fecha:** 10/12/2026 · **`main` de referencia:** `2726710` (#897), un commit por delante de la auditoría (#897 es de TyreControl y no toca nada de esta línea).
-**Estado:** plan aprobado con correcciones (secciones S y R; manda S). A0 y A1 implementados en el PR «Alta móvil y WhatsApp · A0 + A1». Sin merge, despliegue ni cambios en Render, y sin ningún WhatsApp real enviado.
+**Estado:** plan aprobado con correcciones (secciones T, S y R; manda la más reciente). A0 y A1 implementados en el PR «Alta móvil y WhatsApp · A0 + A1». Sin merge, despliegue ni cambios en Render, y sin ningún WhatsApp real enviado.
 
 > Reglas que se mantienen durante todo el trabajo:
 > - Nada se mergea sin tu autorización expresa.
@@ -10,6 +10,128 @@
 > - Mobilink Driver no se activa en producción.
 > - No se envía ningún WhatsApp real.
 > - Cada PR de esta línea lleva en el título el prefijo **«Alta móvil y WhatsApp ·»** y en la descripción «No mergear sin autorización».
+
+---
+
+## T. Tercera revisión: correcciones de A1 y A2, A3 y C1 (10/12/2026)
+
+**Donde contradiga a S o a R, manda T.** Se aplican tus confirmaciones:
+- borradores en el servidor, con caducidad inicial configurable de 72 h;
+- capturas conservadas 30 días;
+- teléfonos autorizados configurables por operador;
+- C3a antes de C2;
+- la captura WhatsApp es la vía principal del alta rápida desde el iPhone, y la captura tradicional se mantiene;
+- se reutiliza Central Pro donde sea compatible, sin interferir con ella.
+
+### T.1 Estado de los siete puntos
+
+| # | Punto | Estado | Dónde |
+|---|---|---|---|
+| 1 | Recuperación automática de altas incompletas tras una caída | **Resuelto** (A2) | T.4 |
+| 2 | Duplicados al descartar un alta incierta | **Resuelto** (A2) | T.4 |
+| 3 | Avisos guardados solo en memoria | **Resuelto** (A1): transacción real, sin memoria | T.3 |
+| 4 | Compatibilidad entre los interruptores de A1 y A2 | **Resuelto** y probado en las cuatro combinaciones | T.5 |
+| 5 | Aislamiento de capturas y borradores entre operadores | **Diseñado** (C3a, sin implementar) | `c3a-arquitectura.md` §4 |
+| 6 | Identificación inequívoca con capturas simultáneas | **Diseñado** (C3a, sin implementar) | `c3a-arquitectura.md` §5 |
+| 7 | Operaciones inciertas conservadas aunque caduque el borrador o se cierre sesión | **Resuelto para el alta** (A2); **diseñado para los borradores** (C3a) | T.4 y `c3a-arquitectura.md` §7 |
+
+### T.2 Criterio aplicado
+
+Un mecanismo que puede perder información **no** se ha tratado como equivalente a una transacción atómica. Cada vez que hay dos escrituras que deben ir juntas se usa una de estas dos opciones:
+- las dos van en la misma transacción;
+- la segunda se puede reconstruir siempre a partir de algo ya guardado en la primera, con un proceso que la repite sin duplicar y que sobrevive a un reinicio.
+
+### T.3 A1 · Estado y aviso en una transacción (#902)
+
+`cambiarEstadoConAviso` (`server/assist/notificaciones/avisos.ts`):
+
+1. `BEGIN`.
+2. El UPDATE de estado.
+3. Si la asistencia pasa a finalizada y no tiene token de informe, el token se genera dentro de la transacción. El aviso lleva así un enlace válido.
+4. `SAVEPOINT`.
+5. Se encola el aviso (clave única por asistencia y tipo).
+6. Si encolar falla: `ROLLBACK TO SAVEPOINT` y se guarda `encolado_fallido`, también dentro de la transacción. El worker lo reencola después.
+7. Si ni eso se puede guardar, la transacción entera se deshace: **el estado no cambia** y la ruta responde error.
+8. `COMMIT`. El worker se despierta.
+
+Lo que queda:
+- El respaldo en memoria **se ha eliminado**.
+- En modo legado (sin outbox) la ruta usa el pool como siempre.
+- Una guarda (`cableado.test.ts`) exige que los cuatro UPDATE de estado con aviso usen la transacción.
+
+### T.4 A2 · Recuperación, descarte e inciertas (#903)
+
+**Recuperación tras una caída (punto 1).**
+- La reserva de la clave guarda, **en la misma transacción del INSERT**, el contexto del alta: taller del creador, país de matrícula, backoffice, redirección, autor y ámbito.
+- Todos los pasos posteriores al INSERT están en `completarAltaAsistencia`. Ahí se incluyen evento, backoffice, diario, push y ocupación. Cada paso es idempotente: lleva una guarda `IS NULL` o `NOT EXISTS`, o una marca de paso hecho.
+- Un worker (cada 60 s, solo con el interruptor encendido) reclama con `FOR UPDATE SKIP LOCKED` las altas con asistencia, sin marca de completada y con más de 2 min. Repite `completarAltaAsistencia` con el contexto guardado y las marca completadas.
+- El push se envía **como mucho una vez**: la marca se pone antes de enviarlo. Si el proceso muere justo después de marcarlo, ese push se pierde. Se prefiere eso a un push repetido.
+
+**Descarte sin duplicados (punto 2).**
+- Descartar un alta incierta **anula la clave en el servidor** (`POST /clave/:clave/anular`).
+- Si la petición original llega tarde, encuentra la clave anulada y no crea nada (409 `ALTA_ANULADA`).
+- Si el alta ya existía, el descarte la recupera en vez de perderla.
+- Sin conexión no se descarta nada: los datos se quedan en el dispositivo.
+
+**Operaciones inciertas (punto 7).**
+- Las claves se conservan 30 días (`ASSIST_ALTA_IDEMPOTENTE_RETENCION_DIAS`, mínimo 2).
+- Mientras el servidor puede comprobar la clave (retención menos un día), un pendiente antiguo se resuelve **con la misma clave**:
+  - si existe, se recupera;
+  - si no consta, se crea con esa misma clave.
+- Solo pasado ese plazo se pide confirmación para usar una clave nueva.
+- Sin conexión, el pendiente **nunca caduca**.
+- **Cerrar sesión ya no borra nada.** Los pendientes son por usuario: otro usuario del mismo dispositivo no los ve.
+
+### T.5 Compatibilidad A1 × A2 (punto 4)
+
+El seguimiento al cliente lo enviaba el panel después del alta. Si un alta se recuperaba o se repetía, se podía mandar dos veces. Ahora el panel **reclama** el envío en el servidor (`POST /clave/:clave/seguimiento`), que concede como mucho una reclamación por clave.
+
+| A1 | A2 | Quién manda el seguimiento | Probado |
+|---|---|---|---|
+| legado | apagado | El panel, como siempre | sí |
+| legado | encendido | El panel, solo si gana la reclamación (una vez) | sí |
+| simulado o real | apagado | El outbox, dentro del alta | sí |
+| simulado o real | encendido | El outbox. La reclamación responde «no enviar» | sí |
+
+Si el envío reclamado falla, el panel lo dice y se reenvía a mano: no se reintenta solo.
+
+### T.6 A3 · Estado real de los WhatsApp en la ficha (PR aparte, apilado sobre A2)
+
+Interruptor del panel: `VITE_AVISOS_PANEL=1`.
+
+- Una ruta por lotes (`GET /api/assist/avisos?asistenciaIds=…`) da a la lista el último estado de cada aviso, con el teléfono enmascarado.
+- **Verde solo para «entregado» y «leído».** «Aceptado por Twilio» y «enviado» van en azul.
+- Un aviso incierto se ve en ámbar y solo se puede resolver a mano: «le llegó» o «no le llegó».
+- El reenvío solo existe para el seguimiento, en modo real, y pide confirmación.
+- En legado, el bloque dice la verdad: «enviado desde el panel, sin confirmación de entrega».
+
+**Códigos de error de Twilio: SIN verificar.** Desde este entorno no se llega a `twilio.com`. El panel enseña el código tal cual, con el enlace a su página oficial, y no se ha escrito ninguna explicación de cosecha propia.
+
+### T.7 C1 · Interpretar la ubicación pegada (PR aparte, sobre `main`)
+
+Interruptores: `ASSIST_ALTA_RAPIDA_UBICACION=1` (servidor) y `VITE_ALTA_RAPIDA_UBICACION=1` (panel).
+
+- **Sin red, en el panel:**
+  - coordenadas en grados (N/S/E/O/W);
+  - decimales;
+  - enlaces largos de Google Maps.
+- **Si hay dos ubicaciones distintas, no se elige ninguna.**
+- **En el servidor:**
+  - expansión de enlaces cortos con `fetchSeguro` (lista blanca de mapas, 5 saltos, 5 s, 2 MB);
+  - propuesta de dirección aproximada.
+- **En el formulario:**
+  - se enseña el origen;
+  - se rellena lo vacío;
+  - se pide confirmación antes de sustituir coordenadas, dirección o enlace.
+- El webhook de WhatsApp no se toca. Unificarlo con este intérprete queda para la Fase D.
+- **Aplazado:** resolver en el servidor un enlace corto guardado en «Google Maps» al crear el alta. Obligaría a tocar la ruta del alta.
+
+### T.8 Riesgos que siguen abiertos
+
+- El reenvío manual de «en camino» (`send-eta`) no cambia el estado y no va en transacción. Su aviso usa la misma clave idempotente.
+- Con la contraseña compartida del panel, todos los que la usan son **el mismo usuario** para A2 (y lo serían para C3a). C3a exige sesión personal (ver `c3a-arquitectura.md` §4).
+- SalidasPage y el alta desde la bandeja de WhatsApp aún no usan clave de idempotencia.
+- La tarjeta de la ficha se desborda en el móvil: el problema es anterior y se corrige en C2.
 
 ---
 
@@ -27,12 +149,10 @@ Esta sección recoge la segunda aprobación. **Donde contradiga a R o al resto d
 | Activar el modo real no envía avisos antiguos ni simulados | Cumple: los simulados no se reclaman en real y caducan; los antiguos caducan | «al activar el modo real no sale nada simulado ni antiguo», «el tope por hora frena…» |
 | Lista restrictiva de teléfonos para el piloto | Cumple: `ASSIST_WHATSAPP_TELEFONOS_PRUEBA`; vacía = nadie | «modo real con la lista de prueba vacía» |
 | Reinicio o caída sin envíos duplicados | Cumple: con la petición hecha → `incierta`; sin petición → vuelve a la cola | «un aviso enviando abandonado…», «una caída con la petición…» |
-| Fallo al encolar un aviso de estado: persistente y recuperable | **Corregido en esta revisión** (`recuperacion.ts`): se guarda como `encolado_fallido` y el worker lo reencola (idempotente, dentro de la caducidad y en el mismo modo). Si la base no responde, queda en memoria hasta poder escribirlo | «si encolar un aviso de estado falla…», «si ni el fallo se puede guardar…», «un fallo de encolado en simulado no se convierte…» |
+| Fallo al encolar un aviso de estado: no se pierde | **Rehecho en la tercera revisión (ver T.3)**: el cambio de estado y el aviso van en **una transacción**. Si encolar falla, el fallo se guarda como `encolado_fallido` en la misma transacción y el worker lo reencola. Si tampoco se puede guardar el fallo, la transacción entera se deshace y el estado no cambia. **Ya no hay nada en memoria** | «cambio de estado y aviso en una transacción…», «si ninguna de las dos tablas responde, el estado no cambia…», `cableado.test.ts` |
 | Apagado no crea tablas ni procesos ni cambia nada | Cumple | `cableado.test.ts`, «en modo legado el alta es el INSERT de siempre» |
 
-**Transacción atómica para los avisos de estado (estudiada).** El UPDATE de estado está en seis rutas de `index.ts` (botón de oficina, app del técnico, `send-eta`, Webfleet automático, finalizar del operario y finalizar de la oficina). Meterlas en una transacción con el aviso supone reescribirlas todas. Por eso se ha elegido la recuperación persistente equivalente.
-
-El único hueco que queda: si el proceso muere **mientras la base está caída**, lo guardado en memoria se pierde. En ese caso lo más probable es que tampoco se guardara el cambio de estado. Queda como mejora futura: un «estado + aviso» atómico cuando se unifiquen esas rutas.
+**Transacción atómica para los avisos de estado (hecha en la tercera revisión).** La versión anterior de esta sección proponía una «recuperación persistente equivalente» con un respaldo en memoria. **No era equivalente**: lo que estaba en memoria se perdía si el proceso moría con la base caída. Se ha sustituido por una transacción real (ver T.3). Son **cuatro** los UPDATE de estado que llevan aviso: «En camino» desde el panel, el estado del técnico, el estado de la oficina y el «en camino» automático de Webfleet. `send-eta` no cambia el estado y no lleva transacción (ver T.8).
 
 **Otro fallo corregido en esta revisión.** `send-eta`, de la app del técnico, pide «en camino» sin enlace de seguimiento. En modo outbox ese aviso nacía omitido y, al ser uno por asistencia, bloqueaba el bueno. Ahora el enlace se construye con el token de la asistencia.
 
@@ -54,6 +174,8 @@ Contrastada por ti. Es la referencia para la máquina de estados y las plantilla
 ### S.3 A2 · Idempotencia del alta (implementado; PR aparte, apilado sobre #902)
 
 Interruptor `ASSIST_ALTA_IDEMPOTENTE=1`; apagado por defecto.
+
+> **Actualizado en T.4.** Ya no es así: las claves se guardan 30 días, no se borra nada al cerrar sesión, y un pendiente se resuelve con la misma clave mientras el servidor pueda comprobarlo.
 
 **Servidor** (`server/assist/altaIdempotente/`):
 - La clave (`Idempotency-Key`) va ligada al **usuario** (sesión, o resumen de la contraseña del panel) y a su **ámbito** (taller).
