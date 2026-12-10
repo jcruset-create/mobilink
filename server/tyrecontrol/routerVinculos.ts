@@ -17,14 +17,14 @@
  * que cambia algo. Ni una cosa ni otra lleva dato alguno de TC.
  */
 
-import { json, Router, type Request, type RequestHandler, type Response } from "express";
+import { json, Router, type Request, type Response } from "express";
 import type { PoolClient } from "pg";
 
 import db from "../db.ts";
-import { alcanceDePanel, contextoDeAsistencia, puedeVerAsistencia, type UsuarioPanel } from "./contextoVehiculo.ts";
+import { accesoAsistencia, rolRestringido, type DepsAcceso } from "./accesoAsistencia.ts";
 import { guardarRelacionFlota, listarRelacionesFlota, revocarRelacionFlota } from "./flotas.ts";
 import {
-  perfilTc, puedeConsultarVehiculos, puedeCrearRelacionFlota, puedeVincularFueraDeAmbito, type PerfilTc, type Quien,
+  puedeConsultarVehiculos, puedeCrearRelacionFlota, puedeVincularFueraDeAmbito, type PerfilTc,
 } from "./permisosVinculo.ts";
 import { normalizarMatricula } from "./matricula.ts";
 import {
@@ -32,9 +32,9 @@ import {
   type FilaVinculo, type Rol,
 } from "./vinculoEmpresa.ts";
 
-export type UsuarioDelPanel = (UsuarioPanel & { userId?: string | null; username?: string | null }) | null;
+export type { UsuarioDelPanel } from "./accesoAsistencia.ts";
 
-type Deps = { guarda: RequestHandler; usuario: (req: Request) => Promise<UsuarioDelPanel> };
+type Deps = DepsAcceso;
 type ClientesAsistencia = { solicitanteClienteId: number | null; clienteFacturacionId: number | null };
 
 const fallo = (res: Response, e: unknown) => {
@@ -78,27 +78,13 @@ export function createVinculosRouter(deps: Deps): Router {
   r.use(json({ limit: "32kb" }));
   r.use(deps.guarda);
 
-  const quienDe = async (req: Request): Promise<{ quien: Quien; usuario: UsuarioDelPanel; perfil: PerfilTc }> => {
-    const usuario = await deps.usuario(req).catch(() => null);
-    const quien: Quien = {
-      userId: usuario?.userId ?? null,
-      nombre: usuario?.username ?? (usuario ? "usuario del panel" : "token del panel"),
-      esAdminAssist: usuario ? usuario.esAdmin === true : true, // el token clásico es administrador del panel
-    };
-    return { quien, usuario, perfil: await perfilTc(quien.userId) };
-  };
-
-  /** La asistencia, si se ve. Si no, 404 sin confirmar que exista. */
+  // Guardas compartidas con las rutas de ruedas (accesoAsistencia.ts) + el piloto.
+  const acceso = accesoAsistencia(deps);
+  const quienDe = acceso.quienDe;
   async function visible(req: Request, res: Response) {
-    const id = Number(req.params.id);
-    const { quien, usuario, perfil } = await quienDe(req);
-    const ctx = Number.isInteger(id) ? await contextoDeAsistencia(id) : null;
-    if (!ctx || !puedeVerAsistencia(alcanceDePanel(usuario), ctx)) {
-      res.status(404).json({ error: "Asistencia no encontrada" });
-      return null;
-    }
-    const a = (await db.query(`SELECT id, "solicitanteClienteId", "clienteFacturacionId" FROM roadside_assistances WHERE id = $1`, [id])).rows[0];
-    return { id, a, quien, perfil, fueraDePiloto: !dentroDelPiloto(a?.solicitanteClienteId, a?.clienteFacturacionId) };
+    const v = await acceso.visible(req, res);
+    if (!v) return null;
+    return { ...v, fueraDePiloto: !dentroDelPiloto(v.a?.solicitanteClienteId, v.a?.clienteFacturacionId) };
   }
 
   /** Lo que cambia algo, fuera del piloto: 409 sin más. Devuelve true si ha respondido. */
@@ -137,8 +123,7 @@ export function createVinculosRouter(deps: Deps): Router {
       } else if (v.estado === "NO_REGISTRADO" && !perfil?.superadmin) {
         estado = "SIN_COINCIDENCIA";
       }
-      const fuera = v.tc_empresa_id != null && !ambito.has(v.tc_empresa_id);
-      const restringido = fuera && !puedeConsultarVehiculos(perfil, v.tc_empresa_id!);
+      const restringido = rolRestringido(v, ambito, perfil);
       return { v, estado, motivo, restringido };
     }));
     const ver = filas.filter((f) => !f.restringido);
