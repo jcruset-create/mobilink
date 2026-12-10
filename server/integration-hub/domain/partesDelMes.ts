@@ -108,57 +108,88 @@ export async function pedirPorPartes(
   return { ...combinarPartes(partes), peticiones, partes };
 }
 
+/**
+ * Más de esto en un día no lo hace ningún vehículo de la flota (un autobús
+ * de línea larga ronda los 500). Sirve para descartar odómetros imposibles.
+ *
+ * ── Por qué ────────────────────────────────────────────────────────────────
+ *
+ * Pedido por días, Movertis devuelve a veces el odómetro de otra cosa: el de
+ * 3428KMZ en octubre de 2026 saltaba de 491.405 a 1.181.010 entre dos partes,
+ * y el hueco se rellenaba con esa resta (689.533 km en un mes); el de 7668JDF
+ * empezaba el mes en 1.138.630 y lo acababa en 418.839. Un odómetro solo se
+ * usa si es coherente: no va hacia atrás y no avanza más de lo que cabe en
+ * los días que pasan. Si no, el mes se queda sin dato (y se vuelve a pedir)
+ * en vez de guardar un número imposible.
+ */
+export const MAX_KM_DIA = 1000;
+
+const diasDe = (p: Parte) => p.dias[1] - p.dias[0] + 1;
+
 /** De las partes, el mes: suma lo que funciona y rellena los huecos con el odómetro. */
 export function combinarPartes(partes: Parte[]): Omit<MesPorPartes, "peticiones" | "partes"> {
   const orden = [...partes].sort((x, y) => x.dias[0] - y.dias[0]);
   const diasFallidos = orden.filter((p) => p.resultado.tipo === "error").flatMap((p) => rango(p.dias));
   const base = { diasFallidos, viajes: 0, kmPorOdometro: 0 };
+  const sinDato = (motivo: string) => ({ ...base, km: null, odometroInicial: null, odometroFinal: null, motivo });
   if (orden.some((p) => p.resultado.tipo === "sin_turno")) {
-    return { ...base, km: null, odometroInicial: null, odometroFinal: null, motivo: "No se ha podido pedir todo el mes (límite de peticiones)." };
+    return sinDato("No se ha podido pedir todo el mes (límite de peticiones).");
   }
 
   let km = 0;
   let viajes = 0;
   let kmPorOdometro = 0;
-  // La última parte buena CON odómetro, y si desde ella hay un hueco abierto.
+  // La última lectura buena del odómetro, el último día que cubre, y si desde ella hay un hueco abierto.
   let anterior: number | null = null;
+  let diaAnterior = 0;
   let hueco = false;
+  let odometroInicial: number | null = null;
   for (const p of orden) {
     const r = p.resultado;
     if (r.tipo === "error") { hueco = true; continue; }
     if (r.tipo !== "ok") continue;
+    if (r.km < 0 || r.km > MAX_KM_DIA * diasDe(p)) {
+      return sinDato(`Una parte trae ${Math.round(r.km)} km en ${diasDe(p)} día(s): imposible.`);
+    }
+    // El odómetro de la parte, solo si cuadra consigo mismo y con el anterior.
+    let ini = r.odometroInicial, fin = r.odometroFinal;
+    if (ini != null && fin != null && (fin < ini || fin - ini > MAX_KM_DIA * diasDe(p))) ini = fin = null;
+    const primera = ini ?? fin;
+    if (anterior != null && primera != null) {
+      const salto = primera - anterior;
+      const cabe = MAX_KM_DIA * Math.max(1, p.dias[0] - diaAnterior);
+      if (salto < -1 || salto > cabe) {
+        return sinDato(`El odómetro no es coherente entre las partes (de ${Math.round(anterior)} a ${Math.round(primera)} km): no se puede dar el mes por bueno.`);
+      }
+    }
     if (hueco) {
-      if (anterior == null || r.odometroInicial == null) {
-        if (r.odometroInicial == null && r.km === 0) continue; // parte vacía: el hueco sigue abierto
-        return { ...base, km: null, odometroInicial: null, odometroFinal: null,
-          motivo: "Hay días que fallan sin odómetro a los dos lados con el que rellenarlos." };
+      if (anterior == null || ini == null) {
+        if (ini == null && r.km === 0) continue; // parte vacía: el hueco sigue abierto
+        return sinDato("Hay días que fallan sin odómetro a los dos lados con el que rellenarlos.");
       }
-      const delta = r.odometroInicial - anterior;
-      if (delta < 0) {
-        return { ...base, km: null, odometroInicial: null, odometroFinal: null, motivo: "El odómetro va hacia atrás entre las partes." };
-      }
-      kmPorOdometro += delta;
+      kmPorOdometro += Math.max(0, ini - anterior);
       hueco = false;
     }
     km += r.km;
     viajes += r.viajes ?? 0;
-    if (r.odometroFinal != null) anterior = r.odometroFinal;
+    odometroInicial ??= ini;
+    if (fin != null) { anterior = fin; diaAnterior = p.dias[1]; }
+    else if (ini != null) { anterior = ini; diaAnterior = p.dias[0]; }
   }
-  if (hueco) {
-    return { ...base, km: null, odometroInicial: null, odometroFinal: null,
-      motivo: "Los últimos días del mes fallan y no hay odómetro después con el que rellenarlos." };
-  }
-  const conOdo = orden.filter((p) => p.resultado.tipo === "ok" && p.resultado.odometroInicial != null);
-  const ini = conOdo[0]?.resultado;
-  const fin = [...orden].reverse().find((p) => p.resultado.tipo === "ok" && p.resultado.odometroFinal != null)?.resultado;
-  const odometroInicial = ini?.tipo === "ok" ? ini.odometroInicial : null;
-  const odometroFinal = fin?.tipo === "ok" ? fin.odometroFinal : null;
+  if (hueco) return sinDato("Los últimos días del mes fallan y no hay odómetro después con el que rellenarlos.");
+
+  const odometroFinal = anterior;
   const total = km + kmPorOdometro;
+  const diasMes = orden.length ? orden[orden.length - 1].dias[1] - orden[0].dias[0] + 1 : 0;
+  if (total > MAX_KM_DIA * Math.max(1, diasMes)) {
+    return sinDato(`El mes suma ${Math.round(total)} km: imposible en ${diasMes} días.`);
+  }
 
   // Pedidas por días, las partes de al lado del día roto pueden traer km de
   // más: 0179JDJ en octubre sumaba 1.356 km con el odómetro avanzando 657
   // (26667399: 4.492 frente a 1.177). Los viajes pueden perder tramos, nunca
   // inventarlos: si la suma pasa del avance del odómetro del mes, manda él.
+  // (El odómetro ya está comprobado arriba: no va hacia atrás ni salta.)
   const avance = odometroInicial != null && odometroFinal != null ? odometroFinal - odometroInicial : null;
   if (avance != null && avance > 0 && total > avance * MARGEN_SOBRE_ODOMETRO) {
     return { diasFallidos, viajes, kmPorOdometro: avance, ajustadoAlOdometro: true, km: avance, odometroInicial, odometroFinal };

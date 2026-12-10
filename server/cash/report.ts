@@ -32,7 +32,7 @@ import { logoDeSemilla } from "./domain/banks.ts";
 import type { LineaDenominacion } from "./domain/inventory.ts";
 import { ErrorCaja, cargarDenominaciones } from "./repository.ts";
 import { detalleJornada } from "./service.ts";
-import { conteoPorOperacion, documentosDeJornada } from "./documents.ts";
+import { conteoPorOperacion, documentosDeJornada, rutaCierreErp } from "./documents.ts";
 import { pendientes } from "./treasury.ts";
 import { repartirArqueo } from "./domain/erpsplit.ts";
 import { composicionDeIngreso } from "./bankdeposits.ts";
@@ -215,7 +215,7 @@ export async function informeCierre(
 
   const imagenes = await imagenesDelCatalogo(denominaciones);
 
-  const portada = await construirPortada({
+  const { pdf: hojas, paginaTrasArqueo } = await construirPortada({
     detalle,
     caja: caja.rows[0] ?? null,
     fuera,
@@ -237,6 +237,20 @@ export async function informeCierre(
    */
   const cajaFila = caja.rows[0] as { centro?: string; nombre?: string } | undefined;
   const fecha = String(detalle.sesion.fecha ?? "").slice(0, 10);
+
+  /*
+   * El cierre de Genes, detrás de nuestro arqueo. Solo en el informe completo:
+   * la hoja que se imprime sola al cerrar sigue siendo la de siempre, y a esa
+   * hora Genes aún no ha cerrado.
+   */
+  const portada = conJustificantes
+    ? await intercalarCierreErp(hojas, {
+        sessionId,
+        cerrada: detalle.sesion.estado === "CLOSED",
+        en: paginaTrasArqueo,
+      })
+    : hojas;
+
   return montar(
     portada,
     conJustificantes
@@ -270,8 +284,14 @@ async function construirPortada(d: {
   etiquetaDe: (valor: number) => string;
   piezasDe: (valor: number) => number;
   piezasBolsaDe: (valor: number) => number;
-}): Promise<Buffer> {
+}): Promise<{ pdf: Buffer; paginaTrasArqueo: number | null }> {
   const { detalle, caja, fuera, conteos } = d;
+  /*
+   * Dónde empieza el listado de operaciones, cuando empieza en hoja limpia
+   * (detrás de las hojas del arqueo). Es el sitio del cierre de Genes: justo
+   * después de nuestro arqueo, para comparar una cifra con la otra.
+   */
+  let paginaTrasArqueo: number | null = null;
   const s = detalle.sesion;
 
   /*
@@ -863,6 +883,7 @@ async function construirPortada(d: {
 
     // El listado de operaciones empieza en hoja limpia, no debajo de esto.
     doc.addPage();
+    paginaTrasArqueo = doc.bufferedPageRange().count - 1;
   }
 
   // ── Listado de operaciones ──
@@ -990,7 +1011,7 @@ async function construirPortada(d: {
   doc.flushPages();
 
   doc.end();
-  return listo;
+  return { pdf: await listo, paginaTrasArqueo };
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
@@ -1017,6 +1038,58 @@ export type Anexo = {
    */
   claveImporte?: string;
 };
+
+/**
+ * Mete el PDF del cierre de Genes en el informe, entero, en `en` (la hoja
+ * donde empieza el listado de operaciones, o al final si no hay arqueo).
+ *
+ * Sin PDF, en su sitio va una página que lo dice —solo con la jornada
+ * cerrada: con ella abierta, Genes aún no ha cerrado—. Un PDF que no se puede
+ * leer deja también su página de aviso: el informe sale siempre.
+ */
+export async function intercalarCierreErp(
+  portada: Buffer,
+  o: { sessionId: number; cerrada: boolean; en: number | null }
+): Promise<Buffer> {
+  const adjunto = await rutaCierreErp(o.sessionId);
+  if (!adjunto && !o.cerrada) return portada;
+
+  const final = await PDFLib.load(portada);
+  const posicion = Math.min(o.en ?? final.getPageCount(), final.getPageCount());
+
+  const aviso = async (titulo: string, mensaje: string) => {
+    const fuente = await final.embedFont(StandardFonts.HelveticaBold);
+    const normal = await final.embedFont(StandardFonts.Helvetica);
+    const pagina = final.insertPage(posicion, [A4.ancho, A4.alto]);
+    pagina.drawRectangle({ x: 0, y: A4.alto - 58, width: A4.ancho, height: 58, color: rgb(0.063, 0.102, 0.2) });
+    pagina.drawText("Cierre de Genes", { x: 40, y: A4.alto - 36, size: 15, font: fuente, color: rgb(1, 1, 1) });
+    pagina.drawText(escribible(titulo), { x: 40, y: A4.alto - 110, size: 14, font: fuente, color: rgb(0.06, 0.09, 0.16) });
+    pagina.drawText(escribible(mensaje), { x: 40, y: A4.alto - 132, size: 10, font: normal, color: rgb(0.39, 0.45, 0.55) });
+  };
+
+  if (!adjunto) {
+    await aviso(
+      "Falta el cierre de Genes de este día",
+      "Se adjunta desde el Histórico, en la columna «Cierre Genes»."
+    );
+    return Buffer.from(await final.save());
+  }
+
+  const contenido = await leerDocumento(adjunto.ruta);
+  try {
+    if (!contenido) throw new Error("no está en el almacenamiento");
+    const genes = await PDFLib.load(contenido, { ignoreEncryption: true });
+    const paginas = await final.copyPages(genes, genes.getPageIndices());
+    paginas.forEach((p, i) => final.insertPage(posicion + i, p));
+  } catch (e) {
+    console.warn("Mobilink Cash: cierre de Genes no incrustable:", adjunto.nombre, e);
+    await aviso(
+      "El cierre de Genes no se ha podido incrustar",
+      `${adjunto.nombre.slice(0, 70)}: ábrelo desde el Histórico.`
+    );
+  }
+  return Buffer.from(await final.save());
+}
 
 /** A4, en puntos. */
 const A4 = { ancho: 595.28, alto: 841.89 };

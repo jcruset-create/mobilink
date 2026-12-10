@@ -95,6 +95,26 @@ for (const t of [
   HANDLERS[t] = commRetry;
 }
 
+/**
+ * Tipos que tienen su PROPIO worker y que este no debe tocar nunca.
+ *
+ * `integration_operations` es una tabla compartida: la cola de TyreControl
+ * (`server/tyrecontrol/outbox.ts`) también vive aquí y reintenta sus
+ * operaciones dejándolas en RETRY_PENDING. Si este worker las reclamase, al no
+ * tener handler para ellas las cerraría en MANUAL_REVIEW con NO_RETRY_HANDLER:
+ * la reparación no llegaría nunca a TyreControl y la asistencia seguiría
+ * diciendo «pendiente». Por eso se excluyen en el propio claim, no después:
+ * una operación que este worker no reclama no la puede estropear.
+ *
+ * Patrones LIKE (el `\_` es un guion bajo literal, no el comodín).
+ */
+export const TIPOS_CON_WORKER_PROPIO = ["TC\\_%"] as const;
+
+/** ¿Pertenece este tipo a otro worker? Misma regla que el claim, en JS. */
+export function tieneWorkerPropio(operationType: string): boolean {
+  return operationType.startsWith("TC_");
+}
+
 /** Claim atómico de un lote de operaciones RETRY_PENDING (nadie más las verá). */
 async function claimBatch(limit: number): Promise<OperationRow[]> {
   const { rows } = await pool.query(
@@ -102,12 +122,13 @@ async function claimBatch(limit: number): Promise<OperationRow[]> {
       WHERE id IN (
         SELECT id FROM integration_operations
          WHERE status = 'RETRY_PENDING'
+           AND NOT (operation_type LIKE ANY($3::text[]))
          ORDER BY updated_at_ms ASC
          LIMIT $1
          FOR UPDATE SKIP LOCKED
       )
       RETURNING *`,
-    [limit, Date.now()]
+    [limit, Date.now(), [...TIPOS_CON_WORKER_PROPIO]]
   );
   return rows;
 }
@@ -127,6 +148,17 @@ export async function runWorkerCycle(): Promise<WorkerCycleResult> {
   for (const op of batch) {
     const logCtx = { operationId: op.id, tenantId: op.tenant_id, correlationId: op.correlation_id };
     const handler = HANDLERS[op.operation_type];
+
+    // Segunda barrera: si por lo que sea llegase una de otro worker, se
+    // devuelve tal cual a la cola en vez de cerrarla en MANUAL_REVIEW.
+    if (tieneWorkerPropio(op.operation_type)) {
+      await pool.query(
+        `UPDATE integration_operations SET status = 'RETRY_PENDING' WHERE id = $1 AND status = 'PROCESSING'`,
+        [op.id]
+      );
+      result.claimed--;
+      continue;
+    }
 
     if (!handler) {
       result.noHandler++;

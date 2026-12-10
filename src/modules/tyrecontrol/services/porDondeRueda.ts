@@ -109,8 +109,15 @@ export interface RalentiPeriodo {
   tramosOk: number; tramosMalos: number; tramos: TramoRalenti[];
 }
 
+/** A qué horas y qué días rueda la flota marcada, y por qué carreteras (server/…/patronUso.ts). */
+export interface PatronUso {
+  porHora: number[];
+  porDiaSemana: number[];
+  carreteras: { ref: string; tipo: TipoVia; km: number }[];
+}
+
 export const porDondeRuedanFlota = (p: { empresaId?: string; desde: string; hasta: string }) =>
-  pedir<{ empresaId: string; desde: string; hasta: string; litrosHoraRalenti?: number; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias }>(
+  pedir<{ empresaId: string; desde: string; hasta: string; litrosHoraRalenti?: number; patron?: PatronUso; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias }>(
     `/flota?${new URLSearchParams({ ...(p.empresaId ? { empresaId: p.empresaId } : {}), desde: p.desde, hasta: p.hasta })}`,
   );
 

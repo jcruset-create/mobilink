@@ -210,10 +210,11 @@ export const ETIQUETA_DOOR_TYPE: Record<DoorType, string> = {
 };
 
 /** Cómo se llega al dispositivo. Sólo lo usa el adapter; el dominio no lo mira. */
-export const CONNECTION_TYPES = ["mock", "direct_http", "vpn_http", "rms"] as const;
+export const CONNECTION_TYPES = ["mock", "gateway", "direct_http", "vpn_http", "rms"] as const;
 export type ConnectionType = (typeof CONNECTION_TYPES)[number];
 export const ETIQUETA_CONNECTION_TYPE: Record<ConnectionType, string> = {
   mock: "Simulador",
+  gateway: "Pasarela del VPS (VPN RMS)",
   direct_http: "API RutOS directa (HTTPS)",
   vpn_http: "API RutOS por VPN",
   rms: "Teltonika RMS (preparado)",
@@ -256,7 +257,9 @@ export const ACCESS_REASONS = [
   "DEVICE_NOT_CONFIGURED",
   "DEVICE_DISABLED",
   "DEVICE_OFFLINE",
+  "DEVICE_IN_LAB",
   "RATE_LIMITED",
+  "DOOR_BUSY",
 ] as const;
 export type AccessReason = (typeof ACCESS_REASONS)[number];
 export const ETIQUETA_ACCESS_REASON: Record<AccessReason, string> = {
@@ -283,13 +286,110 @@ export const ETIQUETA_ACCESS_REASON: Record<AccessReason, string> = {
   DEVICE_NOT_CONFIGURED: "Puerta sin dispositivo",
   DEVICE_DISABLED: "Dispositivo deshabilitado",
   DEVICE_OFFLINE: "Dispositivo sin conexión",
+  DEVICE_IN_LAB: "Dispositivo en pruebas (laboratorio)",
   RATE_LIMITED: "Demasiados intentos",
+  DOOR_BUSY: "Otra orden en curso en la puerta",
 };
+
+/**
+ * Lo que puede enseñar el botón de una puerta tras pulsarlo. Nunca «puerta
+ * abierta»: sin un sensor sólo se sabe que el equipo activó la salida.
+ *   sent         orden enviada y activación confirmada por el equipo
+ *   pending      la misma pulsación sigue en curso (se está enviando)
+ *   denied       acceso denegado (permiso, horario, contrato…)
+ *   suspended    acceso suspendido (bloqueo administrativo, de seguridad o por impago)
+ *   offline      dispositivo desconectado: la orden no ha salido
+ *   error        error de comunicación: el equipo no la aceptó, o no se sabe
+ *                si llegó (no se reintenta sola)
+ */
+export const OPEN_OUTCOMES = ["sent", "pending", "denied", "suspended", "offline", "error"] as const;
+export type OpenOutcome = (typeof OPEN_OUTCOMES)[number];
+export const ETIQUETA_OPEN_OUTCOME: Record<OpenOutcome, string> = {
+  sent: "Orden enviada correctamente",
+  pending: "Enviando solicitud",
+  denied: "Acceso denegado",
+  suspended: "Acceso suspendido",
+  offline: "Dispositivo desconectado",
+  error: "Error de comunicación",
+};
+
+/** Etapa de un dispositivo: en LABORATORIO sólo lo usa el personal; en PRODUCCIÓN, los clientes. */
+export const DEVICE_STAGES = ["lab", "production"] as const;
+export type DeviceStage = (typeof DEVICE_STAGES)[number];
+export const ETIQUETA_DEVICE_STAGE: Record<DeviceStage, string> = {
+  lab: "Laboratorio",
+  production: "Producción",
+};
+
+/**
+ * Capa de la cadena en la que falló algo (INC-02):
+ *   Mobilink → Cloudflare Access → Cloudflare Tunnel → pasarela (VPS) → firma
+ *   → registro de la pasarela → VPN RMS → resolución del router → TLS del
+ *   router → autenticación RutOS → API RutOS → estado de la salida.
+ * Se decide con códigos y estados HTTP, nunca comparando textos.
+ */
+export const CAPAS_FALLO = [
+  "config_mobilink",
+  "cloudflare_access",
+  "cloudflare_tunnel",
+  "pasarela",
+  "firma_hmac",
+  "registro_pasarela",
+  "vpn_rms",
+  "resolucion_router",
+  "tls_router",
+  "auth_rutos",
+  "api_rutos",
+  "estado_salida",
+  "tiempo_agotado",
+  "apertura_incierta",
+  "desconocida",
+] as const;
+export type CapaFallo = (typeof CAPAS_FALLO)[number];
+export const ETIQUETA_CAPA_FALLO: Record<CapaFallo, string> = {
+  config_mobilink: "Configuración de Mobilink",
+  cloudflare_access: "Cloudflare Access",
+  cloudflare_tunnel: "Cloudflare Tunnel",
+  pasarela: "Servicio de la pasarela (VPS)",
+  firma_hmac: "Firma HMAC",
+  registro_pasarela: "Registro de la pasarela",
+  vpn_rms: "VPN RMS / router",
+  resolucion_router: "Resolución del router",
+  tls_router: "TLS del router",
+  auth_rutos: "Autenticación RutOS",
+  api_rutos: "API de RutOS",
+  estado_salida: "Estado de la salida",
+  tiempo_agotado: "Tiempo agotado",
+  apertura_incierta: "Resultado incierto",
+  desconocida: "Desconocida",
+};
+
+/** Modo en el que se ejecutó una apertura (lo devuelve quien la ejecuta). */
+export const EXECUTION_MODES = ["simulacion", "real", "desconocido"] as const;
+export type ExecutionMode = (typeof EXECUTION_MODES)[number];
+
+/**
+ * Fase de una apertura (INC-09). Lo que se sabe, sin adornos:
+ *   requested          solicitada, aún sin resultado
+ *   denied             no autorizada (no se mandó nada)
+ *   not_sent           autorizada pero NO salió hacia el equipo (seguro)
+ *   impulse_confirmed  el equipo confirmó el impulso de la salida
+ *   impulse_not_confirmed  el equipo contestó sin confirmar el impulso
+ *   rejected           el equipo o la pasarela la rechazaron
+ *   interrupted        se cortó a mitad (reinicio): no se sabe si llegó
+ *   unknown            salió y no hubo respuesta: no se sabe si llegó
+ * La apertura FÍSICA no se sabe sin sensor: `physicalOpening`.
+ */
+export const OPEN_PHASES = ["requested", "denied", "not_sent", "impulse_confirmed", "impulse_not_confirmed", "rejected", "interrupted", "unknown"] as const;
+export type OpenPhase = (typeof OPEN_PHASES)[number];
+/** Sin sensor de puerta, la apertura física NUNCA se afirma. «sensor_*» queda para cuando haya sensor. */
+export const PHYSICAL_OPENINGS = ["not_verifiable", "sensor_open", "sensor_closed"] as const;
+export type PhysicalOpening = (typeof PHYSICAL_OPENINGS)[number];
 
 export const EXECUTION_STATUSES = ["not_attempted", "pending", "succeeded", "failed", "timeout"] as const;
 export type ExecutionStatus = (typeof EXECUTION_STATUSES)[number];
 
-export const SYNC_STATUSES = ["pending", "synced", "failed"] as const;
+export const SYNC_STATUSES = ["pending", "processing", "synced", "failed", "manual_review"] as const;
 export type SyncStatus = (typeof SYNC_STATUSES)[number];
 
 // ── Call Center ─────────────────────────────────────────────────────────────

@@ -17,6 +17,7 @@ export const PLANTILLAS = [
   "dunning.payment_demand",
   "dunning.formal_notice",
   "staff.task_created",
+  "staff.device_offline",
   "staff.subscription_cancelled",
   "staff.stripe_event_failed",
   "contract.cancellation_scheduled",
@@ -74,6 +75,11 @@ export function componer(p: Plantilla, d: DatosPlantilla): { subject: string; bo
       return {
         subject: `Aviso formal: deuda pendiente de la factura ${d.factura}`,
         body: `${hola}\n\nLa factura ${d.factura} por ${d.importe}${d.contrato ? `, del contrato ${d.contrato}` : ""}, continúa impagada. De no regularizarse, revisaremos la situación del contrato conforme a lo pactado en él. Si quieres resolverlo o necesitas hablar con nosotros, contesta a este correo.${firma}`,
+      };
+    case "staff.device_offline":
+      return {
+        subject: `Dispositivo de acceso sin conexión: ${d.trastero}`,
+        body: `El dispositivo «${d.trastero}» del centro ${d.empresa ?? ""} ha dejado de responder (${d.motivo ?? "sin detalle"}). Mientras tanto no se puede abrir desde la aplicación y los cambios de teléfonos quedan pendientes; las llamadas de los teléfonos ya autorizados siguen abriendo si el router tiene cobertura. Revisa la VPN y el router.`,
       };
     case "staff.task_created":
       return {

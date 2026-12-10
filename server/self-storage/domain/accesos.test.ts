@@ -11,7 +11,7 @@ const puerta = (extra: Partial<HechosPuerta> = {}): HechosPuerta => ({
   allowPhone: true,
   schedule: null,
   timezone: "Europe/Madrid",
-  salida: { enabled: true, dispositivo: { enabled: true, status: "online" } },
+  salida: { enabled: true, dispositivo: { enabled: true, status: "online", stage: "production" } },
   ...extra,
 });
 const contrato = (extra: Partial<HechosContrato> = {}): HechosContrato => ({
@@ -103,10 +103,28 @@ describe("evaluateAccess", () => {
 
   it("dispositivo: sin salida, deshabilitado u offline → no abre (sin falsos positivos)", () => {
     expect(evaluateAccess(puerta({ salida: null }), cliente([contrato()]), AHORA, "app").reason).toBe("DEVICE_NOT_CONFIGURED");
-    expect(evaluateAccess(puerta({ salida: { enabled: true, dispositivo: { enabled: false, status: "online" } } }), cliente([contrato()]), AHORA, "app").reason).toBe("DEVICE_DISABLED");
-    expect(evaluateAccess(puerta({ salida: { enabled: true, dispositivo: { enabled: true, status: "offline" } } }), cliente([contrato()]), AHORA, "app").reason).toBe("DEVICE_OFFLINE");
+    expect(evaluateAccess(puerta({ salida: { enabled: true, dispositivo: { enabled: false, status: "online", stage: "production" } } }), cliente([contrato()]), AHORA, "app").reason).toBe("DEVICE_DISABLED");
+    expect(evaluateAccess(puerta({ salida: { enabled: true, dispositivo: { enabled: true, status: "offline", stage: "production" } } }), cliente([contrato()]), AHORA, "app").reason).toBe("DEVICE_OFFLINE");
     // Un bloqueo se enseña antes que el estado del dispositivo.
     expect(evaluateAccess(puerta({ salida: null }), cliente([contrato({ bloqueos: ["security"] })]), AHORA, "app").reason).toBe("SECURITY_BLOCK");
+  });
+
+  it("dispositivo en LABORATORIO: el personal abre; clientes no, ni por la app ni por llamada (ni en su lista de teléfonos)", () => {
+    const lab = puerta({ salida: { enabled: true, dispositivo: { enabled: true, status: "online", stage: "lab" } } });
+    expect(evaluateAccess(lab, cliente([contrato()]), AHORA, "app").reason).toBe("DEVICE_IN_LAB");
+    expect(evaluateAccess(lab, cliente([contrato()]), AHORA, "phone").reason).toBe("DEVICE_IN_LAB");
+    // También al calcular la lista de teléfonos (que no mira el estado del dispositivo).
+    expect(evaluateAccess(lab, cliente([contrato()]), AHORA, "phone", { ignorarDispositivo: true }).reason).toBe("DEVICE_IN_LAB");
+    expect(evaluateAccess(lab, { tipo: "staff" }, AHORA, "admin").granted).toBe(true);
+    const prod = puerta({ salida: { enabled: true, dispositivo: { enabled: true, status: "online", stage: "production" } } });
+    expect(evaluateAccess(prod, cliente([contrato()]), AHORA, "app").granted).toBe(true);
+  });
+
+  it("INC-10 · sin etapa conocida es LABORATORIO (restrictivo): un cliente no abre; el personal sí", () => {
+    const sinEtapa = puerta({ salida: { enabled: true, dispositivo: { enabled: true, status: "online" } } });
+    expect(evaluateAccess(sinEtapa, cliente([contrato()]), AHORA, "app").reason).toBe("DEVICE_IN_LAB");
+    expect(evaluateAccess(sinEtapa, cliente([contrato()]), AHORA, "phone", { ignorarDispositivo: true }).reason).toBe("DEVICE_IN_LAB");
+    expect(evaluateAccess(sinEtapa, { tipo: "staff" }, AHORA, "admin").granted).toBe(true);
   });
 });
 
@@ -137,7 +155,7 @@ describe("teléfonos deseados de un dispositivo", () => {
 
   it("puerta sin llamada no aporta números; el estado del dispositivo no cuenta", () => {
     expect(telefonosDeseados([puerta({ allowPhone: false })], [{ phone: "+34600000001", actor: cliente([contrato()]), origen: "x" }], AHORA)).toEqual([]);
-    const offline = puerta({ salida: { enabled: true, dispositivo: { enabled: true, status: "offline" } } });
+    const offline = puerta({ salida: { enabled: true, dispositivo: { enabled: true, status: "offline", stage: "production" } } });
     expect(telefonosDeseados([offline], [{ phone: "+34600000001", actor: cliente([contrato()]), origen: "x" }], AHORA)).toEqual(["+34600000001"]);
   });
 });
