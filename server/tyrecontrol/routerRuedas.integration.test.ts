@@ -15,56 +15,12 @@ import { randomUUID } from "node:crypto";
 import express from "express";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { DDL_TC_SINTETICO } from "./supabaseSobreSql.ts";
+
 const RUN = process.env.RUN_DB_TESTS === "1" && !!process.env.DATABASE_URL;
 
-/* ── Supabase → SQL (solo lo que usan las lecturas de este flujo) ───────── */
-
-/** Parte por comas de primer nivel (respeta los paréntesis de los embebidos). */
-function columnas(sel: string): string[] {
-  const out: string[] = []; let nivel = 0; let actual = "";
-  for (const ch of sel) {
-    if (ch === "(") nivel++;
-    if (ch === ")") nivel--;
-    if (ch === "," && nivel === 0) { out.push(actual.trim()); actual = ""; } else actual += ch;
-  }
-  if (actual.trim()) out.push(actual.trim());
-  return out;
-}
-const SEGURO = /^[a-z_][a-z0-9_]*$/;
-function traducir(sel: string): string {
-  return columnas(sel).map((c) => {
-    const emb = c.match(/^(\w+):(\w+)\((.*)\)$/);
-    if (emb) {
-      const [, alias, tabla, cols] = emb;
-      const lista = columnas(cols).filter((x) => SEGURO.test(x)).join(", ");
-      return `(SELECT row_to_json(s) FROM (SELECT ${lista} FROM ${tabla} WHERE id = t.${alias}_id) s) AS ${alias}`;
-    }
-    if (!SEGURO.test(c)) throw new Error(`columna no admitida en la prueba: ${c}`);
-    return `t.${c}`;
-  }).join(", ");
-}
-
-vi.mock("../supabase.ts", () => {
-  function from(tabla: string) {
-    let sel = "*"; const donde: string[] = []; const vals: unknown[] = []; let orden = ""; let limite = "";
-    const correr = async () => {
-      const pg = (await import("../db.ts")).default;
-      const sql = `SELECT ${sel === "*" ? "t.*" : traducir(sel)} FROM ${tabla} t ${donde.length ? `WHERE ${donde.join(" AND ")}` : ""} ${orden} ${limite}`;
-      try { return { data: (await pg.query(sql, vals)).rows, error: null }; } catch (e) { return { data: null, error: { message: (e as Error).message } }; }
-    };
-    const api = {
-      select: (s: string) => { sel = s; return api; },
-      eq: (c: string, v: unknown) => { vals.push(String(v)); donde.push(`t.${c}::text = $${vals.length}`); return api; },
-      in: (c: string, v: unknown[]) => { vals.push(v.map(String)); donde.push(`t.${c}::text = ANY($${vals.length}::text[])`); return api; },
-      order: (c: string, o?: { ascending?: boolean }) => { orden = `ORDER BY t.${c} ${o?.ascending === false ? "DESC" : "ASC"}`; return api; },
-      limit: (n: number) => { limite = `LIMIT ${Number(n)}`; return correr(); },
-      maybeSingle: async () => { const r = await correr(); return { data: r.data?.[0] ?? null, error: r.error }; },
-      then: (ok: (x: unknown) => unknown, ko?: (e: unknown) => unknown) => correr().then(ok, ko),
-    };
-    return api;
-  }
-  return { supabase: { from }, supabaseAnonAuth: {}, SUPABASE_STORAGE_BUCKET: "avatars", SUPABASE_ROADSIDE_BUCKET: "roadside" };
-});
+// TyreControl simulado con tablas `tc_*` sintéticas (ver supabaseSobreSql.ts).
+vi.mock("../supabase.ts", async () => (await import("./supabaseSobreSql.ts")).moduloSupabaseSobreSql());
 
 let db: typeof import("../db.ts").default;
 let servidor: Server;
@@ -118,34 +74,7 @@ describe.skipIf(!RUN)("F2-1 · plano real de ruedas", () => {
     await initDb(); await initAuditoria(); await initConnect(); await initIntegrationHub();
     // TyreControl sintético (en la base real ya existe). Otras pruebas crean
     // versiones más simples de algunas tablas: se completan con lo que se usa.
-    await db.query(`
-      CREATE TABLE IF NOT EXISTS tc_empresas (id uuid PRIMARY KEY);
-      ALTER TABLE tc_empresas ADD COLUMN IF NOT EXISTS nombre text;
-      CREATE TABLE IF NOT EXISTS tc_vehiculos (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
-      ALTER TABLE tc_vehiculos ADD COLUMN IF NOT EXISTS empresa_id uuid, ADD COLUMN IF NOT EXISTS matricula text,
-        ADD COLUMN IF NOT EXISTS marca text, ADD COLUMN IF NOT EXISTS modelo text, ADD COLUMN IF NOT EXISTS tipo_vehiculo_id uuid,
-        ADD COLUMN IF NOT EXISTS activo boolean DEFAULT true, ADD COLUMN IF NOT EXISTS km_actual double precision,
-        ADD COLUMN IF NOT EXISTS origen_km text, ADD COLUMN IF NOT EXISTS updated_at timestamptz, ADD COLUMN IF NOT EXISTS config_ejes_id uuid;
-      CREATE TABLE IF NOT EXISTS tc_usuarios (id uuid PRIMARY KEY);
-      ALTER TABLE tc_usuarios ADD COLUMN IF NOT EXISTS empresa_id uuid, ADD COLUMN IF NOT EXISTS rol text,
-        ADD COLUMN IF NOT EXISTS activo boolean DEFAULT true, ADD COLUMN IF NOT EXISTS es_superadmin boolean DEFAULT false;
-      CREATE TABLE IF NOT EXISTS tc_operador_empresas (usuario_id uuid, empresa_id uuid);
-      CREATE TABLE IF NOT EXISTS tc_tipos_vehiculo (id uuid PRIMARY KEY, nombre text, configuracion_ejes text, imagen_chasis_url text, activo boolean DEFAULT true);
-      CREATE TABLE IF NOT EXISTS tc_config_ejes (id uuid PRIMARY KEY, imagen_chasis_url text);
-      CREATE TABLE IF NOT EXISTS tc_posiciones_vehiculo (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tipo_vehiculo_id uuid,
-        codigo_posicion text, nombre text, eje int, lado text, interior_exterior text, orden_visual int, activo boolean DEFAULT true,
-        pos_x double precision, pos_y double precision, pos_w double precision, pos_h double precision);
-      CREATE TABLE IF NOT EXISTS tc_neumaticos (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), marca text, modelo text, medida text,
-        dot text, numero_serie text, rfid_epc text, estado text, profundidad_actual_mm double precision, reesculturado boolean, girado_en_llanta boolean);
-      CREATE TABLE IF NOT EXISTS tc_montajes_actuales (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), vehiculo_id uuid, posicion_id uuid,
-        neumatico_id uuid, fecha_montaje text, km_montaje double precision);
-      CREATE TABLE IF NOT EXISTS tc_vehiculo_ejes (vehiculo_id uuid, eje int, ruedas int, medida_id uuid, tipo_llanta_id uuid);
-      CREATE TABLE IF NOT EXISTS tc_cat_medidas_neumatico (id uuid PRIMARY KEY, nombre text);
-      CREATE TABLE IF NOT EXISTS revisiones_vehiculo (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), vehiculo_id uuid, fecha_revision text,
-        km_vehiculo double precision, estado_revision text);
-      CREATE TABLE IF NOT EXISTS revisiones_neumaticos_detalle (revision_id uuid, posicion_id uuid, profundidad_mm double precision,
-        presion_bar double precision, estado_visual text, alerta_generada boolean, no_accesible boolean, neumatico_ausente boolean, foto_url text);
-    `);
+    await db.query(DDL_TC_SINTETICO);
     const V = await import("./vinculoEmpresa.ts");
     await V.initVinculos();
 
@@ -198,7 +127,7 @@ describe.skipIf(!RUN)("F2-1 · plano real de ruedas", () => {
     ID_SIN_POS = await crearAsistencia({ plate: `S${suf}`, solicitanteClienteId: C1, assignedTechName: TECNICO });
     await vincular(ID_SIN_POS, "tractora", `S${suf}`, "VINCULADO_AUTO", VS, E1);
 
-    const { montarRuedas } = await import("./routerRuedas.ts");
+    const { montarPlanoRuedas } = await import("./routerRuedas.ts");
     const deps = {
       guardaPanel: ((_req, _res, next) => next()) as express.RequestHandler,
       usuario: async (req: express.Request) => {
@@ -213,14 +142,14 @@ describe.skipIf(!RUN)("F2-1 · plano real de ruedas", () => {
       }) as express.RequestHandler,
     };
     const app = express();
-    expect(montarRuedas(app, deps, { TC_VINCULO_EMPRESA: "1", TC_RUEDAS: "1" })).toBe(true);
+    expect(montarPlanoRuedas(app, deps, { TC_VINCULO_EMPRESA: "1", TC_RUEDAS: "1" })).toBe(true);
     servidor = app.listen(0);
     await new Promise<void>((ok) => servidor.once("listening", () => ok()));
     base = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}`;
 
     // La misma app con la llave TC_RUEDAS apagada.
     const apagada = express();
-    expect(montarRuedas(apagada, deps, { TC_VINCULO_EMPRESA: "1" })).toBe(false);
+    expect(montarPlanoRuedas(apagada, deps, { TC_VINCULO_EMPRESA: "1" })).toBe(false);
     servidorApagado = apagada.listen(0);
     await new Promise<void>((ok) => servidorApagado.once("listening", () => ok()));
     baseApagado = `http://127.0.0.1:${(servidorApagado.address() as AddressInfo).port}`;
@@ -323,5 +252,18 @@ describe.skipIf(!RUN)("F2-1 · plano real de ruedas", () => {
   it("técnico: 404 si la asistencia no es suya; 401 sin sesión de operario", async () => {
     expect((await api(base, `/api/roadside-operator/assistances/${ID}/ruedas`, { tecnico: "Otro técnico" })).status).toBe(404);
     expect((await api(base, `/api/roadside-operator/assistances/${ID}/ruedas`, null)).status).toBe(401);
+  });
+
+  it("piloto de #913: fuera del piloto, ni el panel ni el técnico ven nada de TC", async () => {
+    const antes = process.env.TC_VINCULO_CLIENTES;
+    process.env.TC_VINCULO_CLIENTES = String(C1 + 1_000_000);
+    try {
+      expect((await api(base, `/api/tyrecontrol/asistencias/${ID}/ruedas`, { esAdmin: true })).body).toEqual({ fueraDePiloto: true, vehiculos: [], operaciones: [] });
+      expect((await api(base, `/api/roadside-operator/assistances/${ID}/ruedas`, { tecnico: TECNICO })).body).toEqual({ vehiculos: [] });
+      process.env.TC_VINCULO_CLIENTES = String(C1);
+      expect((await api(base, `/api/tyrecontrol/asistencias/${ID}/ruedas`, { esAdmin: true })).body.vehiculos.length).toBeGreaterThan(0);
+    } finally {
+      if (antes === undefined) delete process.env.TC_VINCULO_CLIENTES; else process.env.TC_VINCULO_CLIENTES = antes;
+    }
   });
 });

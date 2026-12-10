@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Plano } from "../otf/neumaticosTcServicio.ts";
-import { fusionarPlano, planoParaTecnico, ruedasEncendido, soloGeometria, ultimaProfundidad } from "./ruedas.ts";
+import { fusionarPlano, planoParaTecnico, posicionDelPlano, ruedasEncendido, soloGeometria, ultimaProfundidad } from "./ruedas.ts";
 import type { EstadoVehiculoTc, PosicionTc } from "./types.ts";
 
 const pos = (id: string, codigo: string, eje: number, lado: string, ie: string | null, xy: [number, number] | null) => ({
@@ -149,5 +149,30 @@ describe("vista del técnico (D3)", () => {
     const t = planoParaTecnico(f, false)!;
     expect(t.posiciones).toHaveLength(6);
     expect(t.posiciones.every((p) => p.neumatico === null && p.ultimaProfundidad === null)).toBe(true);
+  });
+});
+
+describe("posicionDelPlano: el código tiene que existir TAL CUAL en el plano", () => {
+  const f = fusionarPlano(plano("2x4", TRACTORA_4X2), estado([{ posicionId: "p0", montajeActualId: "m-0", neumatico: neum("Goodyear", 6) }]))!;
+
+  it("encuentra la posición solo con trim y mayúsculas", () => {
+    expect(posicionDelPlano(f, "E1_IZQ")).toMatchObject({ posicionId: "p0", montajeActualId: "m-0", neumaticoId: "n-Goodyear" });
+    expect(posicionDelPlano(f, "  e1_izq ")).toMatchObject({ posicionId: "p0" });
+  });
+
+  it("no convierte E1IZQ ni E1-IZQ ni «E1 IZQ» en E1_IZQ", () => {
+    for (const c of ["E1IZQ", "E1-IZQ", "E1 IZQ", "E1_IZQ_", "", null, undefined, 7]) expect(posicionDelPlano(f, c)).toBeNull();
+  });
+
+  it("una posición generada por la configuración (sin id de TC) no cuenta; sin plano, nada", () => {
+    const generado = fusionarPlano(plano("2x4", []), null);
+    expect(generado?.posiciones.length).toBeGreaterThan(0);
+    expect(posicionDelPlano(generado, generado!.posiciones[0].codigo)).toBeNull();
+    expect(posicionDelPlano(null, "E1_IZQ")).toBeNull();
+  });
+
+  it("neumaticoId acompaña al montaje y se quita en la vista solo geométrica", () => {
+    expect(f.posiciones.find((p) => p.codigo === "E1_DER")).toMatchObject({ montajeActualId: null, neumaticoId: null });
+    expect(soloGeometria(f)!.posiciones.every((p) => p.neumaticoId === null)).toBe(true);
   });
 });

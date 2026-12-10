@@ -184,7 +184,7 @@ import { montarRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
 import { almacenSupabase as almacenEvidenciasTc, asegurarBucketUnaVez, evidenciasEncendidas, initEvidencias } from "./tyrecontrol/evidenciasTc.ts";
 import { asignarValidadorNeumaticos, initPermisosRuedas } from "./tyrecontrol/permisosRuedas.ts";
 import { createEvidenciasRouter } from "./tyrecontrol/routerEvidencias.ts";
-import { montarRuedas as montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
+import { montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
 import { createPresenciaRouter } from "./tyrecontrol/presencia/router.ts";
 import { createSateliteRouter } from "./tyrecontrol/satelite/router.ts";
