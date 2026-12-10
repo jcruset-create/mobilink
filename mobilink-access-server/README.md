@@ -35,21 +35,24 @@ El navegador nunca habla con la pasarela.
 | Firma HMAC (con la consulta), idempotencia, límites, caducidad de aperturas, auditoría | **Implementado y probado** |
 | Repeticiones de firma e idempotencia de aperturas **persistentes**: aguantan un reinicio. Una apertura interrumpida por un reinicio no se repite | **Implementado y probado** |
 | Segunda llave de laboratorio: con `etapa: laboratorio` en el registro, solo el personal abre | **Implementado y probado** |
+| 1.2.0: una apertura interrumpida o repetida conserva el modo con que EMPEZÓ; una clave de idempotencia no vale para otra ruta (422); líneas dañadas del fichero de idempotencia se avisan y se saltan | **Implementado y probado** |
+| 1.2.0: registro de operaciones con cadena de huellas (`diagnostico registro`), más campos enmascarados y teléfonos dentro de textos | **Implementado y probado** |
+| 1.2.0: instalador con comprobaciones previas (nada se instala si fallan) y `mobilink-access listo` (ARRANCADO ≠ LISTO) | **Preparado y con pruebas estáticas. Sin ejecutar en el VPS** |
 | Modo SIMULACIÓN | **Implementado y probado** (un RUT241 simulado por dispositivo) |
 | Despliegue en el VPS ya preparado: instalador sin tocar OpenVPN ni el cortafuegos, versiones con vuelta atrás, diagnóstico, vigilancia, copias | **Preparado y con pruebas estáticas. Sin ejecutar en el VPS:** necesita autorización |
 | Comunicación real con el RUT241 desde el VPS | **Comprobada a mano** (7/12/2026): `curl` con el certificado verificado da HTTP 200, la API autentica, y `dout1` se activa 2000 ms y vuelve a 0. La pasarela aún no está instalada |
 | Accionamiento físico de la puerta | **Pendiente.** El equipo está en laboratorio, sin conectar a la puerta |
-| Sensor de puerta (din1) | **No existe.** «Orden enviada correctamente» o «impulso confirmado» **no** significa «puerta abierta». `GET /doors/:clave/status` responde `estadoPuerta: "desconocido"` |
+| Sensor de puerta (din1) | **No existe.** «Orden de apertura confirmada por el dispositivo» o «impulso confirmado» **no** significa «puerta abierta»: el panel y el portal dicen «apertura física no verificada». `GET /doors/:clave/status` responde `estadoPuerta: "desconocido"` |
 | Registro de las llamadas telefónicas que abren la puerta | **No implementado.** Hace falta que el router envíe sus eventos; no se inventan |
 
 ## Arrancar
 
-Requisito: Node 22.6 o superior. No tiene dependencias de ejecución (`npm install` no hace falta).
+Requisito: un Node 22.6 o superior **que ejecute TypeScript** (en el VPS, el oficial de nodejs.org: el paquete `nodejs` de Ubuntu 26.04 viene compilado sin TypeScript; ver [docs/GUIA-VPS.md](docs/GUIA-VPS.md), «1. Node»). No tiene dependencias de ejecución (`npm install` no hace falta).
 
 ```bash
 cp .env.example .env        # y edítalo
 set -a; . ./.env; set +a
-deployment/mobilink-node src/arrancar.ts      # añade --experimental-strip-types si hace falta
+deployment/mobilink-node src/arrancar.ts      # añade --experimental-strip-types si hace falta; NODE=… elige el Node
 ```
 
 En el VPS se instala como servicio: [docs/GUIA-VPS.md](docs/GUIA-VPS.md).
@@ -140,7 +143,7 @@ Solo es `completado` si lo releído cumple el plan.
 - **Certificado de cada router.** Se fija una vez con `scripts/fijar-certificado.ts`, comparando la huella a mano con la web del router. A partir de ahí se exige en cada conexión, y un certificado distinto corta la conexión antes de enviar nada.
 - **`file.exec`.** Solo se usa con el comando fijo `reload_config` y no se expone.
 - **Peticiones de la app.** No llevan IPs, rutas internas, comandos ni duraciones: solo la clave de una puerta o un dispositivo.
-- **Registro de operaciones** (`/var/lib/mobilink-access/operaciones-AAAA-MM.jsonl`). Sin contraseñas, tokens ni sesiones; los teléfonos aparecen con sus tres últimas cifras.
+- **Registro de operaciones** (`/var/lib/mobilink-access/operaciones-AAAA-MM.jsonl`). Sin contraseñas, tokens, sesiones, firmas, cookies ni claves; los teléfonos aparecen con sus tres últimas cifras, también dentro de mensajes de texto. Cada línea lleva una huella encadenada con la anterior: `sudo mobilink-access diagnostico registro` detecta líneas borradas, cambiadas o ilegibles.
 - **Registros del servicio.** JSON, una línea por petición (método, ruta, estado, duración), sin cuerpos, cabeceras de firma ni credenciales.
 - **Destinos.** Cada router tiene que resolver dentro de `redesPermitidas` (la VPN). Un DNS o un `/etc/hosts` cambiados no pueden sacar las credenciales de la VPN.
 - **Ejecución.** Usuario de servicio `mobilink-access`, sin shell ni sudo, con el endurecimiento de systemd (`NoNewPrivileges`, `ProtectSystem=strict`…). El servicio OpenVPN existente no se toca.
@@ -165,7 +168,8 @@ Los certificados de prueba se generan al vuelo con `openssl`. No hay ninguna cla
 - [Migración 0019 y despliegue de la app](docs/DESPLIEGUE-APP.md): orden exacto, verificación y recuperación
 - [Guía de despliegue en el VPS ya preparado](docs/GUIA-VPS.md): instalar, secretos, certificado, publicar la API, actualizar y volver atrás, recuperación
 - [Certificado del router](docs/CERTIFICADOS.md): verificación, CA y renovación
-- [Latencia](docs/LATENCIA.md): de dónde sale y cómo medirla
+- [Latencia](docs/LATENCIA.md): de dónde sale, lo medido el 8/12/2026 y cómo medirla
+- [Propuesta de migración a la UE](docs/MIGRACION-UE.md): beneficios, riesgos, procedimiento y vuelta atrás (no ejecutada)
 - [Lista de comprobaciones antes de producción](docs/CHECKLIST-PRODUCCION.md): laboratorio → producción
 - [Manual del panel «Control de accesos»](docs/MANUAL-PANEL.md): distintivos, aperturas, incidencias, teléfonos
 - [Ampliaciones: otro router u otro fabricante](docs/AMPLIACIONES.md)

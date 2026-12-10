@@ -36,6 +36,7 @@
   "include": [
     "server/connect/**/*.ts",
     "server/dispatch/**/*.ts",
+    "server/driver/**/*.ts",
     "server/acuerdos/**/*.ts",
     "server/enrutado/**/*.ts",
     "server/tyrecontrol/**/*.ts",

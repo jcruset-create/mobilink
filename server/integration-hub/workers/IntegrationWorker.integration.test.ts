@@ -139,7 +139,10 @@ describe.skipIf(!RUN)("Worker del Hub frente a la cola de TyreControl", () => {
     await worker.runWorkerCycle();
     expect(await estado(id)).toMatchObject({ status: "RETRY_PENDING" });
 
-    // Después el de TC la procesa de verdad.
+    // Después el de TC la procesa de verdad, cumplida su espera de backoff
+    // (la cola de TC espera 1 minuto tras el primer fallo).
+    await db.query(`UPDATE integration_operations SET updated_at_ms = $2 WHERE id = $1`,
+      [id, Date.now() - 2 * 60_000]);
     await outbox.cicloReparaciones();
     expect(ejecucionesTc).toBe(1);
     expect(await estado(id)).toMatchObject({ status: "COMPLETED" });

@@ -99,7 +99,7 @@ Debe dar `302` o `403`: Cloudflare Access la para antes de llegar al VPS.
 
 **Llave 1, Mobilink.** **PANEL DE MOBILINK**, con un usuario de personal: **ABRIR PUERTA**, con motivo «Prueba 6 · simulación».
 
-- **Esperado:** «Orden enviada correctamente», con el aviso de LABORATORIO y **sin** «Puerta abierta». Queda en el historial con tu nombre y el motivo.
+- **Esperado:** «[SIMULACIÓN] … No se ha generado ningún impulso eléctrico real», con el aviso de LABORATORIO y **sin** «Puerta abierta» (el modo es el que devuelve la operación, no el de la página). Queda en el historial con tu nombre y el motivo.
 - Un cliente de prueba (un contrato de prueba, **nunca** uno real) **no** ve la puerta en «Mis accesos». Un enlace temporal de prueba no la lista.
 
 **Llave 2, la pasarela.** **UBUNTU VPS:** una orden de «cliente» directamente a la pasarela. Va caducada (`caducaEn: 0`), así que nunca saldría:
@@ -180,7 +180,7 @@ sudo mobilink-access diagnostico telefonos reus-puerta-01
 **PANEL DE MOBILINK:** **ABRIR PUERTA**, con motivo «Prueba 11 · laboratorio».
 
 - **Esperado:**
-  - el panel dice «Orden enviada correctamente», con el aviso de LABORATORIO y **sin** «Puerta abierta»;
+  - el panel dice «[REAL] Orden de apertura confirmada por el dispositivo. Impulso confirmado. Apertura física no verificada», con el aviso de LABORATORIO y **sin** «Puerta abierta»;
   - en el router, `dout1` pasa a 1 (el LED o el relé reaccionan).
 - **Si falla:**
   - «Error de comunicación (sin confirmar)»: **no** se repite. Primero mira la prueba 13 (`GET /operations`) para saber si llegó;
@@ -203,7 +203,7 @@ sudo mobilink-access llamar GET /devices/reus-puerta-01/status
 
 **PANEL DE MOBILINK:**
 
-- el historial tiene la apertura de la prueba 11, con tu usuario, el motivo, «Orden enviada correctamente» y la latencia;
+- el historial tiene la apertura de la prueba 11, con tu usuario, el motivo, el modo REAL con que se ejecutó, la fase «impulso confirmado» y la latencia;
 - **doble clic rápido** en ABRIR PUERTA, con motivo «Prueba 13 · doble clic».
 
 **UBUNTU VPS:**
@@ -238,7 +238,7 @@ sudo systemctl stop mobilink-access-server
 **PANEL DE MOBILINK:**
 
 - **Probar conexión** → «Sin conexión»;
-- **ABRIR PUERTA** → «Dispositivo desconectado» o «Error de comunicación (sin confirmar)». **Nunca** «Orden enviada correctamente»;
+- **ABRIR PUERTA** → «Dispositivo desconectado» o «Error de comunicación (sin confirmar)». **Nunca** «Orden de apertura confirmada»; «Probar conexión» señala la capa (VPN/router si es la VPN, pasarela si es el servicio);
 - en **Incidencias** aparece.
 
 **UBUNTU VPS**, a los 5 minutos:

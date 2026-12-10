@@ -32,6 +32,8 @@ import {
   CONNECTION_TYPES,
   DOOR_TYPES,
   ETIQUETA_OPEN_OUTCOME,
+  ETIQUETA_CAPA_FALLO,
+  type EpisodioIncidencia,
   type ConnectionType,
   type DeviceStage,
   type Dispositivo,
@@ -42,7 +44,8 @@ import {
   type Zona,
 } from "../types";
 import { nuevoIdPeticion } from "../services/idPeticion";
-import { AvisoIncidencia, ChipSync, TelefonosDispositivo, hayIncidencia } from "../components/TelefonosDispositivo";
+import { EnvioUnico, mensajeAperturaPanel } from "../services/aperturaPanel";
+import { AvisoIncidencia, ChipSync, TelefonosDispositivo, VistaPreviaSincronizacion, hayIncidencia } from "../components/TelefonosDispositivo";
 import {
   Aviso,
   Cabecera,
@@ -95,6 +98,18 @@ function ChipEtapa({ etapa }: { etapa: DeviceStage | null | undefined }) {
   );
 }
 
+/** Fase de una apertura, tal y como se guardó (INC-09). */
+const ETQ_FASE: Record<string, string> = {
+  requested: "solicitada",
+  denied: "denegada",
+  not_sent: "no enviada",
+  impulse_confirmed: "impulso confirmado (apertura física no verificada)",
+  impulse_not_confirmed: "impulso NO confirmado",
+  rejected: "rechazada",
+  interrupted: "interrumpida",
+  unknown: "resultado desconocido",
+};
+
 function Latencia({ ms }: { ms: number | null | undefined }) {
   if (ms == null) return null;
   const c = ms < 1500 ? "text-emerald-300" : ms < 4000 ? "text-amber-300" : "text-rose-300";
@@ -137,7 +152,9 @@ export default function Puertas() {
   const probar = async (deviceId: string) => {
     try {
       const r = await api.probarDispositivo(deviceId);
-      setAviso(r.ok ? { tono: "bien", texto: `Conexión correcta (${r.latencyMs} ms).` } : { tono: "mal", texto: `Sin conexión: ${r.code ?? ""} ${r.message ?? ""}` });
+      // Con la capa donde falló y si es seguro o probable (INC-02): no todo es «el router no contesta».
+      const capa = r.diagnosis ? ` [${ETIQUETA_CAPA_FALLO[r.diagnosis.capa]} · ${r.diagnosis.certeza === "confirmada" ? "causa confirmada" : "causa probable"} · ${r.diagnosis.codigo}]` : "";
+      setAviso(r.ok ? { tono: "bien", texto: `Conexión correcta (${r.latencyMs} ms).` } : { tono: "mal", texto: `Fallo de conexión${capa}: ${r.message ?? r.code ?? ""}` });
       await cargar();
     } catch (e) {
       setError(msgError(e));
@@ -346,29 +363,27 @@ function AbrirPuerta({ p, modo, onCerrar, onHecho }: { p: Puerta; modo: ReturnTy
   const [enviando, setEnviando] = useState(false);
   // Uno por pulsación: si la red falla y se reintenta, va el MISMO y el servidor no manda una segunda orden.
   const [idPeticion] = useState(nuevoIdPeticion);
+  // Guarda síncrona: dos clics en el mismo instante no mandan dos peticiones (INC-07).
+  const [envio] = useState(() => new EnvioUnico());
   const abrir = async () => {
-    if (enviando) return;
-    setEnviando(true);
-    setError(null);
-    try {
-      const r = await api.abrirPuerta(p.id, motivo.trim(), idPeticion);
-      const sim = modo === "simulacion" ? " SIMULACIÓN: no se ha movido ninguna puerta." : "";
-      const lab = p.deviceStage === "lab" ? " Equipo en LABORATORIO: no está conectado a ninguna puerta." : "";
-      const repetida = r.repeated ? " (era la misma pulsación: no se ha mandado otra orden)" : "";
-      if (r.outcome === "sent")
-        onHecho(`${p.name}: orden enviada correctamente${repetida}. El equipo ha confirmado la activación de la salida; sin sensor no se sabe si la puerta se ha movido.${sim}${lab}`, true);
-      else
-        onHecho(
-          `${p.name}: ${ETIQUETA_OPEN_OUTCOME[r.outcome]}${r.decision === "denied" ? ` (${etqMotivoAcceso(r.reason)})` : ""}${repetida}. ${r.message}${
-            r.executionStatus === "timeout" ? " No se repite sola: comprueba el equipo antes de volver a pulsar." : ""
-          }`,
-          false
-        );
-    } catch (e) {
-      // Error de red o del servidor: se puede reintentar con el mismo identificador.
-      setError(`${msgError(e)} Si vuelves a pulsar, se manda la MISMA solicitud: nunca se abrirá dos veces.`);
-      setEnviando(false);
-    }
+    await envio.ejecutar(async () => {
+      setEnviando(true);
+      setError(null);
+      try {
+        const r = await api.abrirPuerta(p.id, motivo.trim(), idPeticion);
+        // El mensaje usa el modo que DEVUELVE la operación, no el de la página (INC-01).
+        const m = mensajeAperturaPanel(p.name, r, {
+          etapa: p.deviceStage,
+          etiquetaResultado: ETIQUETA_OPEN_OUTCOME[r.outcome],
+          etiquetaMotivo: r.decision === "denied" ? etqMotivoAcceso(r.reason) : null,
+        });
+        onHecho(m.texto, m.bien);
+      } catch (e) {
+        // Error de red o del servidor: se puede reintentar con el mismo identificador.
+        setError(`${msgError(e)} Si vuelves a pulsar, se manda la MISMA solicitud: nunca se abrirá dos veces.`);
+        setEnviando(false);
+      }
+    });
   };
   return (
     <Modal
@@ -394,7 +409,8 @@ function AbrirPuerta({ p, modo, onCerrar, onHecho }: { p: Puerta; modo: ReturnTy
         {modo === "real" && p.deviceStage === "lab" && (
           <Aviso tono="info">Equipo REAL en LABORATORIO: se activa su salida, pero todavía no está conectado a ninguna puerta.</Aviso>
         )}
-        {modo === "simulacion" && <Aviso tono="info">Dispositivo en SIMULACIÓN: se registra la apertura, pero no se mueve ninguna puerta.</Aviso>}
+        {modo === "simulacion" && <Aviso tono="info">Dispositivo en SIMULACIÓN: se registra la apertura, pero no se genera ningún impulso eléctrico real.</Aviso>}
+        <p className="text-[11px] text-slate-500">El modo de arriba es el último que dijo la pasarela. El resultado dirá el modo en el que SE EJECUTE la orden.</p>
         <TextField label="Motivo (opcional)" value={motivo} onChange={setMotivo} placeholder="Cliente sin batería, mantenimiento…" />
         <p className="text-[12px] text-slate-400">Apertura administrativa: queda registrada con tu nombre, la puerta, la hora, el motivo y el resultado del dispositivo.</p>
         {error && <ErrorBox>{error}</ErrorBox>}
@@ -480,6 +496,111 @@ function Incidencias({ centerId }: { centerId: string }) {
           ))}
         </tbody>
       </TableWrap>
+      <HistorialIncidencias centerId={centerId} vuelta={vuelta} />
+    </div>
+  );
+}
+
+const ETQ_EPISODIO: Record<string, string> = {
+  device_offline: "Sin conexión",
+  open_failed: "Apertura fallida",
+  open_unconfirmed: "Apertura sin confirmar",
+  sync_failed: "Sincronización fallida",
+  sync_manual_review: "Sincronización en revisión manual",
+};
+
+function duracion(s: number): string {
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  if (s < 86400) return `${(s / 3600).toFixed(1)} h`;
+  return `${(s / 86400).toFixed(1)} d`;
+}
+
+/** Historial persistente (INC-05): episodios con inicio, recuperación, duración y ocurrencias. */
+function HistorialIncidencias({ centerId, vuelta }: { centerId: string; vuelta: number }) {
+  const [estado, setEstado] = useState<"" | "open" | "resolved">("");
+  const [gravedad, setGravedad] = useState<"" | "high" | "medium" | "low">("");
+  const [desde, setDesde] = useState("");
+  const [lista, setLista] = useState<EpisodioIncidencia[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let vigente = true;
+    api
+      .historialIncidencias({ centerId, state: estado || undefined, severity: gravedad || undefined, desde: desde ? new Date(`${desde}T00:00:00`).toISOString() : undefined })
+      .then(
+        (l) => vigente && (setLista(l), setError(null)),
+        (e) => vigente && setError(msgError(e))
+      );
+    return () => {
+      vigente = false;
+    };
+  }, [centerId, estado, gravedad, desde, vuelta]);
+  return (
+    <div className="mt-4 space-y-2">
+      <div className="flex flex-wrap items-center gap-2 text-[12px] text-slate-400">
+        <span className="font-semibold uppercase text-slate-300">Historial</span>
+        <select className="rounded-lg bg-slate-800 px-2 py-1 text-slate-200" value={estado} onChange={(e) => setEstado(e.target.value as typeof estado)}>
+          <option value="">Activas y resueltas</option>
+          <option value="open">Sólo activas</option>
+          <option value="resolved">Sólo resueltas</option>
+        </select>
+        <select className="rounded-lg bg-slate-800 px-2 py-1 text-slate-200" value={gravedad} onChange={(e) => setGravedad(e.target.value as typeof gravedad)}>
+          <option value="">Cualquier gravedad</option>
+          <option value="high">Alta</option>
+          <option value="medium">Media</option>
+          <option value="low">Baja</option>
+        </select>
+        desde <input type="date" className="rounded-lg bg-slate-800 px-2 py-1 text-slate-200" value={desde} onChange={(e) => setDesde(e.target.value)} />
+      </div>
+      {error && <ErrorBox>{error}</ErrorBox>}
+      <TableWrap>
+        <thead>
+          <tr>
+            <th className={thCls}>Estado</th>
+            <th className={thCls}>Tipo · capa</th>
+            <th className={thCls}>Dispositivo · puerta</th>
+            <th className={thCls}>Inicio → recuperación</th>
+            <th className={thCls}>Duración</th>
+            <th className={thCls}>Veces</th>
+            <th className={thCls}>Detalle</th>
+          </tr>
+        </thead>
+        <tbody>
+          {!lista && !error && <EmptyRow cols={7} text="Cargando…" />}
+          {lista?.length === 0 && <EmptyRow cols={7} text="Sin episodios con estos filtros." />}
+          {lista?.map((i) => (
+            <tr key={i.id} className="border-t border-slate-700 align-top">
+              <td className={tdCls}>
+                {i.state === "open" ? <Pill className="bg-rose-500/20 text-rose-300">ACTIVA</Pill> : <Pill className="bg-emerald-500/20 text-emerald-300">Resuelta</Pill>}
+              </td>
+              <td className={`${tdCls} text-[12px]`}>
+                <div className="font-semibold">{ETQ_EPISODIO[i.kind] ?? i.kind}</div>
+                {i.layer && (
+                  <div className="text-slate-400">
+                    {ETIQUETA_CAPA_FALLO[i.layer] ?? i.layer} · {i.certainty === "confirmada" ? "confirmada" : "probable"}
+                    {i.code ? ` · ${i.code}` : ""}
+                  </div>
+                )}
+              </td>
+              <td className={`${tdCls} text-[12px]`}>
+                {i.deviceName ?? "—"}
+                {i.doorName && <div className="text-slate-400">{i.doorName}</div>}
+                {i.centerName && <div className="text-slate-500">{i.centerName}</div>}
+              </td>
+              <td className={`${tdCls} text-[12px]`}>
+                {fechaHora(i.startedAt)} → {i.resolvedAt ? fechaHora(i.resolvedAt) : "sigue"}
+                <div className="text-slate-500">última comprobación {fechaHora(i.lastCheckAt)}</div>
+              </td>
+              <td className={`${tdCls} text-[12px]`}>{duracion(i.durationS)}</td>
+              <td className={`${tdCls} text-[12px]`}>{i.occurrences}</td>
+              <td className={`${tdCls} max-w-[24rem] text-[12px]`}>
+                {i.detail}
+                {i.correlationId && <div className="text-slate-500">ref. {i.correlationId.slice(0, 8)}</div>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </TableWrap>
     </div>
   );
 }
@@ -519,8 +640,16 @@ function TarjetaDispositivo({
   const sim = d.simulation ?? {};
   const deseados = d.syncDesired ?? [];
   const reales = d.syncActual ?? [];
-  const enPasarela = d.connectionType === "gateway" && pasarela?.reachable ? pasarela.devices.find((x) => x.key === d.gatewayKey) : undefined;
+  // INC-03: «no está en el registro» SÓLO si el registro se ha consultado ahora. Si no se pudo,
+  // se dice por qué y se enseña el último registro conocido, marcado como antiguo.
+  const esPasarela = d.connectionType === "gateway";
+  const registroFresco = esPasarela && pasarela?.registry === "consultado" && !pasarela.stale;
+  const enPasarela = esPasarela && pasarela ? pasarela.devices.find((x) => x.key === d.gatewayKey) : undefined;
+  const etapaPasarela = enPasarela?.stage === "produccion" ? "production" : enPasarela?.stage === "laboratorio" ? "lab" : null;
+  // Último error HISTÓRICO frente a estado actual (INC-04).
+  const errorResuelto = !!d.lastError && d.status === "online" && !!d.lastSeenAt && (!d.lastErrorAt || d.lastSeenAt > d.lastErrorAt);
   const [editSalida, setEditSalida] = useState<Dispositivo["outputs"][number] | null>(null);
+  const [previa, setPrevia] = useState(false);
   return (
     <div className="space-y-3 rounded-xl border border-slate-700 bg-slate-800 p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -536,8 +665,20 @@ function TarjetaDispositivo({
             {d.firmware ? ` · firmware ${d.firmware}` : ""}
           </div>
           {d.credentialsSecretName && <div className="text-[11px] text-slate-500">Credenciales en la variable de entorno {d.credentialsSecretName}</div>}
-          {d.connectionType === "gateway" && pasarela?.reachable && !enPasarela && (
-            <div className="text-[12px] text-rose-300">La pasarela no tiene «{d.gatewayKey}» en su registro: revisa dispositivos.json en el VPS.</div>
+          {registroFresco && !enPasarela && (
+            <div className="text-[12px] text-rose-300">La pasarela no tiene «{d.gatewayKey}» en su registro (consultado {fechaHora(pasarela?.checkedAt ?? null)}): revisa dispositivos.json en el VPS.</div>
+          )}
+          {esPasarela && pasarela && pasarela.registry !== "consultado" && (
+            <div className="text-[12px] text-amber-300">
+              No se ha podido consultar el registro de la pasarela ({pasarela.registry ?? "desconocido"}
+              {pasarela.diagnosis ? ` · ${ETIQUETA_CAPA_FALLO[pasarela.diagnosis.capa]}, ${pasarela.diagnosis.certeza}` : ""}): no se sabe si «{d.gatewayKey}» está registrado.
+              {pasarela.stale && pasarela.lastGoodAt ? ` Último registro conocido: ${fechaHora(pasarela.lastGoodAt)} (ANTIGUO, ${enPasarela ? "estaba" : "no estaba"}).` : ""}
+            </div>
+          )}
+          {etapaPasarela && etapaPasarela !== d.stage && (
+            <div className="text-[12px] text-amber-300">
+              Etapa distinta: Mobilink «{d.stage === "production" ? "producción" : "laboratorio"}», pasarela «{enPasarela?.stage}». Se aplica la MÁS restrictiva: sólo abre el personal.
+            </div>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1 text-[11px]">
@@ -555,8 +696,8 @@ function TarjetaDispositivo({
           )}
           {gestiona && (
             <>
-              <button className={btnMini} onClick={() => void accion(() => api.sincronizarDispositivo(d.id))}>
-                Sincronizar
+              <button className={btnMini} onClick={() => setPrevia(true)}>
+                Sincronizar (ver plan)
               </button>
               <button className={btnMini} onClick={onEditar}>
                 Editar
@@ -571,11 +712,39 @@ function TarjetaDispositivo({
           mano. Pásalo a producción (Editar) sólo cuando esté conectado a la puerta y probado.
         </Aviso>
       )}
-      {d.lastError && (
-        <div className="text-[12px] text-rose-300">
-          Último error ({fechaHora(d.lastErrorAt)}): {d.lastError}
-        </div>
+      {previa && (
+        <VistaPreviaSincronizacion
+          deviceId={d.id}
+          nombre={d.name}
+          onCerrar={() => setPrevia(false)}
+          onHecho={() => {
+            setPrevia(false);
+            onCambio();
+          }}
+        />
       )}
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-slate-400">
+        <span>Última comprobación correcta: {fechaHora(d.lastSeenAt)}</span>
+        {esPasarela && <span>Pasarela: {pasarela?.reachable ? "contesta" : pasarela ? "no contesta" : "sin consultar"}</span>}
+        <span className={(d.openIncidents ?? 0) > 0 ? "font-semibold text-rose-300" : ""}>Incidencias abiertas: {d.openIncidents ?? 0}</span>
+        {d.lastOpen && (
+          <span className="flex items-center gap-1">
+            Última apertura {fechaHora(d.lastOpen.at)} ·
+            <ChipModo modo={d.lastOpen.mode ?? "desconocido"} /> {ETQ_FASE[d.lastOpen.phase ?? ""] ?? d.lastOpen.status}
+            {d.lastOpen.latencyMs != null ? ` · ${d.lastOpen.latencyMs} ms` : ""}
+          </span>
+        )}
+      </div>
+      {d.lastError &&
+        (errorResuelto ? (
+          <div className="text-[12px] text-slate-500">
+            Último error (resuelto; en línea desde {fechaHora(d.lastSeenAt)}) del {fechaHora(d.lastErrorAt)}: {d.lastError}
+          </div>
+        ) : (
+          <div className="text-[12px] text-rose-300">
+            Error actual (desde {fechaHora(d.lastErrorAt)}): {d.lastError}
+          </div>
+        ))}
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <div>
