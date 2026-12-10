@@ -1,8 +1,16 @@
 -- Fase 2 · Unidad 1 — Operaciones de neumáticos dentro de una asistencia (Assist).
--- Tabla `asistencia_tc_operaciones`: N operaciones por asistencia, una por rueda,
--- rol (tractora/remolque) y tipo, con estado de validación y de sincronización
--- separados (D10), procedencia del entrante (D4), destino del retirado (D5) y
--- kilometraje opcional con su origen (D8).
+-- Tabla `asistencia_tc_operaciones`: N operaciones por asistencia, con identidad
+-- propia y número de secuencia por rueda (asistencia, rol, posición), una VIVA
+-- por rueda y grupo (reparación / retirada), estado de validación y de
+-- sincronización separados (D10), procedencia del entrante (D4), destino del
+-- retirado (D5), kilometraje opcional con su origen (D8), marca de rectificación
+-- si el vínculo cambia de vehículo tras enviarla (D4 de 10/12) y destino
+-- propuesto por confirmar (D3 de 10/12).
+--
+-- Vale para una base SIN la tabla y para una que ya la tenía de la versión
+-- anterior de este PR (staging): las columnas nuevas van con ALTER, las filas
+-- existentes se numeran y su correlación gana la secuencia, y el índice de
+-- vivas por rueda y tipo se sustituye por el de rueda y grupo.
 --
 -- Para pegar A MANO en la base de Assist. Idempotente: se puede ejecutar dos veces.
 -- Es la MISMA definición que `initRuedas()` (server/tyrecontrol/operacionesRuedas/esquema.ts),
@@ -14,6 +22,10 @@
 --
 -- Reversión (solo si no hay datos que conservar):
 --   DROP TABLE IF EXISTS asistencia_tc_operaciones;
+-- Comprobación después de pegarla (solo lectura):
+--   SELECT count(*) FILTER (WHERE secuencia IS NULL) AS sin_secuencia,
+--          count(*) FILTER (WHERE correlation_id !~ ':[0-9]+$') AS correlacion_sin_secuencia
+--     FROM asistencia_tc_operaciones;   -- los dos a 0
 
 DO $$
 BEGIN
@@ -81,16 +93,57 @@ CREATE TABLE IF NOT EXISTS asistencia_tc_operaciones (
   CONSTRAINT ck_tc_op_sync_solo_validada CHECK (estado_sync IS NULL OR estado = 'VALIDADA'),
   CONSTRAINT ck_tc_op_fase0 CHECK ((origen = 'fase0') = (fase0 IS NOT NULL))
 );
--- Una operación viva por rueda y tipo (reparar y, si no se puede, sustituir: dos filas).
-CREATE UNIQUE INDEX IF NOT EXISTS uq_tc_op_rueda_viva
-  ON asistencia_tc_operaciones (assistance_id, rol, codigo_posicion, tipo)
-  WHERE estado NOT IN ('RECHAZADA','ANULADA');
+-- ── D1, D3 y D4 (10/12/2026). Columnas añadidas con ALTER para que el mismo
+-- DDL valga en una base nueva y en una que ya tenía la tabla (staging).
+--   secuencia               n.º de la operación en su rueda (asistencia, rol, posición): 1, 2, 3…
+--   requiere_rectificacion  ya aplicada en TC y el vínculo cambió de vehículo (D4): la rectifica la unidad 6
+--   destino_por_confirmar   destino del retirado PROPUESTO por la conversión de Fase 0 (D3): bloquea el envío
+ALTER TABLE asistencia_tc_operaciones ADD COLUMN IF NOT EXISTS secuencia INTEGER;
+ALTER TABLE asistencia_tc_operaciones ADD COLUMN IF NOT EXISTS requiere_rectificacion BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE asistencia_tc_operaciones ADD COLUMN IF NOT EXISTS destino_por_confirmar BOOLEAN NOT NULL DEFAULT false;
+-- Filas anteriores a D1: se numeran por orden de creación dentro de su rueda
+-- y su correlación (sin secuencia) gana la suya. Solo las que no han ido a la cola.
+UPDATE asistencia_tc_operaciones o SET secuencia = s.n + COALESCE(b.maximo, 0)
+  FROM (SELECT id, assistance_id, rol, codigo_posicion,
+               row_number() OVER (PARTITION BY assistance_id, rol, codigo_posicion ORDER BY id) AS n
+          FROM asistencia_tc_operaciones WHERE secuencia IS NULL) s
+  LEFT JOIN (SELECT assistance_id, rol, codigo_posicion, max(secuencia) AS maximo
+               FROM asistencia_tc_operaciones GROUP BY assistance_id, rol, codigo_posicion) b
+    ON b.assistance_id = s.assistance_id AND b.rol = s.rol AND b.codigo_posicion = s.codigo_posicion
+ WHERE o.id = s.id;
+UPDATE asistencia_tc_operaciones SET correlation_id = correlation_id || ':' || secuencia
+ WHERE integration_operation_id IS NULL
+   AND correlation_id ~ '^(assist|central):[^:]+:tc:(repair|replace|remove):(tractora|remolque):[A-Z0-9][A-Z0-9_]*$';
+ALTER TABLE asistencia_tc_operaciones ALTER COLUMN secuencia SET NOT NULL;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conname = 'ck_tc_op_secuencia' AND conrelid = 'asistencia_tc_operaciones'::regclass) THEN
+    ALTER TABLE asistencia_tc_operaciones ADD CONSTRAINT ck_tc_op_secuencia CHECK (secuencia >= 1);
+  END IF;
+END $$;
+-- D1: una VIVA por rueda y grupo. Viva = ni rechazada ni anulada ni ya
+-- aplicada en TC (ENVIADA/CONFIRMADA). Grupos: la reparación, y la retirada
+-- (sustitución y desmontaje, excluyentes entre sí). Sustituye al índice
+-- anterior por rueda y tipo, que no dejaba operaciones sucesivas.
+DROP INDEX IF EXISTS uq_tc_op_rueda_viva;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tc_op_rueda_viva_grupo
+  ON asistencia_tc_operaciones (assistance_id, rol, codigo_posicion,
+                                (CASE WHEN tipo = 'REPARACION' THEN 'REPARACION' ELSE 'RETIRADA' END))
+  WHERE estado NOT IN ('RECHAZADA','ANULADA')
+    AND (estado_sync IS NULL OR estado_sync NOT IN ('ENVIADA','CONFIRMADA'));
+-- D1: identidad propia. Cada operación tiene su número en la rueda, su
+-- correlación (que lleva la secuencia) y, como mucho, UN movimiento en la cola.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tc_op_secuencia ON asistencia_tc_operaciones (assistance_id, rol, codigo_posicion, secuencia);
+DROP INDEX IF EXISTS idx_tc_op_correlacion;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tc_op_correlacion ON asistencia_tc_operaciones (correlation_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tc_op_integracion ON asistencia_tc_operaciones (integration_operation_id)
+  WHERE integration_operation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_tc_op_rectificar ON asistencia_tc_operaciones (assistance_id) WHERE requiere_rectificacion;
 CREATE INDEX IF NOT EXISTS idx_tc_op_asistencia ON asistencia_tc_operaciones (assistance_id);
 CREATE INDEX IF NOT EXISTS idx_tc_op_bandeja ON asistencia_tc_operaciones (enviado_validar_at_ms)
   WHERE estado = 'PENDIENTE_VALIDAR';
 CREATE INDEX IF NOT EXISTS idx_tc_op_sync ON asistencia_tc_operaciones (estado_sync)
   WHERE estado_sync IN ('PENDIENTE','ERROR','CONFLICTO');
-CREATE INDEX IF NOT EXISTS idx_tc_op_correlacion ON asistencia_tc_operaciones (correlation_id);
 ALTER TABLE asistencia_tc_operaciones ENABLE ROW LEVEL SECURITY;
 DO $$ BEGIN REVOKE ALL ON asistencia_tc_operaciones FROM anon, authenticated; EXCEPTION WHEN undefined_object THEN NULL; END $$;
 DO $$ BEGIN REVOKE ALL ON SEQUENCE asistencia_tc_operaciones_id_seq FROM anon, authenticated; EXCEPTION WHEN undefined_object THEN NULL; END $$;

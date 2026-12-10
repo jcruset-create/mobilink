@@ -2,20 +2,42 @@
  * Fase 2 · Unidad 1 — Servicio de operaciones de ruedas sobre Postgres.
  *
  * Crear (idempotente por `client_op_id`), editar con bloqueo optimista
- * (`version`), anular y enviar a validar. Cada transición humana deja rastro en
- * `app_auditoria` con su propia entidad (`roadside_assistance_tc_op`).
+ * (`version`), recomprobar, anular y enviar a validar. Cada transición humana
+ * deja rastro en `app_auditoria` con su propia entidad (`roadside_assistance_tc_op`).
+ *
+ * La RUEDA la decide el servidor, nunca el cliente. Al crear, editar,
+ * recomprobar y enviar a validar, dentro de la transacción y con el vínculo
+ * del rol bloqueado:
+ *   · el vínculo está vigente (VINCULADO_AUTO/OFICINA) y es de ese vehículo;
+ *   · la posición existe en el plano REAL de ese vehículo en TC, con el código
+ *     exacto (solo trim y mayúsculas: `E1IZQ` no es `E1_IZQ`) → si no, 422
+ *     `posicion_inexistente`;
+ *   · `posicionId`, `montajeEsperado` (testigo, D9) y `neumaticoEsperado` se
+ *     leen de TC. El cliente no los manda; si los manda y no coinciden con TC,
+ *     409 `montaje_cambiado`;
+ *   · las tres operaciones exigen un neumático montado (testigo obligatorio):
+ *     el diseño no contempla montar en una posición vacía → 422
+ *     `sin_neumatico_montado`.
+ * Nunca se guarda una operación que no pase todo eso.
+ *
+ * Orden de bloqueo, siempre el mismo para no cruzarse con `recalcular`
+ * (asistencia → vínculo → operaciones): primero el vínculo, después la
+ * operación.
  *
  * Nada de aquí escribe en TyreControl ni en la cola (`integration_operations`):
- * solo la lee para detectar correlaciones ya usadas.
+ * solo lee TC y la cola.
  */
 
 import type { PoolClient } from "pg";
 
 import db from "../../db.ts";
-import { auditar, type FilaVinculo, type Rol } from "../vinculoEmpresa.ts";
+import { leerPlanoVehiculo } from "../planoVehiculo.ts";
+import { posicionDelPlano } from "../ruedas.ts";
+import { auditar, type CambioVehiculo, type FilaVinculo, type Rol } from "../vinculoEmpresa.ts";
 import {
-  columnasDeDatos, correlacionesAntiguas, correlacionOperacionAssist, esRol, esTipoOperacion, esUuid,
-  normalizarCodigoPosicion, OPERACION_COLA, transicion, validarDatos, validarKm, validarProfundidad, validarSaliente,
+  AVISO_VEHICULO_CAMBIADO, choqueEnRueda, codigoPosicionExacto, columnasDeDatos, comprobarTestigo, correlacionesAntiguas,
+  correlacionOperacionAssist, efectoCambioVehiculo, esRol, esTipoOperacion, esUuid, OPERACION_COLA, transicion,
+  validarDatos, validarKm, validarProfundidad,
   type Accion, type Actor, type Datos, type ErrorCampo, type Estado, type EstadoSync, type TipoOperacion,
 } from "./dominio.ts";
 
@@ -33,6 +55,8 @@ export type Autor = { nombre: string; userId: string | null };
 export type Operacion = {
   id: number; assistanceId: number; vinculoId: number | null; rol: Rol;
   tcVehiculoId: string; tcEmpresaId: string; posicionId: string | null; codigoPosicion: string; tipo: TipoOperacion;
+  /** D1: número de la operación en su rueda (asistencia, rol, posición). */
+  secuencia: number;
   montajeEsperado: string | null; neumaticoEsperado: string | null; saliente: Record<string, unknown> | null;
   profundidadMm: number | null; datos: Datos; procedenciaEntrante: string | null; destinoRetirado: string | null;
   km: { valor: number; origen: string; registradoAtMs: number | null } | null;
@@ -41,6 +65,12 @@ export type Operacion = {
   origen: string; creadoPor: string; enviadoValidarAtMs: number | null; validadoPor: string | null;
   validadoAtMs: number | null; motivoRechazo: string | null; anuladoPor: string | null; anuladoAtMs: number | null;
   motivoAnulacion: string | null; version: number; createdAtMs: number; updatedAtMs: number;
+  /** D4: ya aplicada en TC y el vínculo cambió de vehículo. La rectifica la unidad 6. */
+  requiereRectificacion: boolean;
+  /** D3: destino del retirado propuesto (conversión de Fase 0) que falta confirmar. */
+  destinoPorConfirmar: boolean;
+  /** D3: destino original de Fase 0 (o null si no viene de allí). */
+  destinoOriginal: string | null;
 };
 
 const n = (v: unknown) => (v == null ? null : Number(v));
@@ -50,7 +80,7 @@ export function aOperacion(x: any): Operacion {
   return {
     id: Number(x.id), assistanceId: Number(x.assistance_id), vinculoId: n(x.vinculo_id), rol: x.rol,
     tcVehiculoId: x.tc_vehiculo_id, tcEmpresaId: x.tc_empresa_id, posicionId: x.posicion_id, codigoPosicion: x.codigo_posicion,
-    tipo: x.tipo, montajeEsperado: x.montaje_esperado, neumaticoEsperado: x.neumatico_esperado, saliente: x.saliente,
+    secuencia: Number(x.secuencia), tipo: x.tipo, montajeEsperado: x.montaje_esperado, neumaticoEsperado: x.neumatico_esperado, saliente: x.saliente,
     profundidadMm: n(x.profundidad_mm), datos: x.datos ?? {}, procedenciaEntrante: x.procedencia_entrante,
     destinoRetirado: x.destino_retirado,
     km: x.km == null ? null : { valor: Number(x.km), origen: x.km_origen, registradoAtMs: n(x.km_registrado_at_ms) },
@@ -60,6 +90,8 @@ export function aOperacion(x: any): Operacion {
     validadoAtMs: n(x.validado_at_ms), motivoRechazo: x.motivo_rechazo, anuladoPor: x.anulado_por,
     anuladoAtMs: n(x.anulado_at_ms), motivoAnulacion: x.motivo_anulacion, version: Number(x.version),
     createdAtMs: Number(x.created_at_ms), updatedAtMs: Number(x.updated_at_ms),
+    requiereRectificacion: x.requiere_rectificacion === true, destinoPorConfirmar: x.destino_por_confirmar === true,
+    destinoOriginal: x.fase0?.tcDestinoRetirado ?? null,
   };
 }
 
@@ -96,28 +128,108 @@ export async function leerOperacion(assistanceId: number, opId: number, c: Ejecu
   return r.rows[0] ? aOperacion(r.rows[0]) : null;
 }
 
+/* ── La rueda según TC ───────────────────────────────────────────────────── */
+
+/** Lo que el SERVIDOR fija de la rueda leyendo TC. */
+export type RuedaTc = {
+  posicionId: string; codigo: string; montajeActualId: string | null; neumaticoId: string | null;
+  saliente: Record<string, string | number> | null;
+};
+
+const texto80 = (v: unknown) => (v == null || v === "" ? undefined : String(v).slice(0, 80));
+
+/**
+ * La posición `codigo` en el plano REAL del vehículo, con su montaje. Lee TC
+ * (solo lectura). TC caído → 503 sin guardar nada; vehículo que ya no está →
+ * 409; código que no está tal cual en el plano → 422 `posicion_inexistente`.
+ */
+export async function ruedaEnTc(tcVehiculoId: string, codigo: string): Promise<RuedaTc> {
+  let r: Awaited<ReturnType<typeof leerPlanoVehiculo>>;
+  try {
+    r = await leerPlanoVehiculo(tcVehiculoId, true);
+  } catch (e) {
+    console.error("[TC ruedas] leyendo el plano:", (e as Error)?.message);
+    throw new ErrorOperacion(503, "tc_no_disponible");
+  }
+  if (!r.veh) throw new ErrorOperacion(409, "vehiculo_no_encontrado_en_tc");
+  const p = posicionDelPlano(r.plano, codigo);
+  if (!p || !p.posicionId) throw new ErrorOperacion(422, "posicion_inexistente", { codigoPosicion: codigo });
+  const n = p.neumatico;
+  const saliente = n ? Object.fromEntries(Object.entries({
+    marca: texto80(n.marca), modelo: texto80(n.modelo), medida: texto80(n.medida), dot: texto80(n.dot),
+    serie: texto80(n.serie), rfid: texto80(n.rfid), profActualMm: n.profActualMm ?? undefined,
+    profRevisionMm: p.revision?.profMm ?? undefined,
+  }).filter(([, v]) => v !== undefined)) as Record<string, string | number> : null;
+  return { posicionId: p.posicionId, codigo: p.codigo, montajeActualId: p.montajeActualId, neumaticoId: p.neumaticoId, saliente };
+}
+
+/** Las tres operaciones trabajan sobre un neumático montado: sin él no hay testigo (D9) ni nada que reparar o quitar. */
+function exigirMontado(rueda: RuedaTc): void {
+  if (!rueda.montajeActualId || !rueda.neumaticoId) throw new ErrorOperacion(422, "sin_neumatico_montado", { codigoPosicion: rueda.codigo });
+}
+
+/** Campos que fija el servidor y que el cliente solo puede mandar como comprobación de lo que vio. */
+const DEL_SERVIDOR = ["posicionId", "montajeEsperado", "neumaticoEsperado"] as const;
+
+/**
+ * Si el cliente manda lo que vio y no es lo que hay en TC (o lo guardado), 409
+ * `montaje_cambiado`. Lo que manda no se guarda nunca.
+ */
+function cotejarConCliente(b: Record<string, unknown>, real: { posicionId: string | null; montajeEsperado: string | null; neumaticoEsperado: string | null }): void {
+  const errores: ErrorCampo[] = [];
+  for (const k of DEL_SERVIDOR) {
+    if (!(k in b)) continue;
+    const v = b[k];
+    if (v != null && v !== "" && !esUuid(v)) { errores.push({ campo: k, codigo: "uuid" }); continue; }
+    const visto = v == null || v === "" ? null : String(v).toLowerCase();
+    if (visto !== (real[k] ? String(real[k]).toLowerCase() : null)) {
+      throw new ErrorOperacion(409, "montaje_cambiado", { campo: k });
+    }
+  }
+  if (errores.length) throw new ErrorOperacion(422, "datos_invalidos", { errores });
+}
+
+/** El vínculo vigente del rol, BLOQUEADO (primero siempre el vínculo). Si no hay, 409 `rol_sin_vinculo`. */
+async function vinculoVigente(c: Ejecutor, assistanceId: number, rol: Rol): Promise<FilaVinculo & { tc_vehiculo_id: string; tc_empresa_id: string }> {
+  const vin = (await c.query(
+    `SELECT * FROM asistencia_tc_vinculos WHERE assistance_id = $1 AND rol = $2 FOR UPDATE`, [assistanceId, rol])).rows[0] as FilaVinculo | undefined;
+  if (!vin || !VINCULADO.includes(vin.estado) || !vin.tc_vehiculo_id || !vin.tc_empresa_id) {
+    throw new ErrorOperacion(409, "rol_sin_vinculo");
+  }
+  return vin as FilaVinculo & { tc_vehiculo_id: string; tc_empresa_id: string };
+}
+
+/** Las vivas de la rueda (sin contar `excepto`) y el siguiente número de secuencia. */
+async function estadoDeRueda(c: Ejecutor, assistanceId: number, rol: Rol, codigo: string, excepto: number | null = null) {
+  const r = await c.query(
+    `SELECT id, tipo, estado, estado_sync, secuencia FROM asistencia_tc_operaciones
+      WHERE assistance_id = $1 AND rol = $2 AND codigo_posicion = $3 ORDER BY secuencia`, [assistanceId, rol, codigo]);
+  const vivas = r.rows
+    .filter((x) => Number(x.id) !== excepto && x.estado !== "RECHAZADA" && x.estado !== "ANULADA"
+      && !["ENVIADA", "CONFIRMADA"].includes(x.estado_sync))
+    .map((x) => ({ id: Number(x.id), tipo: x.tipo as TipoOperacion }));
+  const siguiente = r.rows.reduce((m, x) => Math.max(m, Number(x.secuencia) || 0), 0) + 1;
+  return { vivas, siguiente };
+}
+
 /* ── Campos editables ────────────────────────────────────────────────────── */
 
 type Cambios = {
   datos?: Datos; profundidadMm?: number | null; km?: { valor: number; origen: string } | null;
-  observaciones?: string | null; saliente?: Record<string, unknown> | null;
-  montajeEsperado?: string | null; neumaticoEsperado?: string | null; posicionId?: string | null;
+  observaciones?: string | null;
 };
 
-const EDITABLES = ["datos", "profundidadMm", "km", "observaciones", "saliente", "montajeEsperado", "neumaticoEsperado", "posicionId"];
+const EDITABLES = ["datos", "profundidadMm", "km", "observaciones"];
+/** Solo en la edición: confirma el destino propuesto por la conversión de Fase 0 (D3). */
+const CONFIRMAR_DESTINO = "confirmarDestino";
 const INMUTABLES = ["rol", "codigoPosicion", "tipo", "clientOpId"];
+/** Los fija el servidor leyendo TC y no se admiten ni como comprobación. */
+const SOLO_SERVIDOR = ["saliente"];
 
 /** Lee y valida los campos editables presentes en `b`. Solo los presentes. */
 function leerCambios(b: Record<string, unknown>, tipo: TipoOperacion, completo: boolean): Cambios {
   const errores: ErrorCampo[] = [];
   const c: Cambios = {};
-  const uuidONulo = (campo: keyof Cambios) => {
-    if (!(campo in b)) return;
-    const v = b[campo];
-    if (v == null || v === "") (c as Record<string, unknown>)[campo] = null;
-    else if (esUuid(v)) (c as Record<string, unknown>)[campo] = String(v).toLowerCase();
-    else errores.push({ campo, codigo: "uuid" });
-  };
   if ("datos" in b) {
     const v = validarDatos(tipo, b.datos, completo);
     if (v.ok) c.datos = v.valor; else errores.push(...v.errores);
@@ -130,19 +242,25 @@ function leerCambios(b: Record<string, unknown>, tipo: TipoOperacion, completo: 
     const v = validarKm(b.km);
     if (v.ok) c.km = v.valor; else errores.push(...v.errores);
   }
-  if ("saliente" in b) {
-    const v = validarSaliente(b.saliente);
-    if (v.ok) c.saliente = v.valor; else errores.push(...v.errores);
-  }
   if ("observaciones" in b) {
     const o = b.observaciones;
     if (o == null || o === "") c.observaciones = null;
     else if (typeof o !== "string" || o.length > 2000) errores.push({ campo: "observaciones", codigo: "largo" });
     else c.observaciones = o.trim() || null;
   }
-  uuidONulo("montajeEsperado"); uuidONulo("neumaticoEsperado"); uuidONulo("posicionId");
   if (errores.length) throw new ErrorOperacion(422, "datos_invalidos", { errores });
   return c;
+}
+
+/** Campos que no se pueden mandar en este cuerpo. */
+function camposNoAdmitidos(b: Record<string, unknown>, permitidos: string[], inmutables: string[]): ErrorCampo[] {
+  const errores: ErrorCampo[] = [];
+  for (const k of Object.keys(b)) {
+    if (SOLO_SERVIDOR.includes(k)) errores.push({ campo: k, codigo: "lo_fija_el_servidor" });
+    else if (inmutables.includes(k)) errores.push({ campo: k, codigo: "inmutable" });
+    else if (!permitidos.includes(k)) errores.push({ campo: k, codigo: "campo_desconocido" });
+  }
+  return errores;
 }
 
 /* ── Crear ───────────────────────────────────────────────────────────────── */
@@ -157,7 +275,7 @@ const VINCULADO = ["VINCULADO_AUTO", "VINCULADO_OFICINA"];
  * el id lo usa otra asistencia, 409 sin decir cuál.
  *
  * `rolVisible` lo decide quien llama (el router): un rol cuyo vínculo es de una
- * empresa fuera del ámbito y sin permiso no se puede usar.
+ * empresa fuera del ámbito y sin permiso no se puede usar (404).
  */
 export async function crearOperacion(p: {
   assistanceId: number; autor: Autor; origen: "panel" | "apk"; cuerpo: EntradaCrear;
@@ -169,11 +287,9 @@ export async function crearOperacion(p: {
   if (!clientOpId) errores.push({ campo: "clientOpId", codigo: "uuid" });
   if (!esRol(b.rol)) errores.push({ campo: "rol", codigo: "valor_no_admitido" });
   if (!esTipoOperacion(b.tipo)) errores.push({ campo: "tipo", codigo: "valor_no_admitido" });
-  const codigo = normalizarCodigoPosicion(b.codigoPosicion);
+  const codigo = codigoPosicionExacto(b.codigoPosicion);
   if (!codigo) errores.push({ campo: "codigoPosicion", codigo: "formato" });
-  for (const k of Object.keys(b)) {
-    if (![...EDITABLES, ...INMUTABLES].includes(k)) errores.push({ campo: k, codigo: "campo_desconocido" });
-  }
+  errores.push(...camposNoAdmitidos(b, [...EDITABLES, ...DEL_SERVIDOR, ...INMUTABLES], []));
   if (errores.length) throw new ErrorOperacion(422, "datos_invalidos", { errores });
   const rol = b.rol as Rol, tipo = b.tipo as TipoOperacion;
 
@@ -184,33 +300,39 @@ export async function crearOperacion(p: {
   const cambios = leerCambios(b, tipo, false);
   const datos = cambios.datos ?? (validarDatos(tipo, {}, false) as { ok: true; valor: Datos }).valor;
   const { procedencia, destino } = columnasDeDatos(tipo, datos);
-  const correlationId = correlacionOperacionAssist(p.assistanceId, tipo, rol, codigo!);
 
   try {
     return await enTransaccion(async (c) => {
-      // El vínculo del rol, bloqueado para que no cambie de vehículo a mitad.
-      const vin = (await c.query(
-        `SELECT * FROM asistencia_tc_vinculos WHERE assistance_id = $1 AND rol = $2 FOR SHARE`, [p.assistanceId, rol])).rows[0] as FilaVinculo | undefined;
-      if (!vin || !VINCULADO.includes(vin.estado) || !vin.tc_vehiculo_id || !vin.tc_empresa_id) {
-        throw new ErrorOperacion(409, "rol_sin_vinculo");
-      }
+      // El vínculo del rol, bloqueado: no cambia de vehículo a mitad y las
+      // creaciones del mismo rol van de una en una (secuencia sin huecos ni choques).
+      const vin = await vinculoVigente(c, p.assistanceId, rol);
+      // Un reenvío que esperaba el cerrojo: la operación ya la creó el primero.
+      const yaCreada = await porClientOpId(clientOpId!, p.assistanceId, c);
+      if (yaCreada) return { operacion: yaCreada, creada: false };
       if (!p.rolVisible(vin)) throw new ErrorOperacion(404, "rol_no_disponible");
+      const rueda = await ruedaEnTc(vin.tc_vehiculo_id, codigo!);
+      exigirMontado(rueda);
+      cotejarConCliente(b, { posicionId: rueda.posicionId, montajeEsperado: rueda.montajeActualId, neumaticoEsperado: rueda.neumaticoId });
+      const { vivas, siguiente } = await estadoDeRueda(c, p.assistanceId, rol, rueda.codigo);
+      const choque = choqueEnRueda(tipo, vivas);
+      if (choque) throw new ErrorOperacion(409, choque.codigo, { operacionId: choque.operacionId });
+      const correlationId = correlacionOperacionAssist(p.assistanceId, tipo, rol, rueda.codigo, siguiente);
       const ahora = Date.now();
       const ins = await c.query(
         `INSERT INTO asistencia_tc_operaciones
            (assistance_id, vinculo_id, rol, tc_vehiculo_id, tc_empresa_id, posicion_id, codigo_posicion, tipo,
             montaje_esperado, neumatico_esperado, saliente, profundidad_mm, datos, procedencia_entrante, destino_retirado,
             km, km_origen, km_registrado_at_ms, observaciones, correlation_id, client_op_id, origen, creado_por,
-            creado_user_id, created_at_ms, updated_at_ms)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$25)
+            creado_user_id, created_at_ms, updated_at_ms, secuencia)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$25,$26)
          ON CONFLICT (client_op_id) DO NOTHING
          RETURNING *`,
-        [p.assistanceId, vin.id, rol, vin.tc_vehiculo_id, vin.tc_empresa_id, cambios.posicionId ?? null, codigo, tipo,
-         cambios.montajeEsperado ?? null, cambios.neumaticoEsperado ?? null,
-         cambios.saliente ? JSON.stringify(cambios.saliente) : null, cambios.profundidadMm ?? null, JSON.stringify(datos),
+        [p.assistanceId, vin.id, rol, vin.tc_vehiculo_id, vin.tc_empresa_id, rueda.posicionId, rueda.codigo, tipo,
+         rueda.montajeActualId, rueda.neumaticoId,
+         rueda.saliente ? JSON.stringify(rueda.saliente) : null, cambios.profundidadMm ?? null, JSON.stringify(datos),
          procedencia, destino, cambios.km?.valor ?? null, cambios.km?.origen ?? null, cambios.km ? ahora : null,
          cambios.observaciones ?? null, correlationId, clientOpId, p.origen, p.autor.nombre,
-         esUuid(p.autor.userId) ? p.autor.userId : null, ahora],
+         esUuid(p.autor.userId) ? p.autor.userId : null, ahora, siguiente],
       );
       if (!ins.rows.length) {
         // Otro POST con el mismo clientOpId ganó la carrera.
@@ -220,7 +342,8 @@ export async function crearOperacion(p: {
       }
       const op = aOperacion(ins.rows[0]);
       await auditarOp(c, op, "tc.rueda.creada", p.autor, {
-        clientOpId, tipo, codigoPosicion: codigo, tcVehiculoId: op.tcVehiculoId, origen: p.origen,
+        clientOpId, tipo, codigoPosicion: op.codigoPosicion, secuencia: op.secuencia, tcVehiculoId: op.tcVehiculoId,
+        posicionId: op.posicionId, montajeEsperado: op.montajeEsperado, origen: p.origen,
       });
       return { operacion: op, creada: true };
     });
@@ -229,12 +352,10 @@ export async function crearOperacion(p: {
       // Primero, ¿es un reenvío que perdió la carrera? Entonces es la misma operación.
       const ya = await porClientOpId(clientOpId!, p.assistanceId);
       if (ya) return { operacion: ya, creada: false };
-      if ((e as { constraint?: string }).constraint === "uq_tc_op_rueda_viva") {
-        const viva = (await db.query(
-          `SELECT id FROM asistencia_tc_operaciones WHERE assistance_id = $1 AND rol = $2 AND codigo_posicion = $3 AND tipo = $4
-             AND estado NOT IN ('RECHAZADA','ANULADA')`, [p.assistanceId, rol, codigo, tipo])).rows[0];
-        throw new ErrorOperacion(409, "operacion_viva_en_rueda", { operacionId: viva ? Number(viva.id) : null });
-      }
+      // Red de seguridad: el índice de vivas por rueda y grupo (el bloqueo del vínculo ya lo evita).
+      const { vivas } = await estadoDeRueda(db, p.assistanceId, rol, codigo!);
+      const choque = choqueEnRueda(tipo, vivas);
+      if (choque) throw new ErrorOperacion(409, choque.codigo, { operacionId: choque.operacionId });
     }
     throw e;
   }
@@ -268,6 +389,41 @@ async function tomar(c: Ejecutor, assistanceId: number, opId: number, version: u
   return { op, t };
 }
 
+/**
+ * Para las acciones que leen TC: bloquea PRIMERO el vínculo del rol de la
+ * operación y DESPUÉS la operación (mismo orden que `recalcular`), y comprueba
+ * que el vínculo sigue siendo del vehículo de la operación.
+ */
+async function tomarConVinculo(c: Ejecutor, p: { assistanceId: number; opId: number; version: unknown; accion: Accion; actor: Actor;
+  visible?: (op: Operacion) => boolean; mismoVehiculo: boolean }) {
+  if (!Number.isSafeInteger(p.opId)) throw new ErrorOperacion(404, "operacion_no_encontrada");
+  const rol = (await c.query(`SELECT rol FROM asistencia_tc_operaciones WHERE id = $1 AND assistance_id = $2`,
+    [p.opId, p.assistanceId])).rows[0]?.rol as Rol | undefined;
+  if (!rol) throw new ErrorOperacion(404, "operacion_no_encontrada");
+  const vin = (await c.query(`SELECT * FROM asistencia_tc_vinculos WHERE assistance_id = $1 AND rol = $2 FOR UPDATE`,
+    [p.assistanceId, rol])).rows[0] as FilaVinculo | undefined;
+  const { op, t } = await tomar(c, p.assistanceId, p.opId, p.version, p.accion, p.actor);
+  if (p.visible && !p.visible(op)) throw new ErrorOperacion(404, "operacion_no_encontrada");
+  if (!vin || !VINCULADO.includes(vin.estado) || !vin.tc_vehiculo_id || !vin.tc_empresa_id) throw new ErrorOperacion(409, "rol_sin_vinculo");
+  if (p.mismoVehiculo && (op.aviso === AVISO_VEHICULO_CAMBIADO || vin.tc_vehiculo_id !== op.tcVehiculoId)) {
+    throw new ErrorOperacion(409, AVISO_VEHICULO_CAMBIADO);
+  }
+  return { op, t, vin: vin as FilaVinculo & { tc_vehiculo_id: string; tc_empresa_id: string } };
+}
+
+/** La rueda de la operación, releída de TC, sigue siendo la que se guardó (D9). Si no, 409 `montaje_cambiado`. */
+async function testigoVigente(op: Operacion): Promise<RuedaTc> {
+  const rueda = await ruedaEnTc(op.tcVehiculoId, op.codigoPosicion);
+  if (rueda.posicionId !== op.posicionId) throw new ErrorOperacion(409, "montaje_cambiado", { campo: "posicionId" });
+  const t = comprobarTestigo(op.montajeEsperado, rueda.montajeActualId);
+  if (!t.ok) {
+    const motivo = (t as { motivo: string }).motivo;
+    throw new ErrorOperacion(409, motivo === "sin_testigo" ? "sin_testigo_de_montaje" : "montaje_cambiado", { campo: "montajeEsperado" });
+  }
+  if ((rueda.neumaticoId ?? null) !== (op.neumaticoEsperado ?? null)) throw new ErrorOperacion(409, "montaje_cambiado", { campo: "neumaticoEsperado" });
+  return rueda;
+}
+
 export async function editarOperacion(p: {
   assistanceId: number; opId: number; autor: Autor; actor: Actor; cuerpo: Record<string, unknown>;
   /** Para comprobar que la operación sigue siendo de un rol visible (lo decide el router). */
@@ -275,23 +431,29 @@ export async function editarOperacion(p: {
 }): Promise<Operacion> {
   const b = p.cuerpo ?? {};
   const { version, ...resto } = b;
-  const errores: ErrorCampo[] = [];
-  for (const k of Object.keys(resto)) {
-    if (INMUTABLES.includes(k)) errores.push({ campo: k, codigo: "inmutable" });
-    else if (!EDITABLES.includes(k)) errores.push({ campo: k, codigo: "campo_desconocido" });
-  }
+  const errores = camposNoAdmitidos(resto, [...EDITABLES, ...DEL_SERVIDOR, CONFIRMAR_DESTINO], INMUTABLES);
+  if (CONFIRMAR_DESTINO in resto && resto[CONFIRMAR_DESTINO] !== true) errores.push({ campo: CONFIRMAR_DESTINO, codigo: "solo_true" });
   if (errores.length) throw new ErrorOperacion(422, "datos_invalidos", { errores });
   return enTransaccion(async (c) => {
-    const { op } = await tomar(c, p.assistanceId, p.opId, version, "editar", p.actor);
-    if (p.visible && !p.visible(op)) throw new ErrorOperacion(404, "operacion_no_encontrada");
+    const { op } = await tomarConVinculo(c, { ...p, version, accion: "editar", mismoVehiculo: true });
     // En PENDIENTE_VALIDAR (la oficina) lo editado tiene que seguir completo.
     const cambios = leerCambios(resto, op.tipo, op.estado === "PENDIENTE_VALIDAR");
+    // La rueda tiene que seguir existiendo y con el mismo neumático; lo que mande el cliente, igual que lo guardado.
+    await testigoVigente(op);
+    cotejarConCliente(resto, op);
     const sets: string[] = [];
     const vals: unknown[] = [];
     const poner = (col: string, v: unknown) => { vals.push(v); sets.push(`${col} = $${vals.length + 2}`); };
     if ("datos" in cambios) {
       const { procedencia, destino } = columnasDeDatos(op.tipo, cambios.datos!);
       poner("datos", JSON.stringify(cambios.datos)); poner("procedencia_entrante", procedencia); poner("destino_retirado", destino);
+      // D3: elegir OTRO destino es decidirlo; dejar el propuesto pide confirmarlo expresamente.
+      if (op.destinoPorConfirmar && destino !== op.destinoRetirado) poner("destino_por_confirmar", false);
+    }
+    if (resto[CONFIRMAR_DESTINO] === true && op.destinoPorConfirmar) {
+      const destino = "datos" in cambios ? columnasDeDatos(op.tipo, cambios.datos!).destino : op.destinoRetirado;
+      if (!destino) throw new ErrorOperacion(422, "datos_invalidos", { errores: [{ campo: "datos.destinoRetirado", codigo: "obligatorio" }] });
+      if (!sets.some((x) => x.startsWith("destino_por_confirmar"))) poner("destino_por_confirmar", false);
     }
     if ("profundidadMm" in cambios) poner("profundidad_mm", cambios.profundidadMm);
     if ("km" in cambios) {
@@ -303,10 +465,6 @@ export async function editarOperacion(p: {
       }
     }
     if ("observaciones" in cambios) poner("observaciones", cambios.observaciones);
-    if ("saliente" in cambios) poner("saliente", cambios.saliente ? JSON.stringify(cambios.saliente) : null);
-    if ("montajeEsperado" in cambios) poner("montaje_esperado", cambios.montajeEsperado);
-    if ("neumaticoEsperado" in cambios) poner("neumatico_esperado", cambios.neumaticoEsperado);
-    if ("posicionId" in cambios) poner("posicion_id", cambios.posicionId);
     if (!sets.length) return op;
     poner("updated_at_ms", Date.now());
     const u = await c.query(
@@ -314,7 +472,51 @@ export async function editarOperacion(p: {
         WHERE id = $1 AND version = $2 RETURNING *`, [op.id, op.version, ...vals]);
     if (!u.rows.length) throw new ErrorOperacion(409, "version_obsoleta");
     const nueva = aOperacion(u.rows[0]);
-    await auditarOp(c, nueva, "tc.rueda.editada", p.autor, { campos: Object.keys(cambios), version: nueva.version });
+    await auditarOp(c, nueva, "tc.rueda.editada", p.autor, {
+      campos: [...Object.keys(cambios), ...(resto[CONFIRMAR_DESTINO] === true ? [CONFIRMAR_DESTINO] : [])], version: nueva.version,
+      ...(op.destinoPorConfirmar && !nueva.destinoPorConfirmar ? { destinoConfirmado: nueva.destinoRetirado } : {}),
+    });
+    return nueva;
+  });
+}
+
+/**
+ * Vuelve a leer de TC vehículo, rueda y neumático de una operación en
+ * BORRADOR y los fija de nuevo: es lo que exige una operación con el aviso
+ * `vehiculo_cambiado` (D4) o cuyo montaje cambió en TC antes de enviarla.
+ * Toma el vehículo ACTUAL del vínculo; si allí no existe la posición, 422 y la
+ * operación se queda como estaba (habrá que anularla).
+ */
+export async function recomprobarOperacion(p: {
+  assistanceId: number; opId: number; autor: Autor; actor: Actor; version: unknown;
+  visible?: (op: Operacion) => boolean;
+  /** El vínculo actual tiene que ser de un rol visible (empresa dentro del ámbito o con permiso). */
+  rolVisible: (v: FilaVinculo) => boolean;
+}): Promise<Operacion> {
+  return enTransaccion(async (c) => {
+    const { op, vin } = await tomarConVinculo(c, { ...p, accion: "recomprobar", mismoVehiculo: false });
+    if (!p.rolVisible(vin)) throw new ErrorOperacion(404, "rol_no_disponible");
+    const rueda = await ruedaEnTc(vin.tc_vehiculo_id, op.codigoPosicion);
+    exigirMontado(rueda);
+    const { vivas } = await estadoDeRueda(c, p.assistanceId, op.rol, op.codigoPosicion, op.id);
+    const choque = choqueEnRueda(op.tipo, vivas);
+    if (choque) throw new ErrorOperacion(409, choque.codigo, { operacionId: choque.operacionId });
+    const ahora = Date.now();
+    const avisoQueda = op.aviso === AVISO_VEHICULO_CAMBIADO || op.aviso === "montaje_cambiado" ? null : op.aviso;
+    const u = await c.query(
+      `UPDATE asistencia_tc_operaciones SET vinculo_id = $3, tc_vehiculo_id = $4, tc_empresa_id = $5, posicion_id = $6,
+              montaje_esperado = $7, neumatico_esperado = $8, saliente = $9, aviso = $10,
+              version = version + 1, updated_at_ms = $11
+        WHERE id = $1 AND version = $2 RETURNING *`,
+      [op.id, op.version, vin.id, vin.tc_vehiculo_id, vin.tc_empresa_id, rueda.posicionId, rueda.montajeActualId,
+       rueda.neumaticoId, rueda.saliente ? JSON.stringify(rueda.saliente) : null, avisoQueda, ahora]);
+    if (!u.rows.length) throw new ErrorOperacion(409, "version_obsoleta");
+    const nueva = aOperacion(u.rows[0]);
+    await auditarOp(c, nueva, "tc.rueda.recomprobada", p.autor, {
+      version: nueva.version, avisoAnterior: op.aviso,
+      tcVehiculoAnterior: op.tcVehiculoId, tcVehiculoId: nueva.tcVehiculoId,
+      montajeAnterior: op.montajeEsperado, montajeEsperado: nueva.montajeEsperado,
+    });
     return nueva;
   });
 }
@@ -351,29 +553,72 @@ export function registrarComprobacionEnvio(fn: ComprobacionEnvio): () => void {
   return () => { const i = comprobacionesEnvio.indexOf(fn); if (i >= 0) comprobacionesEnvio.splice(i, 1); };
 }
 
+/**
+ * BORRADOR → PENDIENTE_VALIDAR. Además de que esté completa: el vínculo sigue
+ * siendo del mismo vehículo (si no, 409 `vehiculo_cambiado`), no queda un
+ * destino propuesto sin confirmar (D3) y el testigo se vuelve a comprobar
+ * contra TC (D9): si el montaje cambió, 409 `montaje_cambiado` y no se envía.
+ */
 export async function enviarAValidar(p: {
   assistanceId: number; opId: number; autor: Autor; actor: Actor; version: unknown;
   visible?: (op: Operacion) => boolean;
 }): Promise<Operacion> {
   return enTransaccion(async (c) => {
-    const { op, t } = await tomar(c, p.assistanceId, p.opId, p.version, "enviar_validar", p.actor);
-    if (p.visible && !p.visible(op)) throw new ErrorOperacion(404, "operacion_no_encontrada");
+    const { op, t } = await tomarConVinculo(c, { ...p, accion: "enviar_validar", mismoVehiculo: true });
     const errores: ErrorCampo[] = [];
     const d = validarDatos(op.tipo, op.datos, true);
     if (!d.ok) errores.push(...d.errores);
+    if (op.destinoPorConfirmar) errores.push({ campo: "datos.destinoRetirado", codigo: "confirmar_destino" });
     for (const f of comprobacionesEnvio) errores.push(...(await f(op, c)));
     if (errores.length) throw new ErrorOperacion(422, "incompleta", { errores });
-    // Sin testigo no se podrá saber si la rueda cambió (D9): se avisa, la oficina decide.
-    const aviso = op.montajeEsperado ? op.aviso : "sin_testigo_de_montaje";
+    await testigoVigente(op);
     const ahora = Date.now();
     const u = await c.query(
-      `UPDATE asistencia_tc_operaciones SET estado = $3, enviado_validar_at_ms = $4, aviso = $5,
+      `UPDATE asistencia_tc_operaciones SET estado = $3, enviado_validar_at_ms = $4, aviso = NULL,
               version = version + 1, updated_at_ms = $4
-        WHERE id = $1 AND version = $2 RETURNING *`, [op.id, op.version, t.ok ? t.estado : op.estado, ahora, aviso]);
+        WHERE id = $1 AND version = $2 RETURNING *`, [op.id, op.version, t.ok ? t.estado : op.estado, ahora]);
     const nueva = aOperacion(u.rows[0]);
-    await auditarOp(c, nueva, "tc.rueda.enviada_validar", p.autor, { version: nueva.version, aviso });
+    await auditarOp(c, nueva, "tc.rueda.enviada_validar", p.autor, { version: nueva.version, montajeEsperado: op.montajeEsperado });
     return nueva;
   });
+}
+
+/* ── D4 · el vínculo cambia de vehículo ──────────────────────────────────── */
+
+/**
+ * Oyente de `notificarCambioVehiculo` (vinculoEmpresa.ts), en la MISMA
+ * transacción que el cambio del vínculo. Las operaciones abiertas del rol que
+ * no son del vehículo nuevo vuelven a BORRADOR con el aviso
+ * `vehiculo_cambiado` y la validación invalidada; las ya aplicadas en TC
+ * (ENVIADA, CONFIRMADA) no se tocan: se marcan `requiere_rectificacion`. Todo
+ * queda auditado. No escribe en TC ni en la cola.
+ */
+export async function revisarPorCambioDeVehiculo(c: Ejecutor, cambio: CambioVehiculo): Promise<void> {
+  const r = await c.query(
+    `SELECT * FROM asistencia_tc_operaciones
+      WHERE assistance_id = $1 AND rol = $2 AND estado NOT IN ('RECHAZADA','ANULADA')
+        AND tc_vehiculo_id IS DISTINCT FROM $3::uuid
+      ORDER BY id FOR UPDATE`, [cambio.assistanceId, cambio.rol, cambio.nuevo]);
+  const autor: Autor = { nombre: cambio.porQuien, userId: cambio.userId };
+  for (const fila of r.rows) {
+    const op = aOperacion(fila);
+    const efecto = efectoCambioVehiculo(op);
+    const ahora = Date.now();
+    const detalle = { motivo: cambio.motivo, tcVehiculoOperacion: op.tcVehiculoId, tcVehiculoNuevo: cambio.nuevo };
+    if (efecto === "rectificar") {
+      await c.query(`UPDATE asistencia_tc_operaciones SET requiere_rectificacion = true, updated_at_ms = $2 WHERE id = $1`, [op.id, ahora]);
+      await auditarOp(c, op, "tc.rueda.requiere_rectificacion", autor, { ...detalle, estadoSync: op.estadoSync });
+    } else if (efecto === "a_revision") {
+      await c.query(
+        `UPDATE asistencia_tc_operaciones SET estado = 'BORRADOR', aviso = $2, estado_sync = NULL, sync_detalle = NULL,
+                validado_por = NULL, validado_user_id = NULL, validado_at_ms = NULL, enviado_validar_at_ms = NULL,
+                version = version + 1, updated_at_ms = $3
+          WHERE id = $1`, [op.id, AVISO_VEHICULO_CAMBIADO, ahora]);
+      await auditarOp(c, op, "tc.rueda.a_revision", autor, {
+        ...detalle, estadoAnterior: op.estado, syncAnterior: op.estadoSync, validadoPorAnterior: op.validadoPor,
+      });
+    }
+  }
 }
 
 /* ── Correlaciones ya usadas en la cola (D1) ─────────────────────────────── */

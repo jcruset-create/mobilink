@@ -12,22 +12,29 @@
  *   GET    /asistencias/:id/ruedas/operaciones/:opId
  *   POST   /asistencias/:id/ruedas/operaciones                  → 201 (200 si el clientOpId ya existía)
  *   PATCH  /asistencias/:id/ruedas/operaciones/:opId            {version, …} → 409 version_obsoleta
+ *   POST   /asistencias/:id/ruedas/operaciones/:opId/recomprobar {version} → vuelve a leer vehículo, rueda y neumático de TC
  *   POST   /asistencias/:id/ruedas/operaciones/:opId/enviar-validar {version}
  *   DELETE /asistencias/:id/ruedas/operaciones/:opId            {version, motivo} → ANULADA
  *   POST   /ruedas/admin/convertir-fase0                        {ejecutar?, asistencias?, limite?} (D7)
  *
  * Quien usa el panel actúa como «oficina» en la máquina de estados.
+ *
+ * Con las llaves encendidas, montar el router apunta además el oyente de D4
+ * (`revisarPorCambioDeVehiculo`) en los cambios de vehículo de los vínculos.
  */
 
 import { json, Router, type Express, type Request, type Response } from "express";
 
+import db from "../../db.ts";
 import { accesoAsistencia, rolRestringido, type AsistenciaVisible, type DepsAcceso } from "../accesoAsistencia.ts";
-import { ambitoDeClientes } from "../vinculoEmpresa.ts";
-import { convertirMarcasFase0 } from "./conversionFase0.ts";
+import { alcanceDePanel, contextoDeAsistencia, puedeVerAsistencia } from "../contextoVehiculo.ts";
+import { alCambiarVehiculo, ambitoDeClientes } from "../vinculoEmpresa.ts";
+import { convertirMarcasFase0, type AccesoConversion } from "./conversionFase0.ts";
 import { ruedasOperacionesEncendido } from "./esquema.ts";
+import { puedeConvertirMarcas } from "./permisoConversion.ts";
 import {
   anularOperacion, crearOperacion, editarOperacion, enviarAValidar, ErrorOperacion, leerOperacion, listarOperaciones,
-  type Autor, type Operacion,
+  recomprobarOperacion, revisarPorCambioDeVehiculo, type Autor, type Operacion,
 } from "./servicio.ts";
 
 const fallo = (res: Response, e: unknown) => {
@@ -96,6 +103,18 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
     } catch (e) { fallo(res, e); }
   });
 
+  r.post("/asistencias/:id/ruedas/operaciones/:opId/recomprobar", ...g, async (req, res) => {
+    try {
+      const v = await visible(req, res); if (!v) return;
+      const ve = await filtroDe(v);
+      const operacion = await recomprobarOperacion({
+        assistanceId: v.id, opId: opIdDe(req), autor: autorDe(v), actor: "oficina", version: req.body?.version,
+        visible: (o: Operacion) => ve(o), rolVisible: (vin) => ve(vin),
+      });
+      res.json({ operacion });
+    } catch (e) { fallo(res, e); }
+  });
+
   r.post("/asistencias/:id/ruedas/operaciones/:opId/enviar-validar", ...g, async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
@@ -121,19 +140,34 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
   });
 
   /**
-   * D7 · conversión de la marca de Fase 0 en borradores. Solo administrador de
-   * Assist. Por defecto SIMULA: hace falta `ejecutar: true` para crear filas.
-   * El informe lleva ids de asistencia y operación, nada de empresas.
+   * D7 · conversión de la marca de Fase 0 en borradores (D2, D3, D5). Exige un
+   * usuario identificado (el token clásico no vale) con el permiso específico
+   * (`permisoConversion.ts`), y cada marca se convierte solo si quien la
+   * convierte ve su asistencia y, si su vínculo es de una empresa de TC de
+   * fuera del ámbito, tiene permiso sobre ella; si no, `sin_acceso` y nada
+   * más. Por defecto SIMULA: hace falta `ejecutar: true`. El informe lleva ids
+   * de asistencia, operación y cola; nada de empresas.
    */
   r.post("/ruedas/admin/convertir-fase0", ...g, async (req, res) => {
     try {
-      const { quien } = await quienDe(req);
-      if (!quien.esAdminAssist) return res.status(403).json({ error: "sin_permiso" });
+      const { quien, usuario, perfil } = await quienDe(req);
+      if (!quien.userId) return res.status(403).json({ error: "usuario_no_identificado" });
+      if (!(await puedeConvertirMarcas(quien.userId))) return res.status(403).json({ error: "sin_permiso" });
       const b = req.body ?? {};
       const asistencias = Array.isArray(b.asistencias)
         ? b.asistencias.map(Number).filter((x: number) => Number.isSafeInteger(x) && x > 0) : undefined;
+      const alcance = alcanceDePanel(usuario);
+      const acceso: AccesoConversion = async (assistanceId, tcEmpresaId) => {
+        const ctx = await contextoDeAsistencia(assistanceId);
+        if (!ctx || !puedeVerAsistencia(alcance, ctx)) return false;
+        if (!tcEmpresaId) return true;
+        const a = (await db.query(`SELECT "solicitanteClienteId", "clienteFacturacionId" FROM roadside_assistances WHERE id = $1`,
+          [assistanceId])).rows[0];
+        if (!a) return false;
+        return !rolRestringido({ tc_empresa_id: tcEmpresaId }, await ambitoDeClientes(a.solicitanteClienteId, a.clienteFacturacionId), perfil);
+      };
       res.json(await convertirMarcasFase0({
-        ejecutar: b.ejecutar === true, porQuien: quien.nombre, userId: quien.userId, asistencias, limite: b.limite,
+        ejecutar: b.ejecutar === true, porQuien: quien.nombre, userId: quien.userId, asistencias, limite: b.limite, acceso,
       }));
     } catch (e) { fallo(res, e); }
   });
@@ -148,5 +182,7 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
 export function montarOperacionesRuedas(app: Pick<Express, "use">, deps: DepsAcceso, env: Record<string, string | undefined> = process.env): boolean {
   if (!ruedasOperacionesEncendido(env)) return false;
   app.use("/api/tyrecontrol", createOperacionesRuedasRouter(deps));
+  // D4: los cambios de vehículo de un vínculo devuelven a revisión sus operaciones abiertas.
+  alCambiarVehiculo(revisarPorCambioDeVehiculo);
   return true;
 }

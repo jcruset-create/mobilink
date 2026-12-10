@@ -23,7 +23,8 @@ import {
 } from "./permisosVinculo.ts";
 import { normalizarMatricula } from "./matricula.ts";
 import {
-  ambitoDeClientes, auditar, coincidencias, estadoCola, leerVinculos, recalcular, ROLES, type FilaVinculo, type Rol,
+  ambitoDeClientes, auditar, coincidencias, estadoCola, leerVinculos, notificarCambioVehiculo, recalcular, ROLES,
+  type FilaVinculo, type Rol,
 } from "./vinculoEmpresa.ts";
 
 export type { UsuarioDelPanel } from "./accesoAsistencia.ts";
@@ -218,6 +219,9 @@ export function createVinculosRouter(deps: Deps): Router {
           await cli.query("ROLLBACK");
           return res.status(409).json({ error: "matricula_cambiada" });
         }
+        const anterior = (await cli.query(
+          `SELECT tc_vehiculo_id FROM asistencia_tc_vinculos WHERE assistance_id = $1 AND rol = $2 AND matricula = $3 FOR UPDATE`,
+          [v.id, rol, vista])).rows[0]?.tc_vehiculo_id ?? null;
         await cli.query(
           `UPDATE asistencia_tc_vinculos SET estado = 'VINCULADO_OFICINA', motivo = NULL, tc_vehiculo_id = $3, tc_empresa_id = $4,
                   permiso_origen = $5, validado_por = $6, validado_at_ms = $7, updated_at_ms = $7
@@ -226,6 +230,9 @@ export function createVinculosRouter(deps: Deps): Router {
         await auditar(cli, v.id, rol, "tc.vinculo.validado", v.quien.nombre,
           { tcVehiculoId: elegido.vehiculoId, tcEmpresaId: elegido.empresaId, dentroDelAmbito: elegido.dentro, estadoAnterior: vin.estado },
           v.quien.userId);
+        // Fase 2 · D4: si cambia el vehículo, las operaciones de ruedas abiertas vuelven a revisión.
+        await notificarCambioVehiculo(cli, { assistanceId: v.id, rol, anterior, nuevo: elegido.vehiculoId,
+          porQuien: v.quien.nombre, userId: v.quien.userId, motivo: "validado_oficina" });
         if (recordar) {
           const rel = await guardarRelacionFlota(cli, Number(recordar.clienteId), elegido.empresaId, v.quien.nombre);
           await auditar(cli, v.id, rol, "tc.flota.creada", v.quien.nombre,
@@ -252,12 +259,17 @@ export function createVinculosRouter(deps: Deps): Router {
           await cli.query("ROLLBACK");
           return res.status(409).json({ error: "matricula_cambiada" });
         }
+        const anterior = (await cli.query(
+          `SELECT tc_vehiculo_id FROM asistencia_tc_vinculos WHERE assistance_id = $1 AND rol = $2 AND matricula = $3 FOR UPDATE`,
+          [v.id, rol, vista])).rows[0]?.tc_vehiculo_id ?? null;
         const u = await cli.query(
           `UPDATE asistencia_tc_vinculos SET estado = 'DESCARTADO', motivo = NULL, tc_vehiculo_id = NULL, tc_empresa_id = NULL,
                   permiso_origen = NULL, validado_por = $3, validado_at_ms = $4, updated_at_ms = $4
             WHERE assistance_id = $1 AND rol = $2 AND matricula = $5 RETURNING id`, [v.id, rol, v.quien.nombre, Date.now(), vista]);
         if (!u.rows.length) { await cli.query("ROLLBACK"); return res.status(404).json({ error: "sin_vinculo" }); }
         await auditar(cli, v.id, rol, "tc.vinculo.descartado", v.quien.nombre, { motivo, matricula: vista }, v.quien.userId);
+        await notificarCambioVehiculo(cli, { assistanceId: v.id, rol, anterior, nuevo: null,
+          porQuien: v.quien.nombre, userId: v.quien.userId, motivo: "descartado" });
         await cli.query("COMMIT");
       } catch (e) { await cli.query("ROLLBACK").catch(() => {}); throw e; } finally { cli.release(); }
       res.json({ vinculos: await presentar(v.id, v.a, await leerVinculos(v.id), v.perfil) });
