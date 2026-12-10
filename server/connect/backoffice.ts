@@ -3409,7 +3409,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
    * Se mezcla con lo que ya hubiera: mandar solo la matrícula no borra el
    * resto. Y si la asistencia ya está inyectada en el core, la matrícula y la
    * descripción se actualizan también allí, que es de donde beben el taller
-   * FULL y el informe.
+   * FULL y el informe. La matrícula del remolque, solo si viene en la petición.
    */
   router.patch("/assistances/:id/vehicle", ...requireConnectRole("operator"), async (req, res) => {
     const id = Number(req.params.id);
@@ -3429,14 +3429,19 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
     );
 
     if (cur.rows[0].coreAssistanceId) {
+      // El remolque solo se pisa si esta petición lo trae: si no, manda lo que
+      // el taller haya escrito en su lado.
+      const traeRemolque = req.body != null && typeof req.body === "object" && "trailerPlate" in req.body;
       await db.query(
         `UPDATE roadside_assistances
-            SET plate = $1, "vehicleDescription" = COALESCE($2, "vehicleDescription"), "updatedAtMs" = $3
+            SET plate = $1, "vehicleDescription" = COALESCE($2, "vehicleDescription"), "updatedAtMs" = $3,
+                "plateRemolque" = CASE WHEN $5::boolean THEN $6::text ELSE "plateRemolque" END
           WHERE id = $4`,
         [
           vehiculo.plate ?? "",
           descripcionVehiculo(vehiculo),
           Date.now(), cur.rows[0].coreAssistanceId,
+          traeRemolque, vehiculo.trailerPlate ?? null,
         ],
       ).catch((e: any) => console.error("[Connect] vehículo → core:", e?.message));
     }

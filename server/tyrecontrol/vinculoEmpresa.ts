@@ -41,6 +41,25 @@
  *
  * Llave: `TC_VINCULO_EMPRESA=1`. Apagada (por defecto, y en producción), la
  * cola se llena pero no se procesa y las rutas no existen.
+ *
+ * ── Piloto: `TC_VINCULO_CLIENTES` ───────────────────────────────────────────
+ *
+ * Opcional. Lista de ids de `connect_clients` (a los que apuntan
+ * `solicitanteClienteId` y `clienteFacturacionId`) separados por comas. Vacía
+ * o ausente: todas las asistencias, como siempre. Con lista: solo las que
+ * tienen el solicitante O el de facturación en ella. Las demás:
+ *   · el worker saca su entrada de la cola sin crear ni tocar vínculos;
+ *   · si ya tenían vínculos de antes, se dejan como están (no se borran ni se
+ *     recalculan): pueden llevar decisiones de la oficina y su auditoría, y
+ *     borrarlos sería irreversible. Simplemente nadie los lee mientras la
+ *     asistencia esté fuera del piloto (las rutas no los enseñan);
+ *   · las rutas no enseñan nada de TC (`fueraDePiloto`) ni dejan cambiar nada.
+ * Una asistencia que pasa a tener un cliente del piloto ya la apunta el
+ * disparador al editarse, y entonces se procesa con normalidad.
+ * Un valor mal formado (algo que no es un id entero positivo) NO abre el
+ * filtro: falla cerrado, ninguna asistencia entra, y se avisa en el log. En
+ * ese caso el worker ni siquiera vacía la cola: lo apuntado espera a que se
+ * corrija la variable y entonces se procesa (o se descarta) con el filtro bueno.
  */
 
 import type { PoolClient } from "pg";
@@ -58,6 +77,36 @@ export const TENANT_ASSIST = "assist";
 
 export function vinculoEmpresaEncendido(env: Record<string, string | undefined> = process.env): boolean {
   return String(env.TC_VINCULO_EMPRESA ?? "").trim() === "1";
+}
+
+export type Piloto =
+  | { activo: false }
+  | { activo: true; valido: boolean; clientes: ReadonlySet<number> };
+
+let avisadoMalFormado: string | null = null;
+
+/** Lee y valida `TC_VINCULO_CLIENTES`. Se lee en cada llamada: no hace falta reiniciar los tests. */
+export function pilotoVinculos(env: Record<string, string | undefined> = process.env): Piloto {
+  const crudo = String(env.TC_VINCULO_CLIENTES ?? "").trim();
+  if (!crudo) return { activo: false };
+  const trozos = crudo.split(",").map((x) => x.trim()).filter((x) => x !== "");
+  const buenos = trozos.filter((x) => /^[0-9]{1,9}$/.test(x) && Number(x) > 0);
+  if (!trozos.length || buenos.length !== trozos.length) {
+    // Falla cerrado: un error de tecleo nunca enciende la función para todos.
+    if (avisadoMalFormado !== crudo) {
+      avisadoMalFormado = crudo;
+      console.error("[TC vínculos] TC_VINCULO_CLIENTES mal formada (se esperan ids enteros separados por comas):"
+        + " no se procesa NINGUNA asistencia hasta corregirla.");
+    }
+    return { activo: true, valido: false, clientes: new Set() };
+  }
+  return { activo: true, valido: true, clientes: new Set(buenos.map(Number)) };
+}
+
+/** ¿Entra esta asistencia (por sus clientes) en el piloto? Sin piloto, todas. */
+export function dentroDelPiloto(solicitante: Cliente, facturacion: Cliente, piloto: Piloto = pilotoVinculos()): boolean {
+  if (!piloto.activo) return true;
+  return [solicitante, facturacion].some((x) => x != null && piloto.clientes.has(Number(x)));
 }
 
 /* ── Esquema ─────────────────────────────────────────────────────────────── */
@@ -274,6 +323,9 @@ export async function recalcular(assistanceId: number, porQuien = "sistema",
         [assistanceId, opts.apuntadaMs]);
     }
     if (!a) { await cli.query("COMMIT"); return []; }
+    // Fuera del piloto: la entrada ya ha salido de la cola (arriba) y los
+    // vínculos que hubiera se quedan como estaban. No se crea ni se toca nada.
+    if (!dentroDelPiloto(a.solicitanteClienteId, a.clienteFacturacionId)) { await cli.query("COMMIT"); return []; }
     const ambito = await ambitoDeClientes(a.solicitanteClienteId, a.clienteFacturacionId, cli);
     const previos = new Map((await leerVinculos(assistanceId, cli)).map((v) => [v.rol, v]));
     const ahora = Date.now();
@@ -364,6 +416,11 @@ export const INTENTOS_AVISO = 8;
  * creciente (tope 1 h): una asistencia que falla siempre no frena a las demás.
  */
 export async function procesarCola(lote = 20, ahora = Date.now()): Promise<number> {
+  // Piloto mal formado: no se procesa nada y la cola NO se toca. Así, al
+  // corregir la variable, lo apuntado mientras tanto se procesa con el filtro
+  // bueno en vez de haberse descartado por un error de tecleo.
+  const piloto = pilotoVinculos();
+  if (piloto.activo && !piloto.valido) return 0;
   const r = await db.query(
     `SELECT assistance_id, apuntada_at_ms, intentos FROM asistencia_tc_vinculos_cola
       WHERE COALESCE(proximo_ms, 0) <= $2
@@ -395,6 +452,11 @@ export async function estadoCola(): Promise<{ pendientes: number; conError: numb
   return { pendientes: r.pendientes, conError: r.con_error, atascadas: r.atascadas, masAntiguaMs: r.antigua == null ? null : Number(r.antigua) };
 }
 
+/** Para la misma pantalla: si hay piloto, si la variable es válida y cuántos clientes (sin ids ni nombres). */
+export function estadoPiloto(p: Piloto = pilotoVinculos()): { activo: boolean; valido: boolean; clientes: number } {
+  return p.activo ? { activo: true, valido: p.valido, clientes: p.clientes.size } : { activo: false, valido: true, clientes: 0 };
+}
+
 let temporizador: ReturnType<typeof setInterval> | null = null;
 export function arrancarColaVinculos(cadaMs = 10_000): void {
   if (temporizador || !vinculoEmpresaEncendido()) return;
@@ -405,5 +467,7 @@ export function arrancarColaVinculos(cadaMs = 10_000): void {
     void procesarCola().catch((e) => console.error("[TC vínculos] cola:", e?.message)).finally(() => { ocupado = false; });
   }, cadaMs);
   temporizador.unref?.();
-  console.log(`TyreControl: vínculo por empresa del vehículo activo (cola cada ${Math.round(cadaMs / 1000)} s)`);
+  const p = pilotoVinculos();
+  const alcance = !p.activo ? "todas las asistencias" : p.valido ? `piloto de ${p.clientes.size} cliente(s)` : "NINGUNA asistencia (TC_VINCULO_CLIENTES mal formada)";
+  console.log(`TyreControl: vínculo por empresa del vehículo activo (cola cada ${Math.round(cadaMs / 1000)} s; ${alcance})`);
 }
