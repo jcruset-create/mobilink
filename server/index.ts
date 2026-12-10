@@ -182,6 +182,7 @@ import { montarRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
 import { almacenSupabase as almacenEvidenciasTc, asegurarBucketUnaVez, evidenciasEncendidas, initEvidencias } from "./tyrecontrol/evidenciasTc.ts";
 import { asignarValidadorNeumaticos, initPermisosRuedas } from "./tyrecontrol/permisosRuedas.ts";
 import { createEvidenciasRouter } from "./tyrecontrol/routerEvidencias.ts";
+import { montarRuedas as montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
 import { createPresenciaRouter } from "./tyrecontrol/presencia/router.ts";
 import { createSateliteRouter } from "./tyrecontrol/satelite/router.ts";
@@ -24481,6 +24482,9 @@ if (evidenciasEncendidas()) {
     almacen: almacenEvidenciasTc,
   }));
 }
+// Fase 2 · F2-1: plano real de ruedas de los vehículos vinculados (solo lectura).
+// Solo con TC_VINCULO_EMPRESA=1 y TC_RUEDAS=1; apagadas, estas rutas no existen.
+montarPlanoRuedas(app, { guardaPanel: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
 app.use("/api/tyrecontrol", createTyreControlRouter(requireSupervisorRole, getAssistPanelUser));
 mountCorreo(app, requireSupervisorRole);
 app.use("/api/excepciones", createExcepcionesRouter(requireSupervisorRole));
