@@ -49,7 +49,9 @@ import {
   fetchKnownPlaces,
   updateKnownPlace,
   deleteKnownPlace,
+  fetchAsistenciasContexto,
 } from "../modules/roadsideAssistanceApi";
+import { avisoTaller } from "../modules/tallerAsistencia";
 
 import type { Tech } from "../modules/workshopTypes";
 import { API_BASE } from "../modules/workshopApi";
@@ -792,6 +794,15 @@ export default function RoadsideAssistanceView({
   const [movimientosDe, setMovimientosDe] = useState<RoadsideAssistance | null>(null);
   // Mobilink Driver: pedir datos al conductor desde la tarjeta activa.
   const [conductorDe, setConductorDe] = useState<RoadsideAssistance | null>(null);
+  /** Nombres de los talleres, para la etiqueta y el aviso de taller de cada tarjeta. */
+  const [nombresTaller, setNombresTaller] = useState<Record<number, string>>({});
+  useEffect(() => {
+    let vivo = true;
+    fetchAsistenciasContexto()
+      .then((c) => { if (vivo) setNombresTaller(Object.fromEntries(c.talleres.map((t) => [t.id, t.nombre]))); })
+      .catch(() => { /* sin nombres: se enseña el número del taller */ });
+    return () => { vivo = false; };
+  }, []);
   const [showNewBackoffice, setShowNewBackoffice] = useState(false);
   const [knownPlaces, setKnownPlaces] = useState<KnownPlace[]>([]);
   const [showPlacesManager, setShowPlacesManager] = useState(false);
@@ -2676,6 +2687,25 @@ export default function RoadsideAssistanceView({
                             </a>
                           </div>
                         )}
+                        {/* Taller de la asistencia y su aviso (assist/tallerAutomatico.ts),
+                           * en su propia línea: en la de la matrícula la empujaba y la cortaba. */}
+                        {(() => {
+                          const av = avisoTaller(assistance, nombresTaller);
+                          if (!av) return null;
+                          return (
+                            <div className="mt-1.5">
+                              <span
+                                title={av.detalle}
+                                className={`inline-flex rounded-md px-2 py-0.5 text-[11px] font-black uppercase tracking-wide ${av.aviso
+                                  ? "border border-amber-400/60 bg-amber-500/20 text-amber-100"
+                                  : "border border-slate-500/50 bg-slate-700/40 text-slate-200"}`}
+                              >
+                                {av.texto}
+                              </span>
+                              {av.aviso && <div className="mt-1 text-xs text-amber-200/90">{av.detalle}</div>}
+                            </div>
+                          );
+                        })()}
                         <div className="mt-1 truncate text-sm font-semibold text-slate-400">
                           {assistance.customerName || "Cliente sin nombre"}
                         </div>
