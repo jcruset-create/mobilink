@@ -356,7 +356,9 @@ function NewOtfModal({ otf, places, techs, vehicles, onPlaceCreated, onClose, on
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-12">
+    // El fondo es el que desplaza: en iPhone una ventana fija más alta que la
+    // pantalla no se podía bajar y no se llegaba al botón de crear.
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/60 p-4 pt-12 pb-[max(2rem,env(safe-area-inset-bottom))]">
       <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-800 p-5 text-slate-100 shadow-2xl">
         <h2 className="mb-3 text-lg font-black">{editando ? `Editar OTF · ${otf.clientName}` : "Nueva OTF"}</h2>
         <div className="space-y-3">
@@ -393,10 +395,10 @@ function NewOtfModal({ otf, places, techs, vehicles, onPlaceCreated, onClose, on
           </div>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Fecha programada">
-              <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className={inputCls} />
+              <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className={`${inputCls} ${inputFechaCls}`} />
             </Field>
             <Field label="Hora (opcional)">
-              <input type="time" value={hora} disabled={!fecha} onChange={(e) => setHora(e.target.value)} className={inputCls} />
+              <input type="time" value={hora} disabled={!fecha} onChange={(e) => setHora(e.target.value)} className={`${inputCls} ${inputFechaCls}`} />
             </Field>
           </div>
           <Field label="Notas">
@@ -1165,11 +1167,14 @@ function PlantillasModal({ onClose, onChanged }: { onClose: () => void; onChange
   );
 }
 
+// En iOS Safari los <input type="date|time"> traen un ancho mínimo propio y una
+// altura distinta: sin esto se salen de la columna (se veía en la Nueva OTF).
+const inputFechaCls = "min-w-0 max-w-full appearance-none min-h-[2.5rem]";
 const inputCls = "w-full rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40";
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <label className="block">
+    <label className="block min-w-0">
       <span className="mb-1 block text-xs font-bold text-slate-400">{label}</span>
       {children}
     </label>
