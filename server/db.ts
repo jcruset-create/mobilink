@@ -21,9 +21,24 @@ const esLocal =
   /@(localhost|127\.0\.0\.1|::1|postgres)[:/]/i.test(process.env.DATABASE_URL) ||
   process.env.PGSSLMODE === "disable";
 
+/**
+ * Máximo de conexiones del pool por instancia. Por defecto 10 (el de `pg`), que
+ * es lo que había. PG_POOL_MAX sirve para los entornos con un pooler en modo
+ * SESIÓN y pocos clientes (staging: 15 en Supabase): durante un despliegue
+ * conviven la instancia vieja y la nueva, y 2 × 10 se pasaba del límite
+ * (EMAXCONNSESSION). El modo transacción (6543) no vale como arreglo: los
+ * cerrojos consultivos de sesión (planificador de Self Storage, esquemas de
+ * Connect y Self Storage) se toman en una conexión y se sueltan en otra.
+ */
+export function maxPool(valor = process.env.PG_POOL_MAX): number {
+  const n = Number(valor);
+  return Number.isInteger(n) && n >= 2 && n <= 100 ? n : 10;
+}
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: esLocal ? false : { rejectUnauthorized: false },
+  max: maxPool(),
 });
 
 export async function initDb() {
