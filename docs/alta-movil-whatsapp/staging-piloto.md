@@ -1,136 +1,183 @@
-# Alta móvil y WhatsApp · probar todo junto en staging antes del piloto
+# Alta móvil y WhatsApp · piloto en staging
 
-Procedimiento para probar **A1, A2, A3, C1, C3a, C2 y C3b** juntos (más las
-correcciones previas al piloto) en el staging del #877, desde un iPhone, sin
-tocar producción y **sin mandar ni un WhatsApp real**.
+Cómo se prueban **A1, A2, A3, C1, C3a, C2 y C3b** juntos en el staging del
+#877, desde un iPhone, sin tocar producción y **sin mandar ni un WhatsApp
+real**. Todo lo que «manda el conductor» lo genera el **simulador**, una
+página de staging que se abre en el mismo iPhone.
 
-> **Nada de esto se ha ejecutado en Render.** Las acciones marcadas con 🔒
-> necesitan autorización expresa: cambian Render (variables, rama o
-> despliegue) o el Supabase de pruebas. Lo que sí se ha hecho es **leer**
-> el estado de staging (§1), probar los scripts en local y la batería del
-> iPhone contra un servidor local (§6).
+Autorizado por la persona el 10/12/2026 («Autorización del piloto en
+staging»): despliegue manual y variables **solo en staging**. No autoriza:
+merge a `main`, producción, migraciones en producción, WhatsApp reales,
+Mobilink Driver, TyreControl ni Webfleet reales, ni tocar ramas de otras
+sesiones.
 
 ---
 
-## 1. Qué hay ya en staging (comprobado el 10/12/2026, solo lectura)
+## 1. Aislamiento de staging (comprobado antes de desplegar)
 
-| Qué | Estado | Consecuencia |
+| Qué | Estado | Cómo se ha comprobado |
 |---|---|---|
-| Servicio `mobilink-staging` | existe, `https://mobilink-staging.onrender.com` | — |
-| Rama que despliega | `staging` (compartida: lleva ramas de TyreControl de otras sesiones) | hay que **coordinar** antes de meter la nuestra |
-| Despliegue automático | **apagado** | nada llega solo: se despliega a mano |
-| `MOBILINK_ENTORNO` | `staging` | el bloqueo de salidas del #877 está **activo** |
-| Bloqueo de salidas (`server/core/entornoPruebas.ts`) | **está** en el código desplegado | corta Twilio, FCM, OpenAI, correo… aunque algo intentase enviar |
-| Base y Supabase | proyecto propio (no es el de producción) | aislado |
-| `PUBLIC_APP_URL` | la de staging | la firma de Twilio se calcula con la URL de staging |
-| `TWILIO_AUTH_TOKEN` | **presente** (valor no leído) | según el #877 es «de pruebas»: **hay que confirmarlo** (§3, acción 1) |
-| `TWILIO_WHATSAPP_FROM` | no está | el botón «Abrir WhatsApp» no sale en staging (correcto, ver §4) |
-| `OPENAI_API_KEY` | no está | el análisis con IA **fallará** en staging (ver §3, acción 4) |
-| Código de esta línea (A1…C3b) | **no está** en la rama `staging` | hay que integrarlo (§3, acción 2) |
+| Base de datos | propia (`roninkyaqspavnggmdfm`), no la de producción (`qhbtpebfkckzmtdcutvv`) | usuario de `DATABASE_URL` en Render (sin leer la contraseña) |
+| Supabase y almacén | proyecto de pruebas | `SUPABASE_URL` y `VITE_SUPABASE_URL` |
+| Marca de pruebas | `mobilink_meta.entorno = 'pruebas'` | el arranque de staging se para sin ella |
+| `TWILIO_AUTH_TOKEN` | **distinto** del de producción (huella comparada, valor no mostrado) | sin `TWILIO_ACCOUNT_SID` ni número: con él no se puede enviar nada |
+| WhatsApp / SMS | sin número de envío, modo `simulado` y Twilio cortado por el bloqueo | tres barreras independientes |
+| Push (FCM) | sin credenciales de Firebase; con el simulador, el push **no sale**: se anota y se ve en el simulador | `sendFcmNotification` |
+| Correo | sin SMTP | variables |
+| Webfleet | sin credenciales; posiciones **simuladas** de furgonetas `SIM-…` | `WEBFLEET_SIMULADO=1` |
+| TyreControl real | sin credenciales TC de producción; `webfleetCredenciales.ts` de TyreControl sin tocar | prueba automática |
+| Webhook de WhatsApp | el número de Mobilink sigue apuntando a **producción**; staging no recibe nada de Twilio | la consola de Twilio no se toca |
+| Salidas a internet | bloqueo de `server/core/entornoPruebas.ts`: solo base, Supabase y los hosts de `STAGING_HOSTS_PERMITIDOS` | log `[STAGING] bloqueado` |
+| Simulador | solo existe si `MOBILINK_ENTORNO=staging` **y** `ALTA_SIMULADOR=1` **y** ninguna URL es de producción; en producción la ruta no se monta | prueba automática |
 
-## 2. Reglas que no se saltan
+`STAGING_HOSTS_PERMITIDOS = api.openai.com,maps.app.goo.gl,goo.gl,maps.google.com,www.google.com,google.com`
+(IA con la clave aparte y enlaces cortos de Google Maps; nada más).
 
-- **No se conecta staging al webhook de producción.** El número de WhatsApp
-  de Mobilink sigue apuntando a producción. En staging **todo lo entrante
-  es simulado** (`scripts/alta-movil/simular-whatsapp.mjs`).
-- **No se usan credenciales reales de Twilio** ni se envía nada: el modo de
-  avisos es `simulado` y el bloqueo de salidas corta `api.twilio.com`.
-- **Desde el iPhone no se manda ningún WhatsApp a Mobilink durante la
-  prueba**: llegaría a producción. Lo que «manda el conductor» lo hace el
-  simulador.
-- Datos **ficticios** siempre (matrículas `0000…`, teléfonos `+34 600 000…`).
-- Interruptores en staging solo; en producción siguen **apagados**.
+## 2. Interruptores en staging
 
-## 3. Acciones que necesitan autorización 🔒
+Servidor:
 
-| # | Acción | Dónde | Por qué |
-|---|---|---|---|
-| 1 | Confirmar que `TWILIO_AUTH_TOKEN` de staging **no es el de producción**; si hay duda, sustituirlo por uno inventado (32 caracteres al azar) | Render → mobilink-staging → Environment | el simulador firma con ese token; con el de producción, quien lo tenga podría firmar mensajes falsos para producción |
-| 2 | Integrar la rama de integración de esta línea en `staging` (merge, sin tocar las ramas ajenas que ya lleva) y **desplegar a mano** | GitHub (rama `staging`) + Render → Manual Deploy | la rama `staging` es compartida con otras sesiones: avisar antes |
-| 3 | Añadir variables (todas reversibles quitándolas): `ASSIST_ALTA_IDEMPOTENTE=1`, `ASSIST_WHATSAPP_MODO=simulado`, `ASSIST_CAPTURA_V2=1`, `ASSIST_ALTA_RAPIDA_UBICACION=1`, `VITE_ALTA_MOVIL_V2=1`, `VITE_ALTA_RAPIDA_UBICACION=1`, `VITE_AVISOS_PANEL=1` | Render → mobilink-staging → Environment | encender la línea solo en staging (las `VITE_*` necesitan recompilar: van con el despliegue de la acción 2) |
-| 4 | IA en staging: **(a)** dejarla sin IA (el análisis sale «ha fallado» y se prueba todo lo demás), o **(b)** permitir `api.openai.com` (`STAGING_HOSTS_PERMITIDOS`) con una clave **aparte**, de cupo bajo, solo con datos ficticios | Render | (b) es una salida real a un tercero: decide la persona |
-| 5 | Crear el usuario `operador.assist2@usuarios.sea` y ejecutar `scripts/alta-movil/semilla-staging-alta-movil.sql` | Supabase de **pruebas** → Authentication y SQL Editor | segundo operador para el aislamiento (la semilla se para si la base no está marcada como de pruebas) |
-| 6 | Aplicar en staging, **antes que en producción**, `supabase/migraciones-preparadas/016_alta_movil_whatsapp_contencion.sql` | Supabase de **pruebas** → SQL Editor | ensayar la contención de RLS (comprobación previa, cambios, comprobación posterior y vuelta atrás) |
+| Fase | Variable | Valor |
+|---|---|---|
+| A1 avisos por outbox | `ASSIST_WHATSAPP_MODO` | `simulado` (nunca `real`) |
+| A2 alta idempotente | `ASSIST_ALTA_IDEMPOTENTE` | `1` |
+| C1 ubicación pegada | `ASSIST_ALTA_RAPIDA_UBICACION` | `1` |
+| C3a captura v2 | `ASSIST_CAPTURA_V2` | `1` |
+| Simulador de WhatsApp entrante | `ALTA_SIMULADOR` | `1` |
+| Webfleet simulado | `WEBFLEET_SIMULADO` | `1` |
+| Salidas permitidas | `STAGING_HOSTS_PERMITIDOS` | la lista de §1 |
 
-Vuelta atrás de todo: quitar las variables de la acción 3 y volver a
-desplegar la rama `staging` anterior (commit `6a2a436c`).
+Compilación del panel (necesitan volver a desplegar):
 
-## 4. Prueba desde el iPhone (≈ 30 min)
+| Fase | Variable | Valor |
+|---|---|---|
+| A3 estados de WhatsApp en el panel | `VITE_AVISOS_PANEL` | `1` |
+| C1 ubicación pegada | `VITE_ALTA_RAPIDA_UBICACION` | `1` |
+| C2 + C3b alta rápida iPhone | `VITE_ALTA_MOVIL_V2` | `1` |
 
-Antes, en el ordenador, el token de pruebas en una variable (nunca en el
-chat ni en un fichero):
+**Mobilink Driver sigue apagado** (`DRIVER_ACTIVO` y `VITE_DRIVER_ACTIVO`
+no se tocan).
 
-```bash
-export TWILIO_AUTH_TOKEN_FICTICIO='<token de staging, del gestor de contraseñas>'
-S="node scripts/alta-movil/simular-whatsapp.mjs --url https://mobilink-staging.onrender.com --token $TWILIO_AUTH_TOKEN_FICTICIO"
-```
+Apagar = quitar la variable y volver a desplegar. Con todo apagado el panel
+es el de antes.
 
-El simulador **se niega** a mandar a producción (app.mobilink.es,
-sea-tarragona.onrender.com).
+## 3. Lo que tiene que hacer la persona
 
-1. **Entrar**: Safari → `https://mobilink-staging.onrender.com/acceso` con
-   `operador.assist` → Asistencias → Nueva. Debe verse el bloque «Captura
-   WhatsApp» arriba y «Crear asistencia» fijo abajo.
-2. **Registrar el teléfono**: en el bloque, «+34 600 000 101» → «Pedir
-   código». Sale «MOBILINK VERIFICAR 123456». Simularlo desde ese teléfono:
-   `$S --desde +34600000101 verificar 123456`. En unos segundos «Empezar
-   captura» se habilita **sin recargar**.
-3. **Captura**: «Empezar captura». Simular lo que reenviaría el operador:
-   ```bash
-   $S --desde +34600000101 reenviado "Camión averiado AP-7 km 245. Matrícula 0000 PRX, remolque R-0000-BBC. Conductor Pedro Prueba, teléfono 600 000 222. Pinchazo 315/80R22.5"
-   $S --desde +34600000101 ubicacion 41.1234 1.2345 "AP-7 km 245"
-   $S --desde +34600000101 foto
-   $S --desde +34600000101 documento
-   ```
-   Los contadores suben solos (4 mensajes, 1 foto, 1 doc., 1 ubic.).
-4. **Cambio de app**: pasar a otra app 20 s, simular otro mensaje y volver a
-   Safari: aparece al momento, sin recargar.
-5. **Cerrar Safari** del todo y volver a abrir la URL: la misma captura y lo
-   escrito siguen ahí.
-6. **Sin cobertura**: modo avión → aviso «Sin cobertura»; simular un mensaje;
-   quitar modo avión → se pone al día.
-7. **Terminar y analizar con IA** (con la acción 4a, saldrá «ha fallado»: lo
-   determinista —la ubicación por GPS— sí llega). Revisar en «Resultado de
-   la captura» cada campo con su estado y el mensaje original.
-8. **Reabrir y reanalizar con discrepancias**: «Reabrir», simular
-   «Corrijo: matrícula 0000 PRZ y teléfono 600 000 333» y otra ubicación
-   lejana; analizar. Matrícula, teléfono y ubicación salen en rojo y
-   «Crear» queda bloqueado hasta elegir.
-9. **Seguimiento**: si el teléfono del conductor lo ha puesto la captura,
-   pide confirmación antes de crear. Confirmar.
-10. **Crear** con doble toque: una sola asistencia. La ficha muestra el
-    paso actual en una línea, sin desbordar, y el estado real del WhatsApp
-    («modo simulado · no sale nada»).
-11. **Alta incierta**: con la pantalla de alta rellena, poner modo avión
-    justo al pulsar «Crear»: nunca dice «no se ha creado»; al volver la
-    cobertura, la recupera sin duplicar.
-12. **Aislamiento**: entrar en otro navegador con `operador.assist2`,
-    registrar otro teléfono (+34 600 000 102) y empezar una captura. Los
-    mensajes del primer teléfono no le llegan y no ve los borradores del
-    primero.
-13. **Alta manual sin captura** y **escritorio** (desde un ordenador): todo
-    como siempre.
-14. **Salidas** (WorkPlanner) y **bandeja de WhatsApp**: crear una salida
-    con doble clic y una asistencia desde un borrador de la bandeja dos
-    veces: una sola de cada.
+| # | Acción | Dónde |
+|---|---|---|
+| 1 | Clave de OpenAI **aparte** (proyecto propio de pruebas con límite de gasto), en `OPENAI_API_KEY`. Nunca la de producción. Sin ella el piloto funciona igual, sin IA | platform.openai.com → nuevo proyecto → límite; Render → mobilink-staging → Environment |
+| 2 | Crear el usuario `operador.assist2@usuarios.sea` (contraseña a elegir) | Supabase de **pruebas** → Authentication → Add user |
+| 3 | Ensayo de la 016: pegar `scripts/alta-movil/ensayo-016-staging.sql` y pulsar Run. Debe salir una tabla con todo «OK» | Supabase de **pruebas** → SQL Editor |
 
-Qué mirar en los logs de Render durante la prueba: líneas `[STAGING]
-bloqueado` (lo que se ha cortado: es lo esperado) y **ninguna** llamada a
-`api.twilio.com` que no esté bloqueada.
+La semilla del piloto (operarios, furgonetas `SIM-…`, segundo operador) se
+aplica sola al arrancar staging. Si el usuario 2 se crea después, se enlaza
+en el siguiente arranque.
+
+### Ensayo de la migración 016
+
+`scripts/alta-movil/ensayo-016-staging.sql`, en una sola transacción:
+
+1. **Identidad**: se para si no está la marca `pruebas` o si faltan tablas.
+2. **Copia**: RLS, políticas y permisos de `anon` y `authenticated` de las
+   cuatro tablas y sus secuencias, y sus filas, en el esquema `ensayo_016`.
+3. **La 016 dos veces** (idempotencia).
+4. **Comprobación**: RLS activo, 0 políticas, sin permisos, y **lectura
+   real** como `anon` y `authenticated` (tiene que fallar). Si algo no
+   cuadra, se deshace todo y dice qué.
+
+Vuelta atrás: `scripts/alta-movil/ensayo-016-staging-vuelta-atras.sql`
+(restaura exactamente lo de la copia).
+
+Comprobado en local: se niega sin la marca, sale todo OK, segunda pasada
+igual, la vuelta atrás reabre (anon vuelve a leer) y, si se omite la
+aplicación, detecta las 21 comprobaciones malas y no deja nada a medias.
+Ninguna otra rama toca los permisos de estas tablas, ninguna las lee con la
+clave pública (Central Pro incluida) y el servidor es su dueño, así que no
+le afecta.
+
+## 4. Prueba desde el iPhone (20 pasos, ≈ 30 min)
+
+Dos pestañas de Safari: **A** el panel, **S** el simulador. El simulador
+se abre con el botón naranja «Abrir simulador (pruebas)» del propio alta.
+
+1. **A**: `https://mobilink-staging.onrender.com` → entrar con
+   `operador.assist` → Asistencias → Nueva. Arriba, «Captura WhatsApp»;
+   abajo, «Crear asistencia» fijo.
+2. **A**: en «Captura WhatsApp», escribir `+34 600 000 101` → «Pedir
+   código». Sale un código de 6 cifras.
+3. **A**: «Abrir simulador (pruebas)» → se abre **S** con el teléfono ya
+   elegido. Pulsar «Enviar «MOBILINK VERIFICAR …»». Volver a **A**:
+   «Empezar captura» se habilita solo, sin recargar.
+4. **A**: «Empezar captura». El botón ahora dice «Abrir simulador» (en
+   staging no hay WhatsApp).
+5. **S**: «Ráfaga completa (6)»: texto reenviado, avería, ubicación GPS,
+   foto de la tractora, foto del remolque y un PDF.
+6. **A**: los contadores suben solos (6 mensajes, 2 fotos, 1 documento, 1
+   ubicación). Las fotos son imágenes de verdad, marcadas «PRUEBA».
+7. **S**: en «Enlace de Google Maps», pegar un enlace corto creado en el
+   propio iPhone (Maps → un sitio público cualquiera → Compartir → Copiar)
+   y «Enviar enlace». **A**: la ubicación se resuelve.
+8. **S**: «Datos contradictorios» (otra matrícula y otro teléfono). **A**:
+   «Terminar y analizar». Los campos en conflicto salen en rojo y «Crear»
+   queda bloqueado hasta elegir. Elegir uno de cada.
+9. **A**: revisar cada campo: su origen (mensaje original) y su estado. La
+   IA no inventa: lo que no está en los mensajes queda vacío. (Sin clave de
+   OpenAI el análisis dice que la IA no está disponible y se rellena a mano.)
+10. **A**: Operario → `PRUEBAS Técnico Ana`; Furgoneta → `PRUEBAS Furgoneta
+    1`; Furgoneta Webfleet → `SIM-0001 — PRUEBAS Furgoneta 1 (simulada)`.
+11. **A**: confirmar el seguimiento si lo pide y **pulsar «Crear» dos veces
+    seguidas**: se crea **una** asistencia.
+12. **A**: la ficha muestra operario, furgoneta, la posición **SIMULADA** de
+    la furgoneta y el estado del WhatsApp «simulado · no sale nada». Las
+    fotos y el PDF pasan a la asistencia (en menos de un minuto).
+13. **S**: abajo, «Avisos push al técnico (simulados)»: aparece el aviso a
+    Ana. No ha salido ningún push real.
+14. **A**: Nueva otra vez. En Operario, Ana sale «· en la #N»: está ocupada.
+15. **A**: «Empezar captura» en esta alta y luego «Pausar». **S**: «Foto
+    tractora». **A**: sale «1 mensaje pendiente de asignar · Revisar» y
+    **no** se ha añadido solo.
+16. **A**: «Revisar»: se ve el mensaje, la hora y la foto. «A este alta» →
+    pide confirmación → confirmar: entra en la captura.
+17. **S**: «Enviar texto». **A**: «Revisar» → «Descartar» → confirmar:
+    desaparece (queda registrado, no borrado). Otro texto → «Dejar sin
+    asignar»: se queda donde estaba.
+18. **A**: «Reanudar». **S**: «Mensaje duplicado» (el mismo mensaje dos
+    veces): **A** cuenta uno. «Programar mensaje retrasado» a 30 s: llega
+    solo al cabo de ese tiempo.
+19. **A**: cerrar Safari del todo y abrir de nuevo la URL: la captura y lo
+    escrito siguen. Modo avión al pulsar «Crear» en un alta: nunca dice «no
+    se ha creado»; al volver la cobertura, la recupera **sin duplicar**.
+20. **Aislamiento**: en una ventana privada, entrar con `operador.assist2`
+    y abrir el simulador: no ve el teléfono ni los mensajes del primero, y
+    si intenta enviar desde `+34 600 000 101`, el simulador lo rechaza.
+
+Si algo no cuadra: captura de pantalla y número de paso.
 
 ## 5. Datos ficticios
 
-- Los del #877 (empresa «PRUEBAS Mobilink», talleres Norte y Sur, técnicos,
-  furgonetas y asistencias `0000PR*`).
-- `operador.assist2` (acción 5).
-- Teléfonos de reenvío: `+34 600 000 1xx`. Conductores: `+34 600 000 2xx`.
-- Lo que crean las pruebas se queda en staging; no hay nada que limpiar en
-  producción.
+- Del #877: empresa «PRUEBAS Mobilink», talleres, técnicos y asistencias
+  `0000PR*`; usuarios `operador.assist`, `operador.central`, `admin.staging`.
+- Del piloto: técnicos `PRUEBAS Técnico …` con código de operario y aptos
+  para asistencia; furgonetas `PRUEBAS Furgoneta 1/2` con Webfleet
+  `SIM-0001/2`; `operador.assist2` (acción 2).
+- Teléfonos de reenvío `+34 600 000 1xx`, conductores `+34 600 000 2xx`;
+  matrículas `0000…` y `…BBC`; fotos y PDF marcados «PRUEBA / datos
+  ficticios».
+- Todo se queda en staging.
 
-## 6. Lo que ya está probado en local (con dobles, sin red)
+## 6. Vuelta atrás de staging
 
-`scripts/alta-movil/comprobar-captura-iphone.mjs`: 38 comprobaciones con
-pantalla de iPhone 13 y capturas reales, contra un servidor local con base
-propia, dobles de Supabase Auth, IA y enlaces cortos
-(`scripts/alta-movil/dobles-locales.mjs`) y el simulador de WhatsApp. Todas
-en verde. Cómo lanzarla: cabecera del propio script.
+1. Render → mobilink-staging → Deploys → el despliegue anterior (`6663d7eb`)
+   → «Rollback»; o devolver la rama `staging` a ese commit y Manual Deploy.
+2. Quitar las variables de §2.
+3. Si se hizo el ensayo de la 016: `ensayo-016-staging-vuelta-atras.sql`.
+
+## 7. Pruebas automáticas
+
+- `scripts/alta-movil/comprobar-captura-iphone.mjs`: 38 comprobaciones,
+  iPhone 13, servidor local con WhatsApp configurado.
+- `scripts/alta-movil/comprobar-piloto-staging.mjs`: 38 comprobaciones,
+  iPhone 13, servidor local **en modo staging** (simulador, almacén, push y
+  Webfleet simulados, sin asignar, duplicados y retrasos).
+- Cómo lanzarlas: cabecera de cada script. Ambas se niegan a correr contra
+  Render, Supabase o mobilink.es.
