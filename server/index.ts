@@ -179,6 +179,9 @@ import { createVinculosRouter } from "./tyrecontrol/routerVinculos.ts";
 import { apagarVinculos, arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
 import { initRuedas } from "./tyrecontrol/operacionesRuedas/esquema.ts";
 import { montarRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
+import { almacenSupabase as almacenEvidenciasTc, asegurarBucketUnaVez, evidenciasEncendidas, initEvidencias } from "./tyrecontrol/evidenciasTc.ts";
+import { asignarValidadorNeumaticos, initPermisosRuedas } from "./tyrecontrol/permisosRuedas.ts";
+import { createEvidenciasRouter } from "./tyrecontrol/routerEvidencias.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
 import { createPresenciaRouter } from "./tyrecontrol/presencia/router.ts";
 import { createSateliteRouter } from "./tyrecontrol/satelite/router.ts";
@@ -6535,7 +6538,9 @@ app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
   try {
     const r = await db.query(`
       SELECT u.id AS "userId", u.username, u.nombre, u.es_superadmin AS "esSuperadmin",
-             p."tallerId", COALESCE(p."esAdmin", false) AS "esAdmin"
+             p."tallerId", COALESCE(p."esAdmin", false) AS "esAdmin",
+             -- F2-2: por JSON para no fallar en bases sin la columna todavía.
+             COALESCE((to_jsonb(p)->>'validadorNeumaticos')::boolean, false) AS "validadorNeumaticos"
       FROM app_usuarios u
       LEFT JOIN assist_panel_users p ON p."userId" = u.id
       WHERE u.activo = true
@@ -6549,6 +6554,7 @@ app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
         esSuperadmin: x.esSuperadmin === true,
         esAdmin: x.esAdmin === true,
         tallerId: x.tallerId != null ? Number(x.tallerId) : null,
+        validadorNeumaticos: x.validadorNeumaticos === true,
       })),
     });
   } catch (error) {
@@ -6563,6 +6569,21 @@ app.patch("/api/assist-panel-users/:userId", requireSupervisorRole, async (req, 
     const userId = String(req.params.userId);
     const tallerId = req.body?.tallerId != null ? Number(req.body.tallerId) : null;
     const esAdmin = req.body?.esAdmin === true;
+    /*
+     * F2-2 · Permiso «validador de neumáticos» (tyrecontrol/permisosRuedas.ts).
+     * Solo si viene en la petición y con la llave del vínculo encendida: quien
+     * no lo manda no lo cambia, y sin llave la columna puede no existir.
+     */
+    const validadorNeumaticos = typeof req.body?.validadorNeumaticos === "boolean" && vinculoEmpresaEncendido()
+      ? req.body.validadorNeumaticos as boolean : undefined;
+    let quienValida: Awaited<ReturnType<typeof getAssistPanelUser>> = null;
+    if (validadorNeumaticos !== undefined) {
+      // Conceder un permiso de validación es cosa de administradores, no de
+      // cualquier supervisor.
+      quienValida = await getAssistPanelUser(req).catch(() => null);
+      const puede = quienValida ? quienValida.esAdmin : (await getRoleFromRequestAsync(req)) === "admin";
+      if (!puede) return res.status(403).json({ error: "Solo un administrador puede asignar el permiso de validador" });
+    }
     // Resolver username para dejarlo legible en la tabla de mapeo.
     const u = await db.query(`SELECT username FROM app_usuarios WHERE id = $1`, [userId]);
     if (!u.rows.length) return res.status(404).json({ error: "Usuario no encontrado" });
@@ -6576,7 +6597,11 @@ app.patch("/api/assist-panel-users/:userId", requireSupervisorRole, async (req, 
              "updatedAtMs" = EXCLUDED."updatedAtMs"`,
       [userId, u.rows[0].username ?? null, tallerId, esAdmin, Date.now()]
     );
-    res.json({ ok: true, userId, tallerId, esAdmin });
+    if (validadorNeumaticos !== undefined) {
+      await asignarValidadorNeumaticos(userId, validadorNeumaticos,
+        { nombre: quienValida?.username ?? "token del panel", userId: quienValida?.userId ?? null });
+    }
+    res.json({ ok: true, userId, tallerId, esAdmin, ...(validadorNeumaticos !== undefined ? { validadorNeumaticos } : {}) });
   } catch (error) {
     console.error("PATCH /api/assist-panel-users/:userId error:", error);
     res.status(500).json({ error: "Error asignando taller al usuario" });
@@ -24445,6 +24470,17 @@ if (vinculoEmpresaEncendido()) {
   // Fase 2 · unidad 1: operaciones de ruedas. Exige además TC_RUEDAS_OPERACIONES=1.
   montarRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser });
 }
+// Fase 2 · F2-2: evidencias de neumáticos en un bucket PRIVADO con URL firmada
+// tras comprobar permisos (tyrecontrol/routerEvidencias.ts). Solo con
+// TC_RUEDAS_EVIDENCIAS=1 y TC_VINCULO_EMPRESA=1; apagadas, las rutas no existen.
+if (evidenciasEncendidas()) {
+  app.use("/api", createEvidenciasRouter({
+    guardaSupervisor: requireSupervisorRole,
+    usuario: getAssistPanelUser,
+    operador: getRoadsideOperatorFromRequest,
+    almacen: almacenEvidenciasTc,
+  }));
+}
 app.use("/api/tyrecontrol", createTyreControlRouter(requireSupervisorRole, getAssistPanelUser));
 mountCorreo(app, requireSupervisorRole);
 app.use("/api/excepciones", createExcepcionesRouter(requireSupervisorRole));
@@ -24748,6 +24784,16 @@ initDb()
   .then(() => prepararEsquema("Vínculos TyreControl", async () => {
     if (vinculoEmpresaEncendido()) { await initVinculos(); arrancarColaVinculos(); await initRuedas(); }
     else await apagarVinculos();
+  }))
+  // F2-2: permiso «validador de neumáticos» por usuario (columna en
+  // assist_panel_users) y evidencias en el bucket privado. Solo con las llaves.
+  .then(() => prepararEsquema("Permisos y evidencias de ruedas TC", async () => {
+    if (vinculoEmpresaEncendido()) await initPermisosRuedas();
+    if (evidenciasEncendidas()) {
+      await initEvidencias();
+      void asegurarBucketUnaVez(await almacenEvidenciasTc())
+        .catch((e) => console.error("[TC evidencias] bucket privado:", e?.message ?? e));
+    }
   }))
   // Después de documentos: los recordatorios miran qué documentación falta.
   .then(() => prepararEsquema("Correo del expediente", initCorreo))
