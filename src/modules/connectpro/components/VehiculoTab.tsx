@@ -15,7 +15,7 @@ import { Button, Input, Select, ErrorBanner } from "./ui";
 export type VehicleData = {
   type?: string | null; make?: string | null; model?: string | null;
   plate?: string | null; vin?: string | null; color?: string | null;
-  fuel?: string | null; electric?: boolean; trailer?: boolean;
+  fuel?: string | null; electric?: boolean; trailer?: boolean; trailerPlate?: string | null;
   weight?: string | null; cargo?: string | null; dangerousGoods?: boolean;
 };
 
@@ -108,6 +108,7 @@ export default function VehiculoTab({
         } />
         <Dato label="Eléctrico" value={vehicle.electric} />
         <Dato label="Remolque" value={vehicle.trailer} />
+        <Dato label="Matrícula remolque" value={vehicle.trailerPlate} />
         <Dato label="Peso" value={vehicle.weight} />
         <Dato label="Carga" value={vehicle.cargo} />
         <Dato label="Mercancía peligrosa" value={vehicle.dangerousGoods} />
@@ -139,6 +140,13 @@ export default function VehiculoTab({
             value={f.plate ?? ""}
             onChange={(e) => setF((p) => ({ ...p, plate: e.target.value.toUpperCase() }))}
             placeholder="0000ABC"
+          />
+        </Campo>
+        <Campo label="Matrícula remolque">
+          <Input
+            value={f.trailerPlate ?? ""}
+            onChange={(e) => setF((p) => ({ ...p, trailerPlate: e.target.value.toUpperCase() }))}
+            placeholder="opcional"
           />
         </Campo>
         <Campo label="Marca"><Input value={f.make ?? ""} onChange={set("make")} /></Campo>
@@ -178,8 +186,8 @@ export default function VehiculoTab({
         </Button>
       </div>
       <p className="mt-2 text-xs text-slate-500">
-        La matrícula y el "marca modelo" se copian también a la asistencia del
-        taller, que es de donde salen el informe y el parte.
+        La matrícula, la del remolque y el "marca modelo" se copian también a la
+        asistencia del taller, que es de donde salen el informe y el parte.
       </p>
     </div>
   );
