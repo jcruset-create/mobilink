@@ -143,8 +143,15 @@ import {
 // Alta idempotente de Assist (A2). Apagada si no se define ASSIST_ALTA_IDEMPOTENTE=1.
 import {
   altaIdempotente, altaIdempotenteActiva, createAltaIdempotenteRouter, identidadDelAlta, initAltaIdempotente,
-  marcarAltaCompletada, pasoDeAltaUnaVez, registrarCompletarAlta, startAltaIdempotente,
+  marcarAltaCompletada, pasoDeAltaUnaVez, registrarCompletarAlta, startAltaIdempotente, type PeticionIdempotente,
+  usaIdempotencia,
 } from "./assist/altaIdempotente/index.ts";
+// Captura WhatsApp v2 de Assist (Alta móvil y WhatsApp · C3a). Apagada por defecto.
+import {
+  borradorIdValido, capturaV2Activa, capturaV2Lista, createCapturaV2Router, ErrorVinculo, esCapturaAssistV2, initCapturaV2,
+  marcarEsquemaListo, procesarEntradaV2, registrarDependencias as registrarDependenciasCapturaV2, RESPUESTA_V2,
+  startCapturaV2, vincularEnAlta,
+} from "./assist/capturaV2/index.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
 import { createRecepcionVehiculosRouter } from "./recepcionVehiculos/router.ts";
 import { decidirConCuentaExistente, type DuenoDeCuenta } from "./core/altaUsuario.ts";
@@ -10243,7 +10250,7 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
       actorName: (req as any).authCtx?.nombre ?? null,
       nowMs: now,
     };
-    const peticionIdem = altaIdempotenteActiva()
+    const peticionIdem: PeticionIdempotente | null = altaIdempotenteActiva()
       ? {
           clave: req.get("idempotency-key"),
           cuerpo: body,
@@ -10251,6 +10258,24 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
           contexto: contextoAlta,
         }
       : null;
+    /*
+     * Captura v2 (C3a): el alta que viene de un borrador lo deja convertido y
+     * enlazado con sus capturas EN LA MISMA transacción que la asistencia. Solo
+     * por el camino idempotente, con sesión personal y la clave del borrador;
+     * si no, 409 y no se crea nada (nunca una asistencia sin su vínculo).
+     */
+    if (body.borradorCapturaId != null) {
+      const identidadV2 = peticionIdem?.identidad;
+      const claveV2 = String(peticionIdem?.clave ?? "");
+      if (!capturaV2Lista() || !borradorIdValido(body.borradorCapturaId)) {
+        return res.status(409).json({ error: "La captura por WhatsApp no está disponible.", codigo: "CAPTURA_V2_APAGADA" });
+      }
+      if (!usaIdempotencia(peticionIdem) || !identidadV2?.usuario.startsWith("usuario:")) {
+        return res.status(409).json({ error: "Para crear desde un borrador hace falta tu sesión personal y la clave del borrador.", codigo: "ALTA_SIN_CLAVE" });
+      }
+      peticionIdem!.enTransaccion = (c, fila) =>
+        vincularEnAlta(c, identidadV2, String(body.borradorCapturaId), claveV2, Number(fila.id));
+    }
     const alta = await altaIdempotente(peticionIdem, {
       quiereSeguimiento: body.sendTrackingWhatsapp === true,
       autorizadoPor: (req as any).authCtx?.nombre ?? body.createdBy ?? "oficina",
@@ -10375,6 +10400,10 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
     await marcarAltaCompletada(peticionIdem);
     res.json(assistance);
   } catch (error) {
+    if (error instanceof ErrorVinculo) {
+      // El alta se ha deshecho entera: ni asistencia ni vínculo.
+      return res.status(409).json({ error: error.message, codigo: error.codigo, ...(error.extra ?? {}) });
+    }
     console.error("POST /api/roadside-assistances error:", error);
     res.status(500).json({ error: "Error creando asistencia" });
   }
@@ -19073,6 +19102,12 @@ app.post(
         console.error("[Recobros] error registrando respuesta WhatsApp:", e);
       }
 
+      // Captura v2 (C3a): solo si el remitente es un teléfono de reenvío
+      // verificado con una captura v2 en su ventana. Si no, sigue como siempre.
+      if (await procesarEntradaV2({ payload: req.body, whatsappMessageId: msgId, recibidoMs: now })) {
+        return res.status(200).type("text/xml").send("<Response></Response>");
+      }
+
       // ── Route to active capture session if one exists ─────────────────
       const activeSession = await db.query(
         `SELECT id, job_id FROM whatsapp_capture_sessions WHERE status = 'ACTIVE' LIMIT 1`
@@ -19716,6 +19751,8 @@ app.post("/api/whatsapp-capture/sessions", requireAdminRole, async (req, res) =>
 
 // POST close session + trigger AI
 app.post("/api/whatsapp-capture/sessions/:id/close", requireAdminRole, async (req, res) => {
+  // Una captura v2 (C3a) no se toca por las rutas de la v1: tiene dueño, ámbito y sus rutas.
+  if (await esCapturaAssistV2(req.params.id)) return res.status(409).json(RESPUESTA_V2);
   try {
     const id = Number(req.params.id);
     const session = await db.query(
@@ -19837,6 +19874,8 @@ app.post("/api/whatsapp-capture/sessions/:id/close", requireAdminRole, async (re
 
 // POST reopen a closed session to receive more WhatsApp messages
 app.post("/api/whatsapp-capture/sessions/:id/reopen", requireAdminRole, async (req, res) => {
+  // Una captura v2 (C3a) no se toca por las rutas de la v1: tiene dueño, ámbito y sus rutas.
+  if (await esCapturaAssistV2(req.params.id)) return res.status(409).json(RESPUESTA_V2);
   try {
     const id = Number(req.params.id);
 
@@ -19871,6 +19910,8 @@ app.post("/api/whatsapp-capture/sessions/:id/reopen", requireAdminRole, async (r
 // POST relanzar el análisis IA de una sesión ya cerrada, sin tener que
 // reabrirla y volver a cerrarla (que borraría los mensajes del contexto).
 app.post("/api/whatsapp-capture/sessions/:id/reanalyze", requireAdminRole, async (req, res) => {
+  // Una captura v2 (C3a) no se toca por las rutas de la v1: tiene dueño, ámbito y sus rutas.
+  if (await esCapturaAssistV2(req.params.id)) return res.status(409).json(RESPUESTA_V2);
   try {
     const id = Number(req.params.id);
     const session = await db.query(
@@ -19901,6 +19942,8 @@ app.post("/api/whatsapp-capture/sessions/:id/reanalyze", requireAdminRole, async
 
 // POST apply AI suggestion to assistance
 app.post("/api/whatsapp-capture/sessions/:id/apply", requireAdminRole, async (req, res) => {
+  // Una captura v2 (C3a) no se toca por las rutas de la v1: tiene dueño, ámbito y sus rutas.
+  if (await esCapturaAssistV2(req.params.id)) return res.status(409).json(RESPUESTA_V2);
   try {
     const id = Number(req.params.id);
     const session = await db.query(
@@ -24621,6 +24664,12 @@ app.use(
   })
 );
 
+// Captura WhatsApp v2 (C3a): borradores, capturas y teléfonos de reenvío. Sesión personal obligatoria.
+app.use(
+  "/api/assist/captura-v2",
+  createCapturaV2Router({ proteger: requireSupervisorRole, usuarioDelPanel: (req) => getAssistPanelUser(req) })
+);
+
 // Avisos de WhatsApp de Assist (outbox): estado y resolución de envíos inciertos.
 app.use(
   "/api/assist/avisos-whatsapp",
@@ -25082,6 +25131,12 @@ initDb()
   .then(() => (avisosOutboxActivo() ? prepararEsquema("Avisos WhatsApp de Assist", () => initNotificacionesAssist()) : undefined))
   // Alta idempotente de Assist: tabla assist_altas_idempotentes, solo con ASSIST_ALTA_IDEMPOTENTE=1.
   .then(() => (altaIdempotenteActiva() ? prepararEsquema("Alta idempotente de Assist", initAltaIdempotente) : undefined))
+  // Captura WhatsApp v2: tablas assist_captura*, assist_borradores_alta y
+  // assist_telefonos_reenvio, y el CHECK de whatsapp_capture_sessions con 'V2'.
+  // Solo con ASSIST_CAPTURA_V2=1, y la captura v2 solo se enciende si todo esto salió bien.
+  .then(() => (capturaV2Activa()
+    ? prepararEsquema("Captura WhatsApp v2", async () => { await initCapturaV2(); marcarEsquemaListo(true); })
+    : undefined))
   // Después del diario: registrar un documento anota un evento.
   .then(() => prepararEsquema("Documentos", initDocumentos))
   .then(() => prepararEsquema("Mapeo TyreControl", initMapeoEmpresas))
@@ -25151,6 +25206,9 @@ initDb()
       // claves. Apagada no hace nada.
       registrarCompletarAlta(completarAltaAsistencia);
       startAltaIdempotente();
+      // Captura WhatsApp v2: reconciliación, paso al expediente, caducidad y purga. Apagada no hace nada.
+      registrarDependenciasCapturaV2({ transcribir: (id, url) => void transcribeCaptureAudio(id, url) });
+      startCapturaV2();
       startCashErpWorker(); // Mobilink Cash: outbox de cobros/pagos hacia la ERP
       // Mobilink Cash: eventos de dominio hacia MC Central. Sin transporte
       // registrado no hace nada: la cola espera destino (fase 3).

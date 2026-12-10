@@ -2,7 +2,7 @@
 
 **Línea de trabajo:** «Mobilink Assist — Creación móvil y WhatsApp».
 **Fecha:** 10/12/2026.
-**Estado:** arquitectura para tu revisión. **No hay nada implementado.** Sustituye a `captura-previa-al-alta.md` §3 donde se contradigan; las secciones 1 y 2 de ese documento (lo que hay hoy y sus problemas) siguen valiendo.
+**Estado:** **implementado en el servidor** (rama `claude/optimistic-albattani-gew2f3-c3a`), apagado por defecto. Decisiones aprobadas el 10/12/2026: ver §13. Lo que se hizo de verdad y lo que queda, en §14 y §15. Sustituye a `captura-previa-al-alta.md` §3 donde se contradigan; las secciones 1 y 2 de ese documento (lo que hay hoy y sus problemas) siguen valiendo.
 
 **Lo que ya has confirmado:**
 - borradores en el servidor, con caducidad inicial configurable de 72 h;
@@ -214,12 +214,94 @@ Un PR en borrador, «Alta móvil y WhatsApp · C3a», apilado sobre A2, con cuat
 
 El panel (C2 y C3b) va después, en su propio PR.
 
-## 13. Decisiones que necesito de ti
+## 13. Decisiones aprobadas (10/12/2026)
 
-1. **Sesión personal obligatoria** para la v2: con la contraseña compartida no se puede aislar a nadie. ¿De acuerdo?
-2. **Verificación del teléfono** con un código que el operador manda desde él. No sale ningún mensaje nuestro. ¿De acuerdo?
-3. **Ventana de 10 min** tras cerrar o pausar para que los mensajes rezagados vayan a «sin asignar» y no al camino v1. ¿Te vale el plazo?
-4. **Borrador caducado recuperable** durante los 30 días de conservación y purgado después. ¿O prefieres purgarlo al caducar?
-5. **Ampliar el CHECK de estado** de `whatsapp_capture_sessions` con `V2` (recomendado), o tablas propias (más aislamiento, menos reutilización).
-6. **Guarda en Central Pro** para que `/close` y `/link` no actúen sobre capturas v2. Es una línea, pero es código de Central Pro: ¿la autorizas, o lo coordinas con su sesión?
-7. **¿El supervisor puede ver** los borradores y capturas de su ámbito (solo lectura), o solo cada operador los suyos?
+1. **Sesión personal obligatoria.** Sin ella, 403. La contraseña compartida no sirve para la v2.
+2. **Verificación del teléfono por un código que manda el operador** desde ese teléfono. El sistema no envía ningún WhatsApp.
+3. **Margen de 10 min**, configurable (`ASSIST_CAPTURA_MARGEN_MIN`), tras cerrar o pausar. Lo que llega dentro del margen va a «sin asignar»; no bloquea citas, recobros, Satisfaction, Driver ni la captura tradicional, porque solo afecta a teléfonos de reenvío verificados.
+4. **Borradores en el servidor:** caducan a las 72 h (`ASSIST_BORRADOR_CADUCIDAD_H`) y se pueden recuperar durante 30 días (`ASSIST_CAPTURA_RETENCION_DIAS`, plazo provisional); después se purgan. Un borrador con una operación incierta («enviando» o con una reserva de A2 sin resolver) no caduca ni se purga nunca.
+5. **CHECK ampliado con `V2`**, comprobado contra Assist y Central Pro: todas sus consultas de captura abierta filtran por `status = 'ACTIVE'`.
+6. **Guarda mínima en Central Pro:** una línea en sus cinco rutas por id. La sesión de Central contestó que no es la dueña del plan #874 y que esto no choca con su trabajo. La rama `claude/seguridad-aislamiento-central` no toca estas rutas.
+7. **Supervisor en solo lectura** sobre su ámbito, con cada consulta registrada. No puede modificar ni quedarse nada.
+
+## 14. Implementación
+
+**Módulo:** `server/assist/capturaV2/`
+
+| Fichero | Qué hace |
+|---|---|
+| `config.ts` | Interruptor, plazos y normalización y enmascarado de teléfonos |
+| `esquema.ts` | CHECK con `V2` (lo comprueba antes; si el CHECK no es el esperado, no se activa) y diez tablas propias, con RLS y sin permisos para `anon` y `authenticated` |
+| `identidad.ts`, `registro.ts` | Operador y ámbito; registro de accesos, cambios, vínculos, reaperturas y descartes, sin datos personales |
+| `telefonos.ts` | Alta, código entrante (caduca a los 15 min y se anula al 5.º intento fallido) y revocación (pausa la captura al momento) |
+| `destino.ts` | La regla pura de a qué captura va cada mensaje |
+| `entrada.ts` | El gancho del webhook y el reconciliador |
+| `capturas.ts` | Iniciar, pausar, reanudar o reabrir, cerrar, sin asignar, mover y lecturas del supervisor |
+| `borradores.ts`, `campos.ts` | Borradores con revisión optimista; campos con valor, estado, origen, evidencia y propuestas |
+| `analisis.ts` | IA |
+| `vinculo.ts` | Vínculo en la transacción del alta y paso al expediente persistente e idempotente |
+| `guardas.ts` | Guarda de las rutas antiguas |
+| `router.ts` | Rutas bajo `/api/assist/captura-v2` |
+| `index.ts` | Proceso de cada minuto y purga de cada hora |
+
+**IA (`analisis.ts`):**
+- Los mensajes van como datos no confiables, entre delimitadores que se quitan del propio texto.
+- Cada dato debe citar los mensajes de los que sale. Lo que no se encuentra en ellos se descarta: teléfonos, matrículas y coordenadas. Lo leído en una imagen entra como «interpretado».
+- El teléfono del operador nunca se acepta como conductor ni como solicitante.
+- La IA no rellena el destinatario del seguimiento, el operario ni la furgoneta.
+- Repetir el análisis con los mismos mensajes no crea sugerencias nuevas.
+
+**Ganchos fuera del módulo:**
+
+`server/index.ts`:
+- el esquema, solo con el interruptor;
+- una línea en el webhook, después de citas y recobros y antes de la captura tradicional;
+- el montaje de las rutas;
+- el alta con `borradorCapturaId`: exige A2 y sesión personal, o devuelve 409 sin crear nada;
+- guardas 409 en `close`, `reopen`, `reanalyze` y `apply` de la v1.
+
+Otros ficheros:
+- `server/assist/altaIdempotente/alta.ts`: `enTransaccion` opcional. Si se pide fuera del camino idempotente, lanza un error en vez de crear la asistencia sin vínculo.
+- `server/connect/backoffice.ts`: cinco líneas de guarda.
+
+**Pruebas:** 65 de 65 en `server/assist/capturaV2`.
+- Unitarias: regla de destino, campos, mensaje e IA.
+- Cableado.
+- HTTP del router: sesión personal, lo ajeno da 404 y el supervisor solo lee su ámbito.
+- Integración con PostgreSQL, que cubre todas las del §9 del encargo salvo la del iPhone:
+  - dos operadores a la vez;
+  - el mismo teléfono en dos capturas, también en carrera;
+  - v2, v1 y Central a la vez;
+  - mensajes desordenados y dentro del margen;
+  - reabrir;
+  - duplicados de mensaje y de fichero;
+  - reinicio (reconciliador);
+  - alta repetida y simultánea con la misma clave;
+  - vínculo que falla, con lo que no se crea asistencia;
+  - caída durante el paso de archivos;
+  - borradores ajenos y supervisor fuera de su ámbito;
+  - revocar un teléfono;
+  - caducidad, recuperación y purga, también con el almacén caído;
+  - IA sin pisar lo confirmado;
+  - interruptor apagado.
+
+Además se arrancó el servidor real con la v2 encendida y apagada: el esquema se preparó bien, las guardas devolvieron 409 y el alta desde borrador con la v2 apagada devolvió 409.
+
+## 15. Pendiente (antes del piloto)
+
+**De C3a:**
+- **Pruebas en el navegador del iPhone:** C3a no tiene pantalla, así que llegan con C3b.
+- **El lector de coordenadas** de `mensaje.ts` es mínimo: decimales y enlaces con `@lat,lng` o `q=lat,lng`. Cuando C1 entre en `main`, debe pasar a usar el de C1 (grados, minutos y segundos, y enlaces cortos).
+- ~~Un mensaje reenviado que sea solo un número de 6 cifras se toma por un intento de código~~ **Resuelto en la revisión:** la verificación exige el prefijo «MOBILINK VERIFICAR 123456». Un número suelto es contenido normal. El código es de un solo uso (se borra el hash al verificar), caduca, admite 5 intentos y un segundo uso se rechaza y queda registrado (`telefono_codigo_reutilizado`).
+- **La conservación de lo ya incorporado a un expediente** es la del expediente, no la de 30 días.
+
+**Arrastrado de A1, A2, A3 y C1:**
+- Recuperación de los push.
+- Envío de seguimiento que falla después de haber obtenido el permiso.
+- Idempotencia de la bandeja y de Salidas.
+- Enlaces cortos escritos a mano en «Enlace Google Maps».
+- Pruebas de mapas reales en un entorno autorizado.
+- Verificación de los códigos de error de Twilio.
+- Desbordamiento de la tarjeta en el iPhone.
+- **RLS en las tablas de A1** (`assist_notificacion*`) **y de A2** (`assist_altas_idempotentes`), que hoy nacen sin cerrar a la API pública de Supabase. **Resuelto** en #902 y #903; lo comprueba `server/assist/tablasPrivadas.integration.test.ts` con los roles `anon` y `authenticated` reales y los permisos por defecto de Supabase.
+- **Tablas anteriores abiertas a la API pública** (hallazgo de solo lectura en producción): `whatsapp_messages`, `whatsapp_capture_messages`, `whatsapp_capture_sessions` y `assistance_drafts` no tienen RLS y `anon` las lee. Contención preparada, **sin aplicar**, en `supabase/migraciones-preparadas/016_alta_movil_whatsapp_contencion.sql` (verificación previa, cambios, verificación posterior y vuelta atrás; probada en local, idempotente). Es **requisito previo del piloto**. `roadside_assistances` y sus tablas hijas están en la misma situación, pero son de la Fase 3 de la línea de seguridad (#874) y no se tocan aquí.
