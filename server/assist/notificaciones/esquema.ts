@@ -89,4 +89,11 @@ export async function initNotificacionesAssist(c: Consultor = db): Promise<void>
   `);
   await c.query(`CREATE INDEX IF NOT EXISTS assist_notificacion_eventos_notif ON assist_notificacion_eventos ("notificacionId")`);
   await c.query(`CREATE INDEX IF NOT EXISTS assist_notificacion_eventos_sid ON assist_notificacion_eventos (sid)`);
+  // Solo las toca el servidor. En Supabase una tabla nueva de «public» puede
+  // nacer abierta a la API pública (anon/authenticated) y aquí hay teléfonos:
+  // se cierran. En una base sin esos roles, se ignora.
+  for (const t of ["assist_notificaciones", "assist_notificacion_eventos"]) {
+    await c.query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
+    await c.query(`DO $$ BEGIN REVOKE ALL ON ${t} FROM anon, authenticated; EXCEPTION WHEN undefined_object THEN NULL; END $$`);
+  }
 }
