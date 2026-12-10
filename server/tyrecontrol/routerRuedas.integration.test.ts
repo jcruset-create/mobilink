@@ -253,4 +253,17 @@ describe.skipIf(!RUN)("F2-1 · plano real de ruedas", () => {
     expect((await api(base, `/api/roadside-operator/assistances/${ID}/ruedas`, { tecnico: "Otro técnico" })).status).toBe(404);
     expect((await api(base, `/api/roadside-operator/assistances/${ID}/ruedas`, null)).status).toBe(401);
   });
+
+  it("piloto de #913: fuera del piloto, ni el panel ni el técnico ven nada de TC", async () => {
+    const antes = process.env.TC_VINCULO_CLIENTES;
+    process.env.TC_VINCULO_CLIENTES = String(C1 + 1_000_000);
+    try {
+      expect((await api(base, `/api/tyrecontrol/asistencias/${ID}/ruedas`, { esAdmin: true })).body).toEqual({ fueraDePiloto: true, vehiculos: [], operaciones: [] });
+      expect((await api(base, `/api/roadside-operator/assistances/${ID}/ruedas`, { tecnico: TECNICO })).body).toEqual({ vehiculos: [] });
+      process.env.TC_VINCULO_CLIENTES = String(C1);
+      expect((await api(base, `/api/tyrecontrol/asistencias/${ID}/ruedas`, { esAdmin: true })).body.vehiculos.length).toBeGreaterThan(0);
+    } finally {
+      if (antes === undefined) delete process.env.TC_VINCULO_CLIENTES; else process.env.TC_VINCULO_CLIENTES = antes;
+    }
+  });
 });
