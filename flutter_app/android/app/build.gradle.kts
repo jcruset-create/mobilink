@@ -13,6 +13,25 @@ if (keyPropertiesFile.exists()) {
     keyProperties.load(FileInputStream(keyPropertiesFile))
 }
 
+// ── Compilación de STAGING (ver docs/apps-staging.md) ─────────────────────────
+// Flutter pasa los --dart-define a Gradle en la propiedad «dart-defines», cada
+// uno en base64 y separados por comas. Con ENTORNO=staging la APK se instala AL
+// LADO de la de producción (applicationId con «.staging») y se llama «… STAGING».
+// Sin ese define no cambia nada: mismo applicationId, nombre y versión de siempre.
+val dartDefines: Map<String, String> =
+    (project.findProperty("dart-defines") as String?)
+        ?.split(",")
+        ?.mapNotNull { trozo ->
+            runCatching { String(java.util.Base64.getDecoder().decode(trozo)) }.getOrNull()
+        }
+        ?.mapNotNull { def ->
+            val i = def.indexOf('=')
+            if (i > 0) def.substring(0, i) to def.substring(i + 1) else null
+        }
+        ?.toMap()
+        ?: emptyMap()
+val esStaging = dartDefines["ENTORNO"] == "staging"
+
 android {
     namespace = "com.example.sea_tarragona_operario"
     compileSdk = flutter.compileSdkVersion
@@ -36,6 +55,9 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // El nombre del lanzador sale de aquí (android:label="${appLabel}").
+        manifestPlaceholders["appLabel"] = if (esStaging) "Mobilink Assist STAGING" else "Mobilink Assist"
+        if (esStaging) applicationIdSuffix = ".staging"
     }
 
     signingConfigs {

@@ -1,0 +1,164 @@
+# Compila las APK de STAGING de Mobilink Assist y TyreControl: hablan con
+# https://mobilink-staging.onrender.com (y TyreControl con el Supabase de
+# staging) y se instalan AL LADO de las de producción (applicationId con
+# «.staging», nombre «… STAGING»). Ver docs/apps-staging.md.
+#
+# Solo a mano (Actions → «Build APKs de staging» → Run workflow). A diferencia
+# de build-assist-apk.yml y build-tyrecontrol-apk.yml, este workflow:
+#   · NO sube la versión ni commitea nada (compila la del pubspec tal cual);
+#   · NO etiqueta (así Codemagic no arranca ningún build de iOS);
+#   · NO publica releases (el centro de descargas no las ve).
+# Deja las APK como artefactos del run, y nada más.
+#
+# Configuración (Settings → Secrets and variables → Actions → Variables):
+#   STAGING_SUPABASE_URL        https://<ref-de-staging>.supabase.co
+#   STAGING_SUPABASE_ANON_KEY   la clave PUBLICABLE de staging (sb_publishable_…)
+# Son públicas por diseño, por eso van en Variables; si se prefieren como
+# Secrets con el mismo nombre, también se leen. NUNCA la clave de servicio.
+name: Build APKs de staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: "Qué APK compilar"
+        type: choice
+        options: [ambas, assist, tyrecontrol]
+        default: ambas
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [assist, tyrecontrol]
+    runs-on: ubuntu-latest
+    env:
+      APP: ${{ matrix.app }}
+      DIR: ${{ matrix.app == 'assist' && 'flutter_app' || 'tyrecontrol_app' }}
+      ESPERADO_ID: ${{ matrix.app == 'assist' && 'com.example.sea_tarragona_operario.staging' || 'com.seatarragona.tyrecontrol_app.staging' }}
+      KS_B64: ${{ secrets.MOBILINK_KEYSTORE_BASE64 }}
+      KS_PASS: ${{ secrets.MOBILINK_KEYSTORE_PASSWORD }}
+      STAGING_SUPABASE_URL: ${{ vars.STAGING_SUPABASE_URL || secrets.STAGING_SUPABASE_URL }}
+      STAGING_SUPABASE_ANON_KEY: ${{ vars.STAGING_SUPABASE_ANON_KEY || secrets.STAGING_SUPABASE_ANON_KEY }}
+    steps:
+      - name: ¿Toca esta app?
+        id: toca
+        run: |
+          if [ "${{ inputs.apps }}" = "ambas" ] || [ "${{ inputs.apps }}" = "$APP" ]; then
+            echo "si=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No se ha pedido $APP: se salta."
+            echo "si=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.toca.outputs.si == 'true'
+
+      - uses: actions/setup-java@v4
+        if: steps.toca.outputs.si == 'true'
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # La misma versión que los workflows de producción.
+      - uses: subosito/flutter-action@v2
+        if: steps.toca.outputs.si == 'true'
+        with:
+          channel: stable
+          flutter-version: "3.35.4"
+          cache: true
+
+      - name: Comprobar la configuración de Supabase de staging
+        if: steps.toca.outputs.si == 'true' && matrix.app == 'tyrecontrol'
+        run: |
+          if [ -z "$STAGING_SUPABASE_URL" ] || [ -z "$STAGING_SUPABASE_ANON_KEY" ]; then
+            echo "::error::Faltan STAGING_SUPABASE_URL / STAGING_SUPABASE_ANON_KEY" \
+                 "(Settings → Secrets and variables → Actions → Variables)."
+            exit 1
+          fi
+          case "$STAGING_SUPABASE_ANON_KEY" in
+            sb_secret_*)
+              echo "::error::STAGING_SUPABASE_ANON_KEY es una clave de SERVICIO. Usa la publicable."
+              exit 1 ;;
+          esac
+          if echo "$STAGING_SUPABASE_URL" | grep -q "qhbtpebfkckzmtdcutvv"; then
+            echo "::error::STAGING_SUPABASE_URL apunta al Supabase de PRODUCCIÓN."
+            exit 1
+          fi
+
+      - name: Pub get
+        if: steps.toca.outputs.si == 'true'
+        working-directory: ${{ env.DIR }}
+        run: flutter pub get
+
+      # Misma firma que producción si el secret existe: así cada APK de staging
+      # se instala encima de la anterior de staging. Con otro applicationId no
+      # puede pisar nunca a la de producción.
+      - name: Preparar keystore de firma
+        if: steps.toca.outputs.si == 'true' && env.KS_B64 != ''
+        working-directory: ${{ env.DIR }}
+        run: |
+          echo "$KS_B64" | base64 -d > /tmp/mobilink.keystore
+          keytool -list -keystore /tmp/mobilink.keystore -storepass "$KS_PASS" >/dev/null
+          # Assist lee la firma de android/key.properties; TyreControl, de las
+          # variables MOBILINK_* del paso siguiente.
+          if [ "$APP" = "assist" ]; then
+            cat > android/key.properties <<PROPS
+          storeFile=/tmp/mobilink.keystore
+          storePassword=$KS_PASS
+          keyAlias=mobilink
+          keyPassword=$KS_PASS
+          PROPS
+          fi
+
+      - name: Build APK (ENTORNO=staging)
+        if: steps.toca.outputs.si == 'true'
+        working-directory: ${{ env.DIR }}
+        env:
+          MOBILINK_KEYSTORE_PATH: ${{ env.KS_B64 != '' && '/tmp/mobilink.keystore' || '' }}
+          MOBILINK_KEYSTORE_PASSWORD: ${{ env.KS_PASS }}
+          MOBILINK_KEY_ALIAS: mobilink
+        run: |
+          set -e
+          DEFINES=(--dart-define=ENTORNO=staging)
+          if [ "$APP" = "tyrecontrol" ]; then
+            DEFINES+=(--dart-define=SUPABASE_URL="$STAGING_SUPABASE_URL")
+            DEFINES+=(--dart-define=SUPABASE_ANON_KEY="$STAGING_SUPABASE_ANON_KEY")
+          fi
+          flutter build apk --release "${DEFINES[@]}"
+
+      # Que de verdad sea la de staging: otro applicationId y «STAGING» en el
+      # nombre. Si no, se para aquí: una APK que se instalara ENCIMA de la de
+      # producción es justo lo que no puede salir de este workflow.
+      - name: Comprobar applicationId y nombre
+        if: steps.toca.outputs.si == 'true'
+        working-directory: ${{ env.DIR }}
+        run: |
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          INFO=$("$AAPT2" dump badging build/app/outputs/flutter-apk/app-release.apk)
+          echo "$INFO" | grep -E "^package:|^application-label:"
+          echo "$INFO" | grep -q "^package: name='$ESPERADO_ID'" \
+            || { echo "::error::El applicationId no es $ESPERADO_ID"; exit 1; }
+          echo "$INFO" | grep -q "^application-label:'.* STAGING'" \
+            || { echo "::error::El nombre de la app no lleva STAGING"; exit 1; }
+
+      - name: Renombrar APK
+        if: steps.toca.outputs.si == 'true'
+        id: nombre
+        working-directory: ${{ env.DIR }}
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}')
+          FICHERO="mobilink-$APP-staging-$VERSION-${GITHUB_SHA::7}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/$FICHERO"
+          echo "fichero=$FICHERO" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.toca.outputs.si == 'true'
+        with:
+          name: ${{ steps.nombre.outputs.fichero }}
+          path: ${{ env.DIR }}/build/app/outputs/flutter-apk/${{ steps.nombre.outputs.fichero }}
+          retention-days: 30
