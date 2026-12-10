@@ -25,6 +25,7 @@ import {
   telefonoDeTecnicoParaCliente,
 } from "./core/telefonoEmpresa.ts";
 import { fallaAlFirmar, firmarEnFilas, firmarUrls } from "./core/fotosFirmadas.ts";
+import { asistenciaParaInforme, asistenciaParaSeguimiento, ficherosParaSeguimiento, telefonoDeAtencion } from "./core/seguimientoPublico.ts";
 import { descargarMedioTwilio, rescatarMedioDeTwilio } from "./core/medioTwilio.ts";
 import { elegirPosicion, horaWebfleet, type PosicionElegida } from "./core/posicionDoble.ts";
 import { crearCacheEta, ESTADOS_ETA_ESTIMADA, type EtaEstimada } from "./core/etaEstimada.ts";
@@ -7285,6 +7286,17 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
       vanModelo = vp?.rows[0]?.modelo ?? null;
     } catch { /* sin datos de furgoneta */ }
 
+    // Teléfono para el botón «Llamar»: el del taller de la asistencia si lo
+    // tiene; si no, el de siempre (ver core/seguimientoPublico.ts).
+    let telefonoTaller: string | null = null;
+    const tallerDeLaAsistencia = assistanceResult.rows[0].tallerId;
+    if (tallerDeLaAsistencia != null) {
+      try {
+        const t = await db.query(`SELECT telefono FROM assist_talleres WHERE id = $1`, [tallerDeLaAsistencia]);
+        telefonoTaller = t.rows[0]?.telefono ?? null;
+      } catch { /* sin teléfono de taller */ }
+    }
+
     // Coordenadas del taller (destino en vuelta al taller)
     let workshop: { lat: number; lng: number } | null = null;
     try {
@@ -7316,12 +7328,14 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
     }
 
     res.json({
-      assistance,
+      // Lista blanca: solo lo que pinta la página pública (core/seguimientoPublico.ts).
+      assistance: asistenciaParaSeguimiento(assistance as Record<string, unknown>),
       vanPlate,
       vanMarca,
       vanModelo,
       workshop,
       techPhone,
+      telefonoAtencion: telefonoDeAtencion(telefonoTaller),
       ruta: rutaPendiente,
       recorrido,
       events: eventsResult.rows.map((e: any) => ({
@@ -7329,7 +7343,7 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
         createdAtMs: Number(e.createdAtMs),
       })),
       // Las del seguimiento también firmadas: es la página que ve el cliente.
-      files: (await firmarEnFilas(filesResult.rows)).map((f: any) => ({
+      files: (await firmarEnFilas(ficherosParaSeguimiento(filesResult.rows))).map((f: any) => ({
         id: Number(f.id),
         kind: f.kind,
         url: f.url,
@@ -7405,7 +7419,8 @@ app.get("/api/roadside-report/:token", async (req, res) => {
     ]);
 
     res.json({
-      assistance,
+      // Lista blanca: solo lo que pinta el informe público (core/seguimientoPublico.ts).
+      assistance: asistenciaParaInforme(assistance as Record<string, unknown>),
       events: eventsResult.rows.map((e: any) => ({
         status: e.status,
         createdAtMs: Number(e.createdAtMs),
