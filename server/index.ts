@@ -169,6 +169,8 @@ import { createTyreControlRouter } from "./tyrecontrol/router.ts";
 import { createVinculosRouter } from "./tyrecontrol/routerVinculos.ts";
 import { apagarVinculos, arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
 import { initRuedas } from "./tyrecontrol/operacionesRuedas/esquema.ts";
+import { initColaRuedas } from "./tyrecontrol/operacionesRuedas/esquemaCola.ts";
+import { arrancarColaRuedas } from "./tyrecontrol/operacionesRuedas/cola.ts";
 import { montarOperacionesRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
 import { montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
@@ -24938,7 +24940,11 @@ initDb()
   // llave. Apagada se quita el disparador para que la cola no crezca sin nadie
   // que la vacíe.
   .then(() => prepararEsquema("Vínculos TyreControl", async () => {
-    if (vinculoEmpresaEncendido()) { await initVinculos(); arrancarColaVinculos(); await initRuedas(); }
+    if (vinculoEmpresaEncendido()) {
+      await initVinculos(); arrancarColaVinculos(); await initRuedas();
+      // Fase 2 · unidad 6: cola de operaciones de ruedas. Solo con TC_RUEDAS_COLA=1 (y las de la unidad 1).
+      await initColaRuedas(); arrancarColaRuedas();
+    }
     else await apagarVinculos();
   }))
   // Después de documentos: los recordatorios miran qué documentación falta.
