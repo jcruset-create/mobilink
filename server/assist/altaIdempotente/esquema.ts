@@ -46,5 +46,10 @@ export async function initAltaIdempotente(): Promise<void> {
       ON assist_altas_idempotentes ("creadaAtMs")
       WHERE "completadaAtMs" IS NULL AND "asistenciaId" IS NOT NULL
   `);
+  // Solo la toca el servidor: guarda el cuerpo del alta (datos del cliente).
+  // En Supabase una tabla nueva de «public» puede nacer abierta a la API
+  // pública; se cierra. En una base sin esos roles, se ignora.
+  await db.query(`ALTER TABLE assist_altas_idempotentes ENABLE ROW LEVEL SECURITY`);
+  await db.query(`DO $$ BEGIN REVOKE ALL ON assist_altas_idempotentes FROM anon, authenticated; EXCEPTION WHEN undefined_object THEN NULL; END $$`);
 }
 
