@@ -170,6 +170,8 @@ import { createVinculosRouter } from "./tyrecontrol/routerVinculos.ts";
 import { apagarVinculos, arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
 import { initRuedas } from "./tyrecontrol/operacionesRuedas/esquema.ts";
 import { montarOperacionesRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
+import { montarValidacionRuedas, validacionEncendida } from "./tyrecontrol/operacionesRuedas/routerValidacion.ts";
+import { initPoliticaFacturacion } from "./tyrecontrol/operacionesRuedas/facturacionTc.ts";
 import { montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
 import { almacenSupabase as almacenEvidenciasTc, asegurarBucketUnaVez, evidenciasEncendidas, initEvidencias } from "./tyrecontrol/evidenciasTc.ts";
 import { asignarValidadorNeumaticos, initPermisosRuedas } from "./tyrecontrol/permisosRuedas.ts";
@@ -24662,6 +24664,16 @@ if (vinculoEmpresaEncendido()) {
   app.use("/api/tyrecontrol", createVinculosRouter({ guarda: requireSupervisorRole, usuario: getAssistPanelUser }));
   // Fase 2 · unidad 1: operaciones de ruedas. Exige además TC_RUEDAS_OPERACIONES=1.
   montarOperacionesRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser });
+  // Fase 2 · unidad 5: validación de oficina y bandeja. Exige además
+  // TC_RUEDAS_OPERACIONES=1, TC_RUEDAS_EVIDENCIAS=1 y TC_RUEDAS_VALIDACION=1.
+  montarValidacionRuedas(app, {
+    guarda: requireSupervisorRole, usuario: getAssistPanelUser,
+    // Lo mismo que exige PATCH /api/assist-panel-users para conceder el permiso de validador.
+    esAdminPanel: async (req) => {
+      const u = await getAssistPanelUser(req).catch(() => null);
+      return u ? u.esAdmin === true : (await getRoleFromRequestAsync(req)) === "admin";
+    },
+  });
 }
 // Fase 2 · F2-1: plano real de ruedas de los vehículos vinculados (solo lectura).
 // Solo con TC_VINCULO_EMPRESA=1 y TC_RUEDAS=1; apagadas, estas rutas no existen.
@@ -24981,6 +24993,8 @@ initDb()
   // assist_panel_users) y evidencias en el bucket privado. Solo con las llaves.
   .then(() => prepararEsquema("Permisos y evidencias de ruedas TC", async () => {
     if (vinculoEmpresaEncendido()) await initPermisosRuedas();
+    // F2-5: política de facturación por empresa de TC (D10). Solo con la llave de validación.
+    if (validacionEncendida()) await initPoliticaFacturacion();
     if (evidenciasEncendidas()) {
       await initEvidencias();
       void asegurarBucketUnaVez(await almacenEvidenciasTc())
