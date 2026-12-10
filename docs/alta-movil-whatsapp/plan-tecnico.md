@@ -2,7 +2,7 @@
 
 **Línea de trabajo:** «Mobilink Assist — Creación móvil y WhatsApp» · rama base `claude/optimistic-albattani-gew2f3`
 **Fecha:** 10/12/2026 · **`main` de referencia:** `2726710` (#897), un commit por delante de la auditoría (#897 es de TyreControl y no toca nada de esta línea).
-**Estado:** plan aprobado con correcciones (sección R). A0 y A1 implementados en el PR «Alta móvil y WhatsApp · A0 + A1». Sin merge, despliegue ni cambios en Render, y sin ningún WhatsApp real enviado.
+**Estado:** plan aprobado con correcciones (secciones S y R; manda S). A0 y A1 implementados en el PR «Alta móvil y WhatsApp · A0 + A1». Sin merge, despliegue ni cambios en Render, y sin ningún WhatsApp real enviado.
 
 > Reglas que se mantienen durante todo el trabajo:
 > - Nada se mergea sin tu autorización expresa.
@@ -10,6 +10,209 @@
 > - Mobilink Driver no se activa en producción.
 > - No se envía ningún WhatsApp real.
 > - Cada PR de esta línea lleva en el título el prefijo **«Alta móvil y WhatsApp ·»** y en la descripción «No mergear sin autorización».
+
+---
+
+## S. Segunda revisión: A2 aprobado y la captura como centro del alta (10/12/2026)
+
+Esta sección recoge la segunda aprobación. **Donde contradiga a R o al resto del plan, manda S.**
+
+### S.1 Cierre técnico de A0 y A1 (#902, en borrador y sin mergear)
+
+| Comprobación | Resultado | Dónde se prueba |
+|---|---|---|
+| Un callback sin firma válida no cambia nada en modo real | Cumple: anotado como `firma_invalida` y sin efecto | `notificaciones.integration.test.ts` («callback sin firma válida…») |
+| Un envío incierto no se reintenta nunca solo | Cumple, también tras varias vueltas del worker y tras una caída | «modo real: un error incierto…», «una caída con la petición ya hecha…» |
+| Un cambio de teléfono posterior no cambia el destinatario | Cumple: el aviso no sale a ninguno de los dos | «si el teléfono de la asistencia cambia…» |
+| Activar el modo real no envía avisos antiguos ni simulados | Cumple: los simulados no se reclaman en real y caducan; los antiguos caducan | «al activar el modo real no sale nada simulado ni antiguo», «el tope por hora frena…» |
+| Lista restrictiva de teléfonos para el piloto | Cumple: `ASSIST_WHATSAPP_TELEFONOS_PRUEBA`; vacía = nadie | «modo real con la lista de prueba vacía» |
+| Reinicio o caída sin envíos duplicados | Cumple: con la petición hecha → `incierta`; sin petición → vuelve a la cola | «un aviso enviando abandonado…», «una caída con la petición…» |
+| Fallo al encolar un aviso de estado: persistente y recuperable | **Corregido en esta revisión** (`recuperacion.ts`): se guarda como `encolado_fallido` y el worker lo reencola (idempotente, dentro de la caducidad y en el mismo modo). Si la base no responde, queda en memoria hasta poder escribirlo | «si encolar un aviso de estado falla…», «si ni el fallo se puede guardar…», «un fallo de encolado en simulado no se convierte…» |
+| Apagado no crea tablas ni procesos ni cambia nada | Cumple | `cableado.test.ts`, «en modo legado el alta es el INSERT de siempre» |
+
+**Transacción atómica para los avisos de estado (estudiada).** El UPDATE de estado está en seis rutas de `index.ts` (botón de oficina, app del técnico, `send-eta`, Webfleet automático, finalizar del operario y finalizar de la oficina). Meterlas en una transacción con el aviso supone reescribirlas todas. Por eso se ha elegido la recuperación persistente equivalente.
+
+El único hueco que queda: si el proceso muere **mientras la base está caída**, lo guardado en memoria se pierde. En ese caso lo más probable es que tampoco se guardara el cambio de estado. Queda como mejora futura: un «estado + aviso» atómico cuando se unifiquen esas rutas.
+
+**Otro fallo corregido en esta revisión.** `send-eta`, de la app del técnico, pide «en camino» sin enlace de seguimiento. En modo outbox ese aviso nacía omitido y, al ser uno por asistencia, bloqueaba el bueno. Ahora el enlace se construye con el token de la asistencia.
+
+### S.2 Documentación oficial de Twilio
+
+Contrastada por ti. Es la referencia para la máquina de estados y las plantillas:
+
+- Estados en los callbacks y su orden: <https://www.twilio.com/docs/messaging/guides/outbound-message-status-in-status-callbacks>. Twilio advierte que **los callbacks pueden llegar desordenados**: se conserva entregado o leído ante uno contradictorio y se registra la discrepancia (lo que hace A1).
+- Seguimiento del estado de los mensajes salientes: <https://www.twilio.com/docs/messaging/guides/track-outbound-message-status>
+- Recurso Message de la API (estados, códigos de error): <https://www.twilio.com/docs/messaging/api/message-resource>
+- Variables en plantillas (numeración sin saltos, valores de ejemplo, posición): <https://www.twilio.com/docs/content/using-variables-with-content-api>
+- Crear plantillas con el Content Template Builder: <https://www.twilio.com/docs/content/create-templates-with-the-content-template-builder>
+
+**Sigue pendiente de verificar:**
+- los códigos de error concretos (para los textos de A3);
+- el texto definitivo de las plantillas y su aprobación efectiva por Meta;
+- la revisión de las traducciones de Driver por personas nativas antes de pedir la aprobación.
+
+### S.3 A2 · Idempotencia del alta (implementado; PR aparte, apilado sobre #902)
+
+Interruptor `ASSIST_ALTA_IDEMPOTENTE=1`; apagado por defecto.
+
+**Servidor** (`server/assist/altaIdempotente/`):
+- La clave (`Idempotency-Key`) va ligada al **usuario** (sesión, o resumen de la contraseña del panel) y a su **ámbito** (taller).
+- La reserva de la clave, el INSERT y el aviso de seguimiento van en **una transacción**. Dos peticiones simultáneas con la misma clave: la segunda espera y recibe la misma asistencia.
+- Un reintento con la misma clave y los mismos datos responde **antes de cualquier efecto**: sin segundo evento, diario, push, aviso, taller ni ocupación.
+- Con la misma clave y **otros datos** responde 409 con la asistencia que se creó, para corregirla editando.
+- La recuperación (`GET /api/assist/alta-idempotente/clave/:clave`) solo responde a quien usó la clave y desde su ámbito. En cualquier otro caso devuelve 404. Tiene límite de consultas.
+- Las claves se borran a las 48 h. Una **marca de completada** detecta un alta que quedó a medias, si el proceso murió entre el COMMIT y los pasos posteriores.
+- **Se conserva el taller asignado** del cambio reciente de `main` (#873): el bloque `tallerAlCrear` sigue igual en el alta nueva, y una guarda lo comprueba.
+
+**Panel** (`src/modules/altaSegura.ts`, `useAltaSegura.ts`): solo actúa si el servidor la tiene activa; si no, el formulario de siempre.
+- La clave y el borrador se guardan en el dispositivo, por usuario, **antes de enviar**.
+- Un envío sin respuesta queda **incierto**: no dice «no se ha creado», consulta por la clave y recupera la asistencia si existe. Los datos nunca se pierden.
+- Al abrir, recargar o volver a Safari se revisa el alta pendiente.
+- La doble pulsación se corta antes de que se pinte el botón desactivado.
+- Un borrador con clave de más de 24 h exige confirmación antes de crearse.
+- Al cerrar sesión se borran los pendientes del dispositivo.
+
+**Pruebas:**
+- unitarias;
+- de punta a punta por HTTP con el módulo real del navegador y PostgreSQL;
+- en navegador con la pantalla de un iPhone (`scripts/alta-movil/comprobar-alta-iphone.mjs`, en local).
+
+### S.4 Las cuatro vías para obtener la información
+
+| Vía | Estado | Fase |
+|---|---|---|
+| 1. **Captura WhatsApp por reenvío** (mensajes y archivos) | Existe después del alta; **se adelanta a antes del alta** | C3a (servidor) + C2 (pantalla) |
+| 2. Pegar texto de WhatsApp y analizarlo con IA | Existe solo en el Back Office | C3b |
+| 3. Pedir datos al conductor con Mobilink Driver | Apagado | B |
+| 4. Introducción manual | Existe (formulario completo) | Se mantiene siempre |
+
+- La captura por reenvío ocupa la **posición destacada** de la pantalla de alta desde el iPhone.
+- La captura manual funciona **con o sin Driver** activado.
+- Propuesta técnica completa de la captura previa al alta: **`captura-previa-al-alta.md`**, en esta misma carpeta.
+
+### S.5 Seguridad de la captura y la recepción
+
+La versión 2 de la captura cubre los puntos de tu aprobación. El detalle está en `captura-previa-al-alta.md` §3:
+- la captura va ligada a un borrador o a una asistencia;
+- registra qué operador la abrió;
+- solo admite los teléfonos autorizados para reenviar;
+- separa Assist de Central Pro;
+- permite varias capturas a la vez sin mezclar mensajes;
+- deja los mensajes ambiguos sin asignar;
+- usa `MessageSid` y el hash del adjunto contra duplicados;
+- las capturas caducan;
+- el vínculo con la asistencia es idempotente;
+- los datos personales se purgan.
+
+Las reglas que no cambian:
+- **No se asigna nada con dudas.**
+- **No se sustituye el procedimiento actual hasta probar y validar el nuevo.**
+
+### S.6 Análisis con IA
+
+- **Se reutilizan:** `analyzeCaptureSession` para la captura, el extractor del Back Office para el texto pegado y `comparar.ts` de Driver para comparar.
+- **Campos que la IA debe identificar cuando estén:**
+  - empresa solicitante y cliente;
+  - nombre y teléfono internacional del conductor;
+  - matrícula de tractora y de remolque, y país;
+  - coordenadas, dirección y enlace de Maps;
+  - tipo y descripción de la avería, y trabajos necesarios;
+  - medida del neumático;
+  - eje, posición, y gemela interior o exterior;
+  - información del Back Office;
+  - fotos y documentos.
+- **Lo que falta en el extractor de la captura:** trabajos, eje, posición y gemela.
+  - Medida, eje y posición están hoy en el extractor del Back Office; se unifica el vocabulario (D4, coordinado con TyreControl, sin escribir códigos de posición).
+  - Se amplía el prompt de la captura con los campos que faltan.
+- **Marcas visuales por dato:** manual, IA, confirmado, pendiente, contradictorio y Driver.
+- **Reglas:** no inventar nada, no modificar contradicciones solas y atención especial a teléfono, matrícula, ubicación y posición del neumático.
+- **Pendiente:** ver la pantalla real después de «Finalizar captura + Analizar IA». El diseño de esta parte no se cierra sin eso.
+
+### S.7 Pantalla de creación desde el iPhone (C2)
+
+Sustituye al diseño de R.4 en lo que cambie.
+
+- **Uso con una mano, en Safari y con cobertura irregular.** Objetivo: **menos de 60 s** cuando se tienen los datos.
+- **Arriba, «Obtener información»:** Captura WhatsApp (destacada), Pegar mensaje de WhatsApp, Introducción manual.
+- **Bloque 1 · Solicitante y cliente:** empresa solicitante, cliente, persona de contacto, teléfono y nombre del conductor.
+- **Bloque 2 · Vehículo, ubicación y avería:**
+  - matrícula de tractora y de remolque, y país;
+  - ubicación del vehículo, con origen, fecha y precisión;
+  - tipo y descripción de la avería;
+  - neumático cuando corresponda.
+- **Bloque 3 · Asignación y comunicación:**
+  - operario, furgoneta y Webfleet;
+  - prioridad Normal o Urgente, a un toque;
+  - enviar seguimiento por WhatsApp;
+  - pedir pendientes con Driver, solo si está autorizado.
+- **Más datos:** trabajos, subcontratación, facturación, observaciones, Back Office y el resto del formulario actual.
+- **Botón inferior fijo** «Crear asistencia», que respeta `safe-area-inset-bottom`.
+- **Detalles de interfaz:**
+  - estilo oscuro de Assist y cabecera reducida;
+  - objetivos táctiles de 44 px o más;
+  - campos con `font-size` de 16 px o más, para evitar el zoom automático de Safari;
+  - `inputmode="tel"` y `autocomplete="tel"` en los teléfonos, y `autocapitalize="characters"` en las matrículas;
+  - pendientes señalados;
+  - borrador guardado automáticamente;
+  - paso al formulario completo sin perder datos.
+- **Sin cambios en escritorio** al principio, y sin quitar ninguna función.
+
+### S.8 Ficha de la asistencia activa en el iPhone (C2, solo en móvil)
+
+- **A la vista:** Captura WhatsApp, Mensaje al operario, Seguimiento, Editar, Fotos y Back Office.
+- **En «Más acciones»:**
+  - copiar enlace, informe PDF y enviar informe;
+  - seguimiento de la furgoneta y recorrido de la tablet;
+  - enviar WhatsApp y «En camino + ETA»;
+  - cancelar asistencia, **manteniendo su confirmación**.
+- **Resumen de la última captura:** estado, número de mensajes y archivos, hora, estado del análisis de IA y datos pendientes de revisar.
+- **Se mantienen** todas las funciones y permisos. En escritorio no cambia nada.
+
+### S.9 Estados reales de WhatsApp (A3)
+
+Hoy la ficha enseña en verde «WhatsApp seguimiento: enviado 09:02», y eso no garantiza que haya llegado. A3 muestra el estado del outbox:
+
+| Estado | Texto | Color |
+|---|---|---|
+| `pendiente` | Pendiente | gris |
+| `simulada` | Simulado (no se ha enviado) | gris |
+| `aceptada` | Aceptado por Twilio | azul |
+| `enviada` | Enviado | azul |
+| `entregada` | Entregado | verde |
+| `leida` | Leído | verde |
+| `no_entregada` | No entregado + motivo | rojo |
+| `fallida` | Fallido + motivo | rojo |
+| `omitida` | No enviado + motivo | ámbar |
+| `incierta` | **Envío incierto**: no se sabe si salió | ámbar |
+
+- **Verde solo para entregado o leído.**
+- **Sin «Reenviar» cuando el envío es incierto:** se ofrece «Resolver», que lleva a la decisión de A1.
+- Textos de error por código, según la documentación de Twilio de S.2.
+
+### S.10 Orden revisado de las fases
+
+1. **A2**: revisión conjunta (ahora).
+2. **A3 + C1**, en paralelo.
+3. **C3a**: captura v2 en el servidor (borrador en servidor, remitentes autorizados, varias capturas, vínculo idempotente). Adelanta una parte acotada de D, sin enrutado automático. Ver `captura-previa-al-alta.md` §4.
+4. **C2 + C3b**: pantalla de alta rápida con la captura arriba, pegar WhatsApp, revisión por origen y ficha compacta en el móvil.
+5. Piloto de la captura v2 en paralelo con la actual.
+6. **B1-B3** (Driver en modo copiar enlace, preferiblemente en staging) y **D1** en modo sombra.
+7. **D2-D3**, y **D4** coordinado con TyreControl.
+
+**Cambio respecto a lo que pediste:** C3a va antes que C2, porque la pantalla de alta rápida tiene la captura como bloque principal. Alternativa si prefieres no esperar: C2 primero, con el botón de captura llevando a la captura actual después de crear.
+
+### S.11 Interruptores (actualización de R.10)
+
+| Fase | Interruptor | Sin definir |
+|---|---|---|
+| A1 | `ASSIST_WHATSAPP_MODO` | `legado`: nada nuevo |
+| A2 | `ASSIST_ALTA_IDEMPOTENTE` | Cabecera ignorada, sin tabla, panel como siempre |
+| A3 | `VITE_AVISOS_PANEL` | Textos de hoy |
+| C1 | `VITE_ALTA_RAPIDA_UBICACION` | Sin interpretar ubicaciones pegadas |
+| C2 | `VITE_ALTA_RAPIDA` / `ASSIST_ALTA_RAPIDA` | Sin pantalla nueva ni ficha compacta |
+| C3a | `ASSIST_CAPTURA_V2` | Webhook y captura como hoy |
+| B | `DRIVER_ACTIVO`, `DRIVER_ASSIST_PILOTO` | Rutas no montadas |
+| D1 | `ASSIST_WHATSAPP_RUTEO=sombra` | Nada se registra |
 
 ---
 
