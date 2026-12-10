@@ -97,6 +97,36 @@ android {
     }
 }
 
+// ── Iconos de STAGING (ver docs/apps-staging.md) ──────────────────────────────
+// Solo con ENTORNO=staging: genera, a partir de los iconos de producción de
+// src/main/res, una copia con una banda naranja «STAGING» y fondo adaptativo
+// naranja, en build/ (nunca en src/). Se añade a los sourceSets de debug, profile
+// y release, que mandan sobre main: los iconos de producción no se tocan y, sin
+// el define, este bloque no se ejecuta. Necesita python3 con Pillow >= 10.1.
+if (esStaging) {
+    val raizRepo = rootProject.projectDir.resolve("../..").canonicalFile
+    val iconosStaging = layout.buildDirectory.dir("generated/iconos-staging/res").get().asFile
+    val generarIconos = providers.exec {
+        commandLine(
+            "python3",
+            raizRepo.resolve("scripts/apps-staging/generar-iconos-staging.py").path,
+            "android",
+            file("src/main/res").path,
+            iconosStaging.path,
+        )
+        isIgnoreExitValue = true
+    }
+    if (generarIconos.result.get().exitValue != 0) {
+        throw GradleException(
+            "No se han podido generar los iconos de STAGING:\n" +
+                generarIconos.standardError.asText.get() + generarIconos.standardOutput.asText.get(),
+        )
+    }
+    android.sourceSets
+        .matching { it.name in setOf("debug", "profile", "release") }
+        .configureEach { res.srcDir(iconosStaging) }
+}
+
 flutter {
     source = "../.."
 }

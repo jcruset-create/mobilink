@@ -866,17 +866,17 @@ workflows:
   #   declara. Ni las etiquetas «*-ios-*» que pone la CI en cada merge ni un
   #   push los arrancan; únicamente «Start new build» en la web de Codemagic.
   # · No tocan los ficheros de producción del repositorio: el paso «Identidad
-  #   de staging» cambia bundle id y nombre SOLO en el checkout del build
+  #   de staging» cambia bundle id, nombre e icono (AppIcon-Staging, con banda
+  #   naranja «STAGING») SOLO en el checkout del build
   #   (scripts/apps-staging/preparar-ios-staging.sh).
-  # · ANTES del primer build (acción del usuario, una vez por app):
-  #     1. Apple Developer → Identifiers: registrar com.mobilink.assist.staging
-  #        y com.seatarragona.tyrecontrolApp.staging.
-  #     2. App Store Connect → Apps → «+»: crear «Mobilink Assist STAGING» y
-  #        «Mobilink TyreControl STAGING» con esos bundle id, y añadir el grupo
-  #        interno de TestFlight.
-  #     3. Solo TyreControl: grupo de variables «tyrecontrol_staging» en
-  #        Codemagic con STAGING_SUPABASE_URL y STAGING_SUPABASE_ANON_KEY (la
-  #        clave PUBLICABLE de staging, nunca la de servicio).
+  # · ANTES del primer build (acción del usuario, una vez por app): los pasos
+  #   exactos están en docs/apps-staging.md, «iOS». En resumen: registrar
+  #   com.mobilink.assist.staging y com.seatarragona.tyrecontrolApp.staging en
+  #   Apple Developer, crear las dos apps en App Store Connect con su grupo
+  #   interno de TestFlight, crear y traer a Codemagic sus perfiles App Store y,
+  #   solo TyreControl, el grupo de variables «tyrecontrol_staging» con
+  #   STAGING_SUPABASE_ANON_KEY (la clave PUBLICABLE de staging, nunca la de
+  #   servicio).
   ios-assist-staging:
     name: STAGING · Mobilink Assist · iOS → TestFlight (manual)
     instance_type: mac_mini_m2
@@ -895,8 +895,13 @@ workflows:
         BUNDLE_ID: com.mobilink.assist.staging
     working_directory: flutter_app
     scripts:
-      - name: Identidad de staging (bundle id y nombre, solo en este checkout)
-        script: bash ../scripts/apps-staging/preparar-ios-staging.sh assist
+      - name: Identidad de staging (bundle id, nombre e icono, solo en este checkout)
+        script: |
+          set -e
+          # Pillow en un entorno propio, para el icono de staging.
+          python3 -m venv "$HOME/venv-iconos"
+          "$HOME/venv-iconos/bin/pip" install --quiet "pillow>=10.1"
+          PATH="$HOME/venv-iconos/bin:$PATH" bash ../scripts/apps-staging/preparar-ios-staging.sh assist
       - name: Flutter pub get
         script: flutter pub get
       - name: Instalar pods
@@ -973,7 +978,8 @@ workflows:
       xcode: latest
       cocoapods: default
       groups:
-        # STAGING_SUPABASE_URL y STAGING_SUPABASE_ANON_KEY (la publicable).
+        # STAGING_SUPABASE_ANON_KEY (la publicable). La URL de staging está en
+        # tyrecontrol_app/lib/config.dart.
         - tyrecontrol_staging
       ios_signing:
         distribution_type: app_store
@@ -984,15 +990,26 @@ workflows:
     scripts:
       - name: Comprobar la configuración de Supabase de staging
         script: |
-          if [ -z "${STAGING_SUPABASE_URL:-}" ] || [ -z "${STAGING_SUPABASE_ANON_KEY:-}" ]; then
-            echo "Faltan STAGING_SUPABASE_URL / STAGING_SUPABASE_ANON_KEY (grupo «tyrecontrol_staging»)." >&2
+          # La app hace lo mismo al arrancar (config.dart) y no arranca; aquí
+          # se para antes para no gastar un build de Mac en balde.
+          if [ -z "${STAGING_SUPABASE_ANON_KEY:-}" ]; then
+            echo "Falta STAGING_SUPABASE_ANON_KEY (grupo «tyrecontrol_staging»)." >&2
             exit 1
           fi
           case "$STAGING_SUPABASE_ANON_KEY" in
             sb_secret_*) echo "STAGING_SUPABASE_ANON_KEY es una clave de SERVICIO: usa la publicable." >&2; exit 1 ;;
           esac
-      - name: Identidad de staging (bundle id y nombre, solo en este checkout)
-        script: bash ../scripts/apps-staging/preparar-ios-staging.sh tyrecontrol
+          if grep -qF "'$STAGING_SUPABASE_ANON_KEY'" lib/config.dart; then
+            echo "STAGING_SUPABASE_ANON_KEY es la clave de PRODUCCIÓN." >&2
+            exit 1
+          fi
+      - name: Identidad de staging (bundle id, nombre e icono, solo en este checkout)
+        script: |
+          set -e
+          # Pillow en un entorno propio, para el icono de staging.
+          python3 -m venv "$HOME/venv-iconos"
+          "$HOME/venv-iconos/bin/pip" install --quiet "pillow>=10.1"
+          PATH="$HOME/venv-iconos/bin:$PATH" bash ../scripts/apps-staging/preparar-ios-staging.sh tyrecontrol
       - name: Flutter pub get
         script: flutter pub get
       - name: Instalar pods
@@ -1029,7 +1046,6 @@ workflows:
           set -e
           flutter build ipa --release \
             --dart-define=ENTORNO=staging \
-            --dart-define=SUPABASE_URL="$STAGING_SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$STAGING_SUPABASE_ANON_KEY" \
             --build-name="$STAGING_BUILD_NAME" \
             --build-number="$STAGING_BUILD_NUMBER" \

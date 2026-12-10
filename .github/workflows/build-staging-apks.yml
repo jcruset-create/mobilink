@@ -1,7 +1,8 @@
 # Compila las APK de STAGING de Mobilink Assist y TyreControl: hablan con
 # https://mobilink-staging.onrender.com (y TyreControl con el Supabase de
 # staging) y se instalan AL LADO de las de producción (applicationId con
-# «.staging», nombre «… STAGING»). Ver docs/apps-staging.md.
+# «.staging», nombre «… STAGING», icono con banda naranja «STAGING»). Ver
+# docs/apps-staging.md.
 #
 # Solo a mano (Actions → «Build APKs de staging» → Run workflow). A diferencia
 # de build-assist-apk.yml y build-tyrecontrol-apk.yml, este workflow:
@@ -11,10 +12,11 @@
 # Deja las APK como artefactos del run, y nada más.
 #
 # Configuración (Settings → Secrets and variables → Actions → Variables):
-#   STAGING_SUPABASE_URL        https://<ref-de-staging>.supabase.co
 #   STAGING_SUPABASE_ANON_KEY   la clave PUBLICABLE de staging (sb_publishable_…)
-# Son públicas por diseño, por eso van en Variables; si se prefieren como
-# Secrets con el mismo nombre, también se leen. NUNCA la clave de servicio.
+# Solo la usa TyreControl. La URL del Supabase de staging está en
+# tyrecontrol_app/lib/config.dart (no es secreta). La clave publicable también
+# es pública por diseño, por eso va en Variables; si se prefiere como Secret
+# con el mismo nombre, también se lee. NUNCA la clave de servicio.
 name: Build APKs de staging
 
 on:
@@ -42,7 +44,6 @@ jobs:
       ESPERADO_ID: ${{ matrix.app == 'assist' && 'com.example.sea_tarragona_operario.staging' || 'com.seatarragona.tyrecontrol_app.staging' }}
       KS_B64: ${{ secrets.MOBILINK_KEYSTORE_BASE64 }}
       KS_PASS: ${{ secrets.MOBILINK_KEYSTORE_PASSWORD }}
-      STAGING_SUPABASE_URL: ${{ vars.STAGING_SUPABASE_URL || secrets.STAGING_SUPABASE_URL }}
       STAGING_SUPABASE_ANON_KEY: ${{ vars.STAGING_SUPABASE_ANON_KEY || secrets.STAGING_SUPABASE_ANON_KEY }}
     steps:
       - name: ¿Toca esta app?
@@ -75,8 +76,10 @@ jobs:
       - name: Comprobar la configuración de Supabase de staging
         if: steps.toca.outputs.si == 'true' && matrix.app == 'tyrecontrol'
         run: |
-          if [ -z "$STAGING_SUPABASE_URL" ] || [ -z "$STAGING_SUPABASE_ANON_KEY" ]; then
-            echo "::error::Faltan STAGING_SUPABASE_URL / STAGING_SUPABASE_ANON_KEY" \
+          # La app hace las mismas comprobaciones al arrancar (config.dart) y
+          # no arranca; aquí se para antes para no gastar un build en balde.
+          if [ -z "$STAGING_SUPABASE_ANON_KEY" ]; then
+            echo "::error::Falta STAGING_SUPABASE_ANON_KEY" \
                  "(Settings → Secrets and variables → Actions → Variables)."
             exit 1
           fi
@@ -85,10 +88,21 @@ jobs:
               echo "::error::STAGING_SUPABASE_ANON_KEY es una clave de SERVICIO. Usa la publicable."
               exit 1 ;;
           esac
-          if echo "$STAGING_SUPABASE_URL" | grep -q "qhbtpebfkckzmtdcutvv"; then
-            echo "::error::STAGING_SUPABASE_URL apunta al Supabase de PRODUCCIÓN."
+          if grep -qF "'$STAGING_SUPABASE_ANON_KEY'" tyrecontrol_app/lib/config.dart; then
+            echo "::error::STAGING_SUPABASE_ANON_KEY es la clave de PRODUCCIÓN."
             exit 1
           fi
+
+      # El icono de staging (banda naranja «STAGING») lo genera Gradle con
+      # scripts/apps-staging/generar-iconos-staging.py, que necesita Pillow.
+      - uses: actions/setup-python@v5
+        if: steps.toca.outputs.si == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Pillow (iconos de staging)
+        if: steps.toca.outputs.si == 'true'
+        run: python3 -m pip install --quiet "pillow>=10.1"
 
       - name: Pub get
         if: steps.toca.outputs.si == 'true'
@@ -126,15 +140,15 @@ jobs:
           set -e
           DEFINES=(--dart-define=ENTORNO=staging)
           if [ "$APP" = "tyrecontrol" ]; then
-            DEFINES+=(--dart-define=SUPABASE_URL="$STAGING_SUPABASE_URL")
             DEFINES+=(--dart-define=SUPABASE_ANON_KEY="$STAGING_SUPABASE_ANON_KEY")
           fi
           flutter build apk --release "${DEFINES[@]}"
 
-      # Que de verdad sea la de staging: otro applicationId y «STAGING» en el
-      # nombre. Si no, se para aquí: una APK que se instalara ENCIMA de la de
-      # producción es justo lo que no puede salir de este workflow.
-      - name: Comprobar applicationId y nombre
+      # Que de verdad sea la de staging: otro applicationId, «STAGING» en el
+      # nombre y el icono de staging. Si no, se para aquí: una APK que se
+      # instalara ENCIMA de la de producción es justo lo que no puede salir de
+      # este workflow.
+      - name: Comprobar applicationId, nombre e icono
         if: steps.toca.outputs.si == 'true'
         working-directory: ${{ env.DIR }}
         run: |
@@ -145,6 +159,11 @@ jobs:
             || { echo "::error::El applicationId no es $ESPERADO_ID"; exit 1; }
           echo "$INFO" | grep -q "^application-label:'.* STAGING'" \
             || { echo "::error::El nombre de la app no lleva STAGING"; exit 1; }
+          # Y el icono de staging: el fondo del icono adaptativo pasa a naranja
+          # (#FF6D00) solo si Gradle ha metido los iconos generados.
+          "$AAPT2" dump resources build/app/outputs/flutter-apk/app-release.apk \
+            | grep -A2 "color/ic_launcher_background" | grep -qi "ff6d00" \
+            || { echo "::error::La APK no lleva el icono de STAGING"; exit 1; }
 
       - name: Renombrar APK
         if: steps.toca.outputs.si == 'true'

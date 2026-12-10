@@ -6,14 +6,13 @@ import 'dart:convert';
 // se compila con:
 //
 //   flutter build apk --dart-define=ENTORNO=staging \
-//     --dart-define=SUPABASE_URL=https://<ref-de-staging>.supabase.co \
 //     --dart-define=SUPABASE_ANON_KEY=sb_publishable_…
 //
-// En staging la URL y la clave PUBLICABLE (anónima) de Supabase no están en el
-// repositorio, así que se pasan al compilar y son OBLIGATORIAS: si faltan, o si
-// apuntan al proyecto de producción, o si la clave es de servicio, la app no
-// arranca (ver comprobarConfiguracionEntorno). En producción esas dos
-// variables se IGNORAN. Ver docs/apps-staging.md.
+// En staging la URL de Supabase es la del proyecto de staging (abajo) y la
+// clave PUBLICABLE (anónima) de staging NO está en el repositorio: se pasa al
+// compilar y es OBLIGATORIA. Si falta, si es de servicio o si algo apunta a
+// producción, la app no arranca (ver problemaConfiguracionEntorno y main.dart).
+// En producción el define SUPABASE_ANON_KEY se IGNORA. Ver docs/apps-staging.md.
 //
 // Cualquier valor de ENTORNO que no sea exactamente «staging» es producción.
 const String kEntorno = String.fromEnvironment('ENTORNO', defaultValue: 'produccion');
@@ -22,11 +21,16 @@ const bool kEsStaging = kEntorno == 'staging';
 // Mismo proyecto Supabase que usa el panel web de TyreControl (RLS
 // compartida: un tecnico con acceso_apk=true en tc_usuarios ve
 // exactamente lo que sus politicas RLS le permiten, igual que en la web).
+const String kSupabaseRefProduccion = 'qhbtpebfkckzmtdcutvv';
 const String kSupabaseUrlProduccion = 'https://qhbtpebfkckzmtdcutvv.supabase.co';
 const String kSupabaseAnonKeyProduccion = 'sb_publishable_byCj39mPoGMOKWkjkYZxwA_HfX7PMek';
 
-const String kSupabaseUrl =
-    kEsStaging ? String.fromEnvironment('SUPABASE_URL') : kSupabaseUrlProduccion;
+// Proyecto Supabase de STAGING (mobilink-staging). La URL no es secreta; la
+// clave publicable entra por --dart-define (Variables de Actions / Codemagic).
+const String kSupabaseRefStaging = 'roninkyaqspavnggmdfm';
+const String kSupabaseUrlStaging = 'https://roninkyaqspavnggmdfm.supabase.co';
+
+const String kSupabaseUrl = kEsStaging ? kSupabaseUrlStaging : kSupabaseUrlProduccion;
 const String kSupabaseAnonKey =
     kEsStaging ? String.fromEnvironment('SUPABASE_ANON_KEY') : kSupabaseAnonKeyProduccion;
 
@@ -37,39 +41,81 @@ const String kBackendUrlProduccion = 'https://sea-tarragona.onrender.com';
 const String kBackendUrlStaging = 'https://mobilink-staging.onrender.com';
 const String kBackendUrl = kEsStaging ? kBackendUrlStaging : kBackendUrlProduccion;
 
-/// Para la compilación de staging: se niega a arrancar con una configuración
-/// de Supabase que falte o que pueda tocar producción. Devuelve null si todo
-/// está bien, o el motivo. En producción siempre es null.
+const String kHostProduccion = 'sea-tarragona.onrender.com';
+const String kHostStaging = 'mobilink-staging.onrender.com';
+
+// ── Candado contra mezclar entornos ──────────────────────────────────────────
+
+/// Null si la configuración es coherente con el entorno, o el motivo para NO
+/// arrancar (main.dart enseña el motivo y no hace nada más). Los parámetros
+/// solo existen para los tests.
+///
+/// - STAGING: servidor = mobilink-staging, Supabase = proyecto de staging y
+///   clave presente; nunca la de producción.
+/// - PRODUCCIÓN: ni el servidor ni el Supabase pueden ser los de staging.
+/// - En los dos: nunca una clave de servicio (salta la RLS; no puede ir en una
+///   app), y todo por https.
 String? problemaConfiguracionEntorno({
   bool esStaging = kEsStaging,
-  String url = kSupabaseUrl,
+  String backendUrl = kBackendUrl,
+  String supabaseUrl = kSupabaseUrl,
   String clave = kSupabaseAnonKey,
 }) {
-  if (!esStaging) return null;
-  if (url.isEmpty || clave.isEmpty) {
-    return 'Compilación de STAGING sin --dart-define=SUPABASE_URL y '
-        '--dart-define=SUPABASE_ANON_KEY (ver docs/apps-staging.md).';
+  final backend = _host(backendUrl);
+  final supabase = _host(supabaseUrl);
+  if (backend == null) return 'URL del servidor no válida: «$backendUrl».';
+  if (supabase == null) return 'URL de Supabase no válida: «$supabaseUrl».';
+  if (clave.isEmpty) {
+    return esStaging
+        ? 'Compilación de STAGING sin --dart-define=SUPABASE_ANON_KEY '
+            '(la clave publicable de staging, ver docs/apps-staging.md).'
+        : 'Falta la clave de Supabase.';
   }
-  if (url == kSupabaseUrlProduccion || clave == kSupabaseAnonKeyProduccion) {
-    return 'La compilación de STAGING apunta al Supabase de PRODUCCIÓN.';
+  if (clave.startsWith('sb_secret_') || _jwt(clave)?['role'] == 'service_role') {
+    return 'La clave de Supabase es de SERVICIO: la app solo admite la publicable.';
   }
-  if (!url.startsWith('https://')) {
-    return 'SUPABASE_URL de staging tiene que empezar por https://.';
-  }
-  // La clave de servicio salta la RLS: nunca dentro de una app.
-  if (clave.startsWith('sb_secret_') || _rolJwt(clave) == 'service_role') {
-    return 'SUPABASE_ANON_KEY parece una clave de SERVICIO: usa la publicable.';
+  final refClave = _jwt(clave)?['ref'];
+
+  if (esStaging) {
+    if (backend != kHostStaging) {
+      return 'La compilación de STAGING apunta al servidor «$backend» y solo puede '
+          'hablar con $kHostStaging.';
+    }
+    if (supabase != '$kSupabaseRefStaging.supabase.co') {
+      return 'La compilación de STAGING apunta al Supabase «$supabase» y solo puede '
+          'usar el proyecto de staging ($kSupabaseRefStaging).';
+    }
+    if (clave == kSupabaseAnonKeyProduccion || refClave == kSupabaseRefProduccion) {
+      return 'La compilación de STAGING lleva la clave de Supabase de PRODUCCIÓN.';
+    }
+  } else {
+    if (backend == kHostStaging) {
+      return 'La compilación de PRODUCCIÓN apunta al servidor de STAGING.';
+    }
+    if (supabase.contains(kSupabaseRefStaging)) {
+      return 'La compilación de PRODUCCIÓN apunta al Supabase de STAGING.';
+    }
+    if (refClave == kSupabaseRefStaging) {
+      return 'La compilación de PRODUCCIÓN lleva una clave de Supabase de STAGING.';
+    }
   }
   return null;
 }
 
-/// El «role» de una clave antigua en formato JWT, o null si no lo es.
-String? _rolJwt(String clave) {
+/// Host en minúsculas de una URL https, o null si no lo es.
+String? _host(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
+  return uri.host.toLowerCase();
+}
+
+/// Datos de una clave antigua en formato JWT («role», «ref»), o null si no lo es.
+Map<String, dynamic>? _jwt(String clave) {
   final partes = clave.split('.');
   if (partes.length != 3) return null;
   try {
     final datos = jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(partes[1]))));
-    return datos is Map ? datos['role'] as String? : null;
+    return datos is Map<String, dynamic> ? datos : null;
   } catch (_) {
     return null;
   }

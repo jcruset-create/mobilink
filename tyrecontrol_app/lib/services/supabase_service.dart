@@ -22,7 +22,8 @@ class TyreControlApi {
   static SupabaseClient get _db => Supabase.instance.client;
 
   static Future<void> init() async {
-    // Solo puede fallar en la compilación de staging (ver config.dart).
+    // Segunda barrera (la primera está en main.dart): nunca mezclar staging y
+    // producción ni usar una clave de servicio (ver config.dart).
     final problema = problemaConfiguracionEntorno();
     if (problema != null) throw StateError(problema);
     await Supabase.initialize(url: kSupabaseUrl, anonKey: kSupabaseAnonKey);

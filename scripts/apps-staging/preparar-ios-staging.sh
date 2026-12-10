@@ -9,7 +9,13 @@
 # Cambia, SOLO en la copia de trabajo:
 #   - PRODUCT_BUNDLE_IDENTIFIER del target Runner (Debug, Release y Profile)
 #     → <bundle de producción>.staging (RunnerTests no se toca);
-#   - CFBundleDisplayName del Info.plist → «… STAGING».
+#   - CFBundleDisplayName del Info.plist → «… STAGING»;
+#   - icono: genera Assets.xcassets/AppIcon-Staging.appiconset (el de producción
+#     con una banda naranja «STAGING», scripts/apps-staging/generar-iconos-staging.py)
+#     y pone ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon-Staging en el target
+#     Runner. El AppIcon.appiconset de producción no se toca.
+#
+# Necesita python3 con Pillow >= 10.1 para el icono.
 #
 # Por qué un script y no un xcconfig o un esquema nuevo: en el proyecto el bundle
 # id está escrito en los ajustes del target, que mandan sobre cualquier
@@ -23,6 +29,7 @@
 # de usar y tirar. En local deja cambios en ficheros versionados: NO se
 # commitean. Para deshacerlo:
 #   git checkout -- <app>/ios/Runner.xcodeproj/project.pbxproj <app>/ios/Runner/Info.plist
+#   rm -rf <app>/ios/Runner/Assets.xcassets/AppIcon-Staging.appiconset
 set -euo pipefail
 
 case "${1:-}" in
@@ -34,6 +41,11 @@ esac
 RAIZ="$(cd "$(dirname "$0")/../.." && pwd)"
 PBX="$RAIZ/$DIR/ios/Runner.xcodeproj/project.pbxproj"
 PLIST="$RAIZ/$DIR/ios/Runner/Info.plist"
+ICONOS="$RAIZ/$DIR/ios/Runner/Assets.xcassets"
+
+# Primero el icono: si falta Pillow, se para aquí sin haber tocado nada más.
+python3 "$RAIZ/scripts/apps-staging/generar-iconos-staging.py" ios \
+  "$ICONOS/AppIcon.appiconset" "$ICONOS/AppIcon-Staging.appiconset"
 
 python3 - "$PBX" "$PLIST" "$BUNDLE" "$NOMBRE" <<'PY'
 import re, sys
@@ -42,12 +54,19 @@ pbx, plist, bundle, nombre = sys.argv[1:]
 s = open(pbx, encoding="utf-8").read()
 prod = f"PRODUCT_BUNDLE_IDENTIFIER = {bundle};"
 stg = f"PRODUCT_BUNDLE_IDENTIFIER = {bundle}.staging;"
-n_prod, n_stg = s.count(prod), s.count(stg)
-if n_prod == 3 and n_stg == 0:
-    open(pbx, "w", encoding="utf-8").write(s.replace(prod, stg))
-elif not (n_prod == 0 and n_stg == 3):
-    sys.exit(f"{pbx}: se esperaban 3 «{prod}» (Debug, Release, Profile) y hay "
-             f"{n_prod} (+{n_stg} ya en staging). No se toca nada.")
+icono_prod = "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;"
+icono_stg = "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon-Staging;"
+# Las tres configuraciones (Debug, Release, Profile) del target Runner; el de
+# tests no lleva ninguna de las dos líneas. Si el proyecto no es como se
+# espera, no se toca nada.
+for viejo, nuevo in ((prod, stg), (icono_prod, icono_stg)):
+    n_viejo, n_nuevo = s.count(viejo), s.count(nuevo)
+    if n_viejo == 3 and n_nuevo == 0:
+        s = s.replace(viejo, nuevo)
+    elif not (n_viejo == 0 and n_nuevo == 3):
+        sys.exit(f"{pbx}: se esperaban 3 «{viejo}» (Debug, Release, Profile) y hay "
+                 f"{n_viejo} (+{n_nuevo} ya en staging). No se toca nada.")
+open(pbx, "w", encoding="utf-8").write(s)
 
 p = open(plist, encoding="utf-8").read()
 patron = re.compile(r"(<key>CFBundleDisplayName</key>\s*<string>)([^<]*)(</string>)")
@@ -60,4 +79,5 @@ PY
 
 echo "iOS de $DIR preparado para STAGING:"
 grep -n "PRODUCT_BUNDLE_IDENTIFIER = $BUNDLE" "$PBX"
+grep -n "ASSETCATALOG_COMPILER_APPICON_NAME" "$PBX"
 grep -n -A1 "CFBundleDisplayName" "$PLIST"
