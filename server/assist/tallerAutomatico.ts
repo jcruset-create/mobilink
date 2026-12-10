@@ -86,6 +86,13 @@ export async function initTallerAutomatico(): Promise<void> {
       desde_ms BIGINT
     );
   `);
+  // Solo la toca el servidor: ni la API pública de Supabase ni sus usuarios
+  // pueden leerla ni cambiarla (en Supabase, una tabla nueva de «public» puede
+  // nacer abierta a anon/authenticated). En una base sin esos roles, se ignora.
+  await db.query(`ALTER TABLE assist_taller_auto ENABLE ROW LEVEL SECURITY`);
+  await db.query(`DO $$ BEGIN
+      REVOKE ALL ON assist_taller_auto FROM anon, authenticated;
+    EXCEPTION WHEN undefined_object THEN NULL; END $$`);
   const activo = tallerAutomaticoEncendido();
   // `desde_ms` se fija la PRIMERA vez que se enciende y ya no cambia: apagar y
   // volver a encender no debe tocar lo creado mientras estuvo apagado.
