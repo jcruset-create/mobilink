@@ -135,6 +135,11 @@ import { claveDePin, clavesPosibles, LONGITUD_MINIMA_PIN } from "./tyrecontrol/p
 import { cotejarPlano, generarPosiciones } from "./tyrecontrol/posicionesDesdeConfig.ts";
 import { initConnect, mountConnect, startConnectWorker } from "./connect/index.ts";
 import { initDriver, montarDriver, moduloEncendido as driverEncendido, urlPublicaDriver } from "./driver/index.ts";
+// Avisos de WhatsApp de Assist por outbox. Apagado (modo «legado») si no se define ASSIST_WHATSAPP_MODO.
+import {
+  altaConSeguimiento, createAvisosAssistRouter, encolarAvisoEstado, encolarSeguimientoManual,
+  initNotificacionesAssist, outboxActivo as avisosOutboxActivo, procesarCallbackAviso, startAvisosAssist,
+} from "./assist/notificaciones/index.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
 import { createRecepcionVehiculosRouter } from "./recepcionVehiculos/router.ts";
 import { decidirConCuentaExistente, type DuenoDeCuenta } from "./core/altaUsuario.ts";
@@ -1471,6 +1476,10 @@ async function sendRoadsideStatusWhatsApp(
   status: string,
   extra?: { etaMinutos?: number | null; etaKm?: string | null; trackingUrl?: string; reportUrl?: string }
 ) {
+  // Outbox activo: se encola y se envía desde allí (assist/notificaciones).
+  if (avisosOutboxActivo()) {
+    return encolarAvisoEstado(assistance, status, extra, `${getPublicAppBaseUrl({} as express.Request)}/api/whatsapp/status`);
+  }
   const customerPhone = String(assistance.customerPhone || "").trim();
   if (!customerPhone) return { status: "skipped", reason: "no_phone" };
   if (!process.env.TWILIO_ACCOUNT_SID || !process.env.TWILIO_AUTH_TOKEN) return { status: "skipped", reason: "no_twilio_credentials" };
@@ -8340,7 +8349,7 @@ async function ponerAsistenciaEnCamino(
              WHERE id = $1`,
             [id, now]
           );
-        } else {
+        } else if (waResult?.status !== "queued") {
           whatsappWarning = `WhatsApp no enviado: ${waResult?.reason ?? "desconocido"}`;
         }
       } catch (waErr: any) {
@@ -10066,7 +10075,17 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
       });
     }
 
-    const result = await db.query(
+    /*
+     * Con los avisos por outbox activos y «enviar seguimiento» marcado, el
+     * INSERT y el aviso van en la misma transacción (assist/notificaciones).
+     * En modo legado `altaConSeguimiento` ejecuta este INSERT tal cual.
+     */
+    const result = await altaConSeguimiento({
+      quiereSeguimiento: body.sendTrackingWhatsapp === true,
+      autorizadoPor: (req as any).authCtx?.nombre ?? body.createdBy ?? "oficina",
+      urlSeguimiento: (fila) => buildRoadsideTrackingUrl(req, fila, body.trackingBaseUrl),
+      urlEstado: `${getPublicAppBaseUrl(req)}/api/whatsapp/status`,
+    }, (consultor) => consultor.query(
       `
         INSERT INTO roadside_assistances (
           "workshopId",
@@ -10163,9 +10182,11 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
         motivo,
         idOpcional(body.knownPlaceId),
       ]
-    );
+    ));
 
     const assistance = normalizeRoadsideAssistanceRow(result.rows[0]);
+    // Solo con el outbox activo: el panel ya no manda el seguimiento él mismo.
+    if (result.avisoSeguimiento) (assistance as any).avisoSeguimiento = result.avisoSeguimiento;
     /*
      * El taller de quien la crea, si tiene uno fijo (assist/tallerAlCrear.ts).
      * Aparte, como el país, para no renumerar el INSERT. Admin y token del
@@ -10477,6 +10498,18 @@ app.post(
       const assistance = normalizeRoadsideAssistanceRow(
         assistanceResult.rows[0]
       );
+
+      // Outbox activo: se encola (una sola vez aunque se pulse dos veces).
+      if (avisosOutboxActivo()) {
+        const trackingUrl = buildRoadsideTrackingUrl(req, assistance, req.body?.trackingBaseUrl);
+        const r = await encolarSeguimientoManual({
+          asistencia: assistance,
+          autorizadoPor: (req as any).authCtx?.nombre ?? req.body?.createdBy ?? "oficina",
+          urlSeguimiento: trackingUrl,
+          urlEstado: `${getPublicAppBaseUrl(req)}/api/whatsapp/status`,
+        });
+        return res.status(r.http).json({ success: r.http === 202, encolado: true, aviso: r.aviso, trackingUrl, assistance });
+      }
 
       const message = await sendRoadsideTrackingWhatsApp(
         req,
@@ -19202,6 +19235,20 @@ app.post(
       const { MessageSid, MessageStatus, ErrorCode } = req.body;
       console.log(`WhatsApp status update: ${MessageSid} → ${MessageStatus}${ErrorCode ? ` (err ${ErrorCode})` : ""}`);
 
+      // Avisos del outbox de Assist: solo con firma válida, y sin tocar lo de abajo.
+      if (avisosOutboxActivo()) {
+        try {
+          await procesarCallbackAviso({
+            firma: req.headers["x-twilio-signature"] as string | undefined,
+            host: req.get("host"),
+            reenviado: req.get("x-forwarded-host"),
+            cuerpo: req.body ?? {},
+          });
+        } catch (e: any) {
+          console.error("[Avisos Assist] callback de estado:", e?.message ?? e);
+        }
+      }
+
       // Actualizar estado del WhatsApp de seguimiento en la asistencia correspondiente.
       // Ranking para no rebajar (p.ej. un 'delivered' tardío no debe pisar 'read').
       /*
@@ -24471,6 +24518,12 @@ app.get("/apps/:app", async (req, res) => {
  * central. Antes de Connect porque `/api/connect/bo/driver` es más específico
  * que el backoffice y Express resuelve por orden de montaje.
  */
+// Avisos de WhatsApp de Assist (outbox): estado y resolución de envíos inciertos.
+app.use(
+  "/api/assist/avisos-whatsapp",
+  createAvisosAssistRouter(requireSupervisorRole, (req) => (req as any).authCtx?.nombre ?? null)
+);
+
 if (driverEncendido()) {
   // Solo con DRIVER_ACTIVO=1. Apagado, no se monta ninguna ruta: el servidor se
   // comporta exactamente como antes de existir el módulo.
@@ -24915,6 +24968,8 @@ initDb()
   // Mobilink Driver: solo tablas driver_*. Apunta a asistencias de Assist y de
   // Central por (sistema, id), sin claves ajenas, así que basta con que exista.
   .then(() => (driverEncendido() ? prepararEsquema("Mobilink Driver", initDriver) : undefined))
+  // Avisos de WhatsApp de Assist: tablas assist_notificacion*, solo fuera del modo legado.
+  .then(() => (avisosOutboxActivo() ? prepararEsquema("Avisos WhatsApp de Assist", () => initNotificacionesAssist()) : undefined))
   // Después del diario: registrar un documento anota un evento.
   .then(() => prepararEsquema("Documentos", initDocumentos))
   .then(() => prepararEsquema("Mapeo TyreControl", initMapeoEmpresas))
@@ -24972,6 +25027,7 @@ initDb()
       // Todavía no manda nada; el envío real llega con WhatsApp.
       startSatisfactionWorker();
       startAutoEnCaminoWatcher(); // auto "En camino" al salir la furgoneta del taller
+      startAvisosAssist(); // avisos WhatsApp de Assist por outbox (no hace nada en modo legado)
       startCashErpWorker(); // Mobilink Cash: outbox de cobros/pagos hacia la ERP
       // Mobilink Cash: eventos de dominio hacia MC Central. Sin transporte
       // registrado no hace nada: la cola espera destino (fase 3).
