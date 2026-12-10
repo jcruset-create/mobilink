@@ -17,24 +17,25 @@
  * que cambia algo. Ni una cosa ni otra lleva dato alguno de TC.
  */
 
-import { json, Router, type Request, type RequestHandler, type Response } from "express";
+import { json, Router, type Request, type Response } from "express";
 import type { PoolClient } from "pg";
 
 import db from "../db.ts";
-import { alcanceDePanel, contextoDeAsistencia, puedeVerAsistencia, type UsuarioPanel } from "./contextoVehiculo.ts";
+import { accesoAsistencia, rolRestringido, type DepsAcceso } from "./accesoAsistencia.ts";
 import { guardarRelacionFlota, listarRelacionesFlota, revocarRelacionFlota } from "./flotas.ts";
 import {
-  perfilTc, puedeConsultarVehiculos, puedeCrearRelacionFlota, puedeVincularFueraDeAmbito, type PerfilTc, type Quien,
+  puedeConsultarVehiculos, puedeCrearRelacionFlota, puedeVincularFueraDeAmbito, type PerfilTc,
 } from "./permisosVinculo.ts";
 import { normalizarMatricula } from "./matricula.ts";
 import {
-  ambitoDeClientes, auditar, coincidencias, dentroDelPiloto, estadoCola, estadoPiloto, leerVinculos, recalcular, ROLES,
+  ambitoDeClientes, auditar, coincidencias, dentroDelPiloto, estadoCola, estadoPiloto, leerVinculos, notificarCambioVehiculo,
+  recalcular, ROLES,
   type FilaVinculo, type Rol,
 } from "./vinculoEmpresa.ts";
 
-export type UsuarioDelPanel = (UsuarioPanel & { userId?: string | null; username?: string | null }) | null;
+export type { UsuarioDelPanel } from "./accesoAsistencia.ts";
 
-type Deps = { guarda: RequestHandler; usuario: (req: Request) => Promise<UsuarioDelPanel> };
+type Deps = DepsAcceso;
 type ClientesAsistencia = { solicitanteClienteId: number | null; clienteFacturacionId: number | null };
 
 const fallo = (res: Response, e: unknown) => {
@@ -78,28 +79,8 @@ export function createVinculosRouter(deps: Deps): Router {
   r.use(json({ limit: "32kb" }));
   r.use(deps.guarda);
 
-  const quienDe = async (req: Request): Promise<{ quien: Quien; usuario: UsuarioDelPanel; perfil: PerfilTc }> => {
-    const usuario = await deps.usuario(req).catch(() => null);
-    const quien: Quien = {
-      userId: usuario?.userId ?? null,
-      nombre: usuario?.username ?? (usuario ? "usuario del panel" : "token del panel"),
-      esAdminAssist: usuario ? usuario.esAdmin === true : true, // el token clásico es administrador del panel
-    };
-    return { quien, usuario, perfil: await perfilTc(quien.userId) };
-  };
-
-  /** La asistencia, si se ve. Si no, 404 sin confirmar que exista. */
-  async function visible(req: Request, res: Response) {
-    const id = Number(req.params.id);
-    const { quien, usuario, perfil } = await quienDe(req);
-    const ctx = Number.isInteger(id) ? await contextoDeAsistencia(id) : null;
-    if (!ctx || !puedeVerAsistencia(alcanceDePanel(usuario), ctx)) {
-      res.status(404).json({ error: "Asistencia no encontrada" });
-      return null;
-    }
-    const a = (await db.query(`SELECT id, "solicitanteClienteId", "clienteFacturacionId" FROM roadside_assistances WHERE id = $1`, [id])).rows[0];
-    return { id, a, quien, perfil, fueraDePiloto: !dentroDelPiloto(a?.solicitanteClienteId, a?.clienteFacturacionId) };
-  }
+  // Guardas compartidas con las rutas de ruedas (accesoAsistencia.ts); `visible` ya dice si está fuera del piloto.
+  const { quienDe, visible } = accesoAsistencia(deps);
 
   /** Lo que cambia algo, fuera del piloto: 409 sin más. Devuelve true si ha respondido. */
   const rechazarFuera = (v: { fueraDePiloto: boolean }, res: Response): boolean => {
@@ -137,8 +118,7 @@ export function createVinculosRouter(deps: Deps): Router {
       } else if (v.estado === "NO_REGISTRADO" && !perfil?.superadmin) {
         estado = "SIN_COINCIDENCIA";
       }
-      const fuera = v.tc_empresa_id != null && !ambito.has(v.tc_empresa_id);
-      const restringido = fuera && !puedeConsultarVehiculos(perfil, v.tc_empresa_id!);
+      const restringido = rolRestringido(v, ambito, perfil);
       return { v, estado, motivo, restringido };
     }));
     const ver = filas.filter((f) => !f.restringido);
@@ -260,6 +240,9 @@ export function createVinculosRouter(deps: Deps): Router {
           await cli.query("ROLLBACK");
           return res.status(409).json({ error: sigue === "fuera_de_piloto" ? "fuera_de_piloto" : "matricula_cambiada" });
         }
+        const anterior = (await cli.query(
+          `SELECT tc_vehiculo_id FROM asistencia_tc_vinculos WHERE assistance_id = $1 AND rol = $2 AND matricula = $3 FOR UPDATE`,
+          [v.id, rol, vista])).rows[0]?.tc_vehiculo_id ?? null;
         await cli.query(
           `UPDATE asistencia_tc_vinculos SET estado = 'VINCULADO_OFICINA', motivo = NULL, tc_vehiculo_id = $3, tc_empresa_id = $4,
                   permiso_origen = $5, validado_por = $6, validado_at_ms = $7, updated_at_ms = $7
@@ -268,6 +251,9 @@ export function createVinculosRouter(deps: Deps): Router {
         await auditar(cli, v.id, rol, "tc.vinculo.validado", v.quien.nombre,
           { tcVehiculoId: elegido.vehiculoId, tcEmpresaId: elegido.empresaId, dentroDelAmbito: elegido.dentro, estadoAnterior: vin.estado },
           v.quien.userId);
+        // Fase 2 · D4: si cambia el vehículo, las operaciones de ruedas abiertas vuelven a revisión.
+        await notificarCambioVehiculo(cli, { assistanceId: v.id, rol, anterior, nuevo: elegido.vehiculoId,
+          porQuien: v.quien.nombre, userId: v.quien.userId, motivo: "validado_oficina" });
         if (recordar) {
           const rel = await guardarRelacionFlota(cli, Number(recordar.clienteId), elegido.empresaId, v.quien.nombre);
           await auditar(cli, v.id, rol, "tc.flota.creada", v.quien.nombre,
@@ -296,12 +282,17 @@ export function createVinculosRouter(deps: Deps): Router {
           await cli.query("ROLLBACK");
           return res.status(409).json({ error: sigue === "fuera_de_piloto" ? "fuera_de_piloto" : "matricula_cambiada" });
         }
+        const anterior = (await cli.query(
+          `SELECT tc_vehiculo_id FROM asistencia_tc_vinculos WHERE assistance_id = $1 AND rol = $2 AND matricula = $3 FOR UPDATE`,
+          [v.id, rol, vista])).rows[0]?.tc_vehiculo_id ?? null;
         const u = await cli.query(
           `UPDATE asistencia_tc_vinculos SET estado = 'DESCARTADO', motivo = NULL, tc_vehiculo_id = NULL, tc_empresa_id = NULL,
                   permiso_origen = NULL, validado_por = $3, validado_at_ms = $4, updated_at_ms = $4
             WHERE assistance_id = $1 AND rol = $2 AND matricula = $5 RETURNING id`, [v.id, rol, v.quien.nombre, Date.now(), vista]);
         if (!u.rows.length) { await cli.query("ROLLBACK"); return res.status(404).json({ error: "sin_vinculo" }); }
         await auditar(cli, v.id, rol, "tc.vinculo.descartado", v.quien.nombre, { motivo, matricula: vista }, v.quien.userId);
+        await notificarCambioVehiculo(cli, { assistanceId: v.id, rol, anterior, nuevo: null,
+          porQuien: v.quien.nombre, userId: v.quien.userId, motivo: "descartado" });
         await cli.query("COMMIT");
       } catch (e) { await cli.query("ROLLBACK").catch(() => {}); throw e; } finally { cli.release(); }
       res.json({ vinculos: await presentar(v.id, v.a, await leerVinculos(v.id), v.perfil) });

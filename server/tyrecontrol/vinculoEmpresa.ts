@@ -293,6 +293,34 @@ export type FilaVinculo = {
   validado_por: string | null; validado_at_ms: number | null; updated_at_ms: number;
 };
 
+/* ── Cambio de vehículo de un vínculo (gancho) ───────────────────────────── */
+
+/**
+ * Un vínculo ha cambiado de vehículo de TC (otro vehículo, o ninguno). Lo
+ * avisan `recalcular` y las rutas de oficina (validar y descartar), DENTRO de
+ * la transacción del cambio. Las operaciones de ruedas (Fase 2, D4) se
+ * apuntan aquí para volver a revisión; sin oyentes (llave apagada) no pasa
+ * nada y el vínculo se comporta exactamente igual que antes.
+ */
+export type CambioVehiculo = {
+  assistanceId: number; rol: Rol; anterior: string | null; nuevo: string | null;
+  porQuien: string; userId: string | null; motivo: "recalculo" | "quitado" | "validado_oficina" | "descartado";
+};
+export type OyenteCambioVehiculo = (c: Pick<PoolClient, "query">, cambio: CambioVehiculo) => Promise<void>;
+const oyentesCambioVehiculo: OyenteCambioVehiculo[] = [];
+
+/** Apunta un oyente (una sola vez aunque se llame más). Devuelve cómo quitarlo. */
+export function alCambiarVehiculo(fn: OyenteCambioVehiculo): () => void {
+  if (!oyentesCambioVehiculo.includes(fn)) oyentesCambioVehiculo.push(fn);
+  return () => { const i = oyentesCambioVehiculo.indexOf(fn); if (i >= 0) oyentesCambioVehiculo.splice(i, 1); };
+}
+
+/** Avisa del cambio, si de verdad cambia el vehículo. Un oyente que falla tumba la transacción del vínculo. */
+export async function notificarCambioVehiculo(c: Pick<PoolClient, "query">, cambio: CambioVehiculo): Promise<void> {
+  if ((cambio.anterior ?? null) === (cambio.nuevo ?? null)) return;
+  for (const fn of oyentesCambioVehiculo) await fn(c, cambio);
+}
+
 export async function leerVinculos(assistanceId: number, c: Pick<PoolClient, "query"> = db): Promise<FilaVinculo[]> {
   const r = await c.query(`SELECT * FROM asistencia_tc_vinculos WHERE assistance_id = $1 ORDER BY rol DESC`, [assistanceId]);
   return r.rows.map((x) => ({ ...x, id: Number(x.id), validado_at_ms: x.validado_at_ms == null ? null : Number(x.validado_at_ms), updated_at_ms: Number(x.updated_at_ms) }));
@@ -334,6 +362,7 @@ export async function recalcular(assistanceId: number, porQuien = "sistema",
       const previo = previos.get(rol);
       if (!matricula) {
         if (previo) {
+          await notificarCambioVehiculo(cli, { assistanceId, rol, anterior: previo.tc_vehiculo_id, nuevo: null, porQuien, userId: null, motivo: "quitado" });
           await cli.query(`DELETE FROM asistencia_tc_vinculos WHERE id = $1`, [previo.id]);
           await auditar(cli, assistanceId, rol, "tc.vinculo.quitado", porQuien, { matriculaAnterior: previo.matricula });
         }
@@ -365,6 +394,9 @@ export async function recalcular(assistanceId: number, porQuien = "sistema",
            updated_at_ms = EXCLUDED.updated_at_ms`,
         [assistanceId, rol, matricula, fila.estado, fila.motivo, fila.vehiculo, fila.empresa, fila.permiso, ahora],
       );
+      await notificarCambioVehiculo(cli, {
+        assistanceId, rol, anterior: previo?.tc_vehiculo_id ?? null, nuevo: fila.vehiculo, porQuien, userId: null, motivo: "recalculo",
+      });
       // La auditoría no lleva nada de empresas de fuera del ámbito.
       await auditar(cli, assistanceId, rol, "tc.vinculo.calculado", porQuien, {
         matricula, estado: fila.estado, motivo: fila.motivo, tcVehiculoId: fila.vehiculo, tcEmpresaId: fila.empresa,
@@ -385,16 +417,24 @@ export async function recalcular(assistanceId: number, porQuien = "sistema",
 
 const EMPRESA_AUDITORIA = () => process.env.DEFAULT_EMPRESA_ID || "00000000-0000-4000-a000-000000000001";
 
+/**
+ * Entidades propias de auditoría. Sin `entidad`, la de siempre: el vínculo
+ * (`roadside_assistance_tc`) o la flota (`tc_flota`).
+ *   · `roadside_assistance_tc_op`: una operación de rueda (Fase 2), id = id de la operación.
+ */
+export type EntidadAuditoria = { tipo: "roadside_assistance_tc_op"; id: string };
+
 export async function auditar(c: Pick<PoolClient, "query">, assistanceId: number, rol: Rol | null, accion: string,
-  porQuien: string, detalle: Record<string, unknown>, userId: string | null = null): Promise<void> {
+  porQuien: string, detalle: Record<string, unknown>, userId: string | null = null, entidad?: EntidadAuditoria): Promise<void> {
   // Las relaciones de flota no son de una asistencia: van con su propia entidad.
   const flota = assistanceId === 0 && detalle.relacionId != null;
+  const tipo = entidad ? entidad.tipo : flota ? "tc_flota" : "roadside_assistance_tc";
+  const id = entidad ? entidad.id : flota ? String(detalle.relacionId) : rol ? `${assistanceId}:${rol}` : String(assistanceId);
   await c.query(
     `INSERT INTO app_auditoria (empresa_id, user_id, accion, entidad, entidad_id, detalle)
      VALUES ($1, $2, $3, $4, $5, $6)`,
-    [EMPRESA_AUDITORIA(), userId, accion, flota ? "tc_flota" : "roadside_assistance_tc",
-     flota ? String(detalle.relacionId) : rol ? `${assistanceId}:${rol}` : String(assistanceId),
-     JSON.stringify({ ...detalle, porQuien })],
+    [EMPRESA_AUDITORIA(), userId, accion, tipo, id,
+     JSON.stringify(entidad ? { ...detalle, assistanceId, rol, porQuien } : { ...detalle, porQuien })],
   );
 }
 
