@@ -153,14 +153,16 @@ export default function OtfPage() {
       </header>
 
       <div className="mx-auto w-full max-w-[1400px] p-4">
-        <div className="grid gap-4 lg:grid-cols-[380px_minmax(0,1fr)]">
+        {/* grid-cols-1 = minmax(0,1fr): sin ella la columna del móvil crecía hasta
+            la fila de botones del detalle y la página quedaba más ancha que la pantalla. */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[380px_minmax(0,1fr)]">
           {/* Lista */}
           <div className="space-y-2">
             {loading ? (
               <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-6 text-center text-sm text-slate-500">Cargando…</div>
             ) : visibles.length === 0 ? (
               <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-6 text-center text-sm text-slate-500">
-                {pestana && pestana !== "nueva" ? `Sin OTF en «${TITULO_PESTANA[pestana]}».` : "Sin OTF. Crea una nueva."}
+                {pestana && pestana !== "nueva" ? `Sin OTF en «${TITULO_PESTANA[pestana]}».` : "Sin OTF abiertas. Crea una nueva o mira «Últimas cerradas»."}
               </div>
             ) : (
               visibles.map((o) => (
@@ -732,8 +734,9 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
 
   return (
     <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-4">
-      <div className="flex items-center justify-between">
-        <div>
+      {/* En el móvil, datos arriba y botones debajo; desde sm, a los dos lados. */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
           <h2 className="text-lg font-black text-slate-100">{otf.clientName}</h2>
           <div className="text-sm text-slate-400">{otf.baseName || otf.direccion || "—"}{otf.assignedTechName ? ` · ${otf.assignedTechName}` : ""}</div>
           {(otf.contactoNombre || otf.contactoTelefono) && (
@@ -745,7 +748,7 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
             </div>
           )}
         </div>
-        <div className="text-right">
+        <div className="sm:text-right">
           {otf.enEspera ? (
             <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-xs font-bold text-amber-300">
               Pendiente · empieza al cerrar la asistencia #{otf.esperaAsistenciaId}

@@ -24,9 +24,9 @@ describe("pestañas de OTF", () => {
     expect(otfDeLaPestana(lista, "cerradas").map((o) => o.id)).toEqual([5, 4]);
   });
 
-  it("sin pestaña (o Nueva OTF), todas", () => {
-    expect(otfDeLaPestana(lista, null)).toHaveLength(6);
-    expect(otfDeLaPestana(lista, "nueva")).toHaveLength(6);
+  it("sin pestaña (o Nueva OTF), solo las abiertas: ni finalizadas ni canceladas", () => {
+    expect(otfDeLaPestana(lista, null).map((o) => o.id)).toEqual([1, 2, 3, 6]);
+    expect(otfDeLaPestana(lista, "nueva").map((o) => o.id)).toEqual([1, 2, 3, 6]);
   });
 
   it("una pestaña que no existe en la URL se ignora", () => {
