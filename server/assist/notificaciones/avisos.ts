@@ -16,6 +16,8 @@
  * comprueba `index.ts` antes).
  */
 
+import { randomUUID } from "node:crypto";
+
 import type { PoolClient, QueryResult } from "pg";
 
 import db from "../../db.ts";
@@ -170,18 +172,21 @@ function tipoDeEstado(estado: string): TipoAviso | null {
  * Devuelve la misma forma que `sendRoadsideStatusWhatsApp` para no tocar a los
  * que lo llaman: `queued` cuando queda en cola, `skipped` si no procede.
  *
- * Si encolar falla, el cambio de estado ya está guardado (va antes, en otra
- * consulta). Para que el aviso no se pierda en un log, el intento se guarda en
- * la base como `encolado_fallido` y el worker lo vuelve a intentar (ver
- * `recuperacion.ts`). Si ni eso se puede escribir, se guarda en memoria y se
- * reintenta escribirlo en cada vuelta.
+ * Las cinco rutas que cambian el estado ya encolan el aviso DENTRO de su
+ * transacción (`cambiarEstadoConAviso`), así que aquí normalmente se encuentra
+ * el aviso ya creado y no se hace nada. Esta llamada queda para lo que no
+ * cambia el estado (reenviar la ETA desde la ficha).
+ *
+ * Si encolar falla, se guarda el fallo en la base para que el worker lo
+ * reintente. Si ni eso se puede, se devuelve `failed` a quien llama (que lo
+ * enseña); no se guarda nada solo en memoria.
  */
 export async function encolarAvisoEstado(
   asistencia: Asistencia,
   estado: string,
   extra: { trackingUrl?: string; reportUrl?: string } | undefined,
   urlEstado: string | null,
-): Promise<{ status: "queued" | "skipped"; reason?: string; aviso?: ResumenAviso }> {
+): Promise<{ status: "queued" | "skipped" | "failed"; reason?: string; aviso?: ResumenAviso }> {
   const tipo = tipoDeEstado(estado);
   if (!tipo) return { status: "skipped", reason: `estado ${estado} sin aviso` };
   const urls = urlsDelAviso(asistencia, extra, baseDe(urlEstado));
@@ -193,16 +198,109 @@ export async function encolarAvisoEstado(
       tipo, clave, asistencia, autorizadoPor: "sistema (cambio de estado)", urls, urlEstado, ahoraMs,
     });
   } catch (e: any) {
-    await guardarFalloDeEncolado({
+    const guardado = await guardarFalloDeEncolado(db, {
       asistenciaId: asistencia.id, tipo, clave, urls, urlEstado, modo: modoNotificaciones() as "simulado" | "real",
       error: String(e?.message ?? e), atMs: ahoraMs,
+    }).then(() => true, (e2: any) => {
+      console.error(`[Avisos Assist] no se pudo encolar ${clave} ni guardar el fallo:`, e2?.message ?? e2);
+      return false;
     });
-    return { status: "queued", reason: "no se pudo encolar; queda guardado y se reintentará" };
+    return guardado
+      ? { status: "queued", reason: "no se pudo encolar; queda guardado y se reintentará" }
+      : { status: "failed", reason: "no se pudo encolar el aviso (base de datos no disponible)" };
   }
   const { aviso, nuevo } = r;
   if (nuevo) procesarAhora();
   if (aviso.estado === "omitida") return { status: "skipped", reason: aviso.motivo ?? "omitido", aviso: resumen(aviso, nuevo) };
   return { status: "queued", reason: nuevo ? "en cola" : "ya estaba en cola o enviado", aviso: resumen(aviso, nuevo) };
+}
+
+/** Qué aviso pide un cambio de estado, según la fila ya actualizada. */
+export type AvisoDelCambio = {
+  estado: string;
+  extra?: { trackingUrl?: string; reportUrl?: string };
+} | null;
+
+/**
+ * El cambio de estado y su aviso, en una transacción: o se guardan los dos, o
+ * ninguno. Es lo que pide «no perder un aviso aunque el proceso caiga entre el
+ * cambio de estado y el encolado».
+ *
+ *   · `actualizar` es el UPDATE de siempre (con RETURNING *), que recibe con
+ *     qué ejecutarlo.
+ *   · `avisoDe(fila)` decide con la fila actualizada si toca aviso: es la
+ *     misma condición que tenía cada ruta antes de llamar al envío.
+ *
+ * El aviso va en un SAVEPOINT: si encolar falla (plantilla, datos raros), se
+ * deshace solo el aviso, se anota el fallo DENTRO de la misma transacción y
+ * el cambio de estado sigue adelante. Si ni el fallo se puede anotar, la base
+ * no está escribiendo y la transacción entera falla: el estado tampoco
+ * cambia y quien llama recibe el error, igual que si fallara el UPDATE. En
+ * ningún caso queda un estado cambiado sin su aviso o su fallo guardado.
+ *
+ * En modo legado (o con el outbox apagado) es exactamente el UPDATE de antes,
+ * sin transacción.
+ */
+export async function cambiarEstadoConAviso(
+  actualizar: (c: Consultor) => Promise<QueryResult>,
+  avisoDe: (fila: any) => AvisoDelCambio,
+  urlEstado: string | null,
+): Promise<QueryResult> {
+  if (!outboxActivo()) return actualizar(db);
+  const cliente: PoolClient = await db.connect();
+  let hayAviso = false;
+  try {
+    await cliente.query("BEGIN");
+    const resultado = await actualizar(cliente);
+    let fila = resultado.rows[0];
+    /*
+     * El token del informe se genera al finalizar (`cierre/finalizacion.ts`),
+     * pero DESPUÉS del UPDATE y fuera de él. El aviso «finalizada» lleva el
+     * enlace del informe, así que, para que vaya en esta misma transacción, se
+     * genera aquí con el mismo criterio (solo si no tiene). El de
+     * `finalizacion.ts` lo encuentra puesto y no hace nada.
+     */
+    if (fila && fila.status === "finalizada" && !fila.reportToken) {
+      const rt = await cliente.query(
+        `UPDATE roadside_assistances SET "reportToken" = $2 WHERE id = $1 AND "reportToken" IS NULL RETURNING *`,
+        [fila.id, randomUUID()],
+      );
+      if (rt.rows[0]) {
+        fila = rt.rows[0];
+        resultado.rows[0] = fila;
+      }
+    }
+    const pedido = fila ? avisoDe(fila) : null;
+    const tipo = pedido ? tipoDeEstado(pedido.estado) : null;
+    if (fila && pedido && tipo) {
+      const asistencia: Asistencia = { ...fila, id: Number(fila.id) };
+      const urls = urlsDelAviso(asistencia, pedido.extra, baseDe(urlEstado));
+      const clave = `${tipo}:${asistencia.id}`;
+      const ahoraMs = Date.now();
+      await cliente.query("SAVEPOINT aviso_estado");
+      try {
+        await encolarTipo(cliente, {
+          tipo, clave, asistencia, autorizadoPor: "sistema (cambio de estado)", urls, urlEstado, ahoraMs,
+        });
+        await cliente.query("RELEASE SAVEPOINT aviso_estado");
+      } catch (e: any) {
+        await cliente.query("ROLLBACK TO SAVEPOINT aviso_estado");
+        await guardarFalloDeEncolado(cliente, {
+          asistenciaId: asistencia.id, tipo, clave, urls, urlEstado,
+          modo: modoNotificaciones() as "simulado" | "real", error: String(e?.message ?? e), atMs: ahoraMs,
+        });
+      }
+      hayAviso = true;
+    }
+    await cliente.query("COMMIT");
+    return resultado;
+  } catch (e) {
+    await cliente.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    cliente.release();
+    if (hayAviso) procesarAhora();
+  }
 }
 
 /**

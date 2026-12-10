@@ -137,7 +137,7 @@ import { initConnect, mountConnect, startConnectWorker } from "./connect/index.t
 import { initDriver, montarDriver, moduloEncendido as driverEncendido, urlPublicaDriver } from "./driver/index.ts";
 // Avisos de WhatsApp de Assist por outbox. Apagado (modo «legado») si no se define ASSIST_WHATSAPP_MODO.
 import {
-  altaConSeguimiento, createAvisosAssistRouter, encolarAvisoEstado, encolarSeguimientoManual,
+  altaConSeguimiento, cambiarEstadoConAviso, createAvisosAssistRouter, encolarAvisoEstado, encolarSeguimientoManual,
   initNotificacionesAssist, outboxActivo as avisosOutboxActivo, procesarCallbackAviso, startAvisosAssist,
 } from "./assist/notificaciones/index.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
@@ -8289,7 +8289,10 @@ async function ponerAsistenciaEnCamino(
     const eta = await calcularETA(origen, destino);
     const now = Date.now();
 
-    const result = await db.query(
+    // Con el outbox activo, el aviso «en camino» se encola en la misma
+    // transacción que el cambio de estado (misma condición que el envío de
+    // abajo). En modo legado es el UPDATE de siempre.
+    const result = await cambiarEstadoConAviso((c) => c.query(
       `
         UPDATE roadside_assistances
         SET
@@ -8302,7 +8305,9 @@ async function ponerAsistenciaEnCamino(
         RETURNING *
       `,
       [id, now, eta.minutos, eta.kilometros]
-    );
+    ), (f) => (f.customerPhone && !row.whatsappEnCaminoEnviado
+      ? { estado: "en_camino", extra: { trackingUrl: buildRoadsideTrackingUrl(req, f) } }
+      : null), `${getPublicAppBaseUrl({} as express.Request)}/api/whatsapp/status`);
 
     const updated = normalizeRoadsideAssistanceRow(result.rows[0]);
 
@@ -9469,7 +9474,7 @@ app.post(
         serviceKm = km;
       }
 
-      const result = await db.query(
+      const result = await cambiarEstadoConAviso((c) => c.query(
         `
           UPDATE roadside_assistances
           SET
@@ -9485,7 +9490,9 @@ app.post(
           RETURNING *
         `,
         serviceKm != null ? [id, status, now, serviceKm] : [id, status, now]
-      );
+      ), (f) => (status === "finalizada" && f.customerPhone && !f.whatsappFinalizadaSentAtMs && f.reportToken
+        ? { estado: "finalizada", extra: { reportUrl: `${getPublicAppBaseUrl(req)}/informe/${f.reportToken}` } }
+        : null), `${getPublicAppBaseUrl({} as express.Request)}/api/whatsapp/status`);
 
       await db.query(
         `
@@ -10597,7 +10604,7 @@ app.post(
       const status = normalizeRoadsideAssistanceStatus(body.status);
       const timestampField = getRoadsideStatusTimestampField(status);
 
-      const result = await db.query(
+      const result = await cambiarEstadoConAviso((c) => c.query(
         `
           UPDATE roadside_assistances
           SET
@@ -10612,7 +10619,11 @@ app.post(
           RETURNING *
         `,
         [id, status, now]
-      );
+      ), (f) => (status === "asignada" && f.customerPhone && !f.whatsappAsignadaSentAtMs
+        ? { estado: "asignada" }
+        : status === "finalizada" && f.customerPhone && !f.whatsappFinalizadaSentAtMs && f.reportToken
+          ? { estado: "finalizada", extra: { reportUrl: `${getPublicAppBaseUrl(req)}/informe/${f.reportToken}` } }
+          : null), `${getPublicAppBaseUrl({} as express.Request)}/api/whatsapp/status`);
 
       if (result.rows.length === 0) {
         return res.status(404).json({ error: "Asistencia no encontrada" });
@@ -24828,7 +24839,7 @@ async function activarEnCaminoAutomatico(
     }
   }
 
-  const result = await db.query(
+  const result = await cambiarEstadoConAviso((c) => c.query(
     `UPDATE roadside_assistances
      SET status = 'en_camino',
          "enCaminoAutomatico" = true,
@@ -24838,7 +24849,9 @@ async function activarEnCaminoAutomatico(
          "updatedAtMs" = $2
      WHERE id = $1 RETURNING *`,
     [assistanceId, now, eta?.minutos ?? null, eta?.kilometros ?? null]
-  );
+  ), (f) => (f.customerPhone && !row.whatsappEnCaminoEnviado
+    ? { estado: "en_camino", extra: { trackingUrl: `${getPublicAppBaseUrl({} as express.Request)}/seguimiento/${f.trackingToken}` } }
+    : null), `${getPublicAppBaseUrl({} as express.Request)}/api/whatsapp/status`);
   const updated = normalizeRoadsideAssistanceRow(result.rows[0]);
 
   await db.query(

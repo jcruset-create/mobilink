@@ -80,4 +80,17 @@ describe("cableado de los avisos de WhatsApp de Assist en index.ts", () => {
   it("la ruta de avisos va protegida por rol de supervisión", () => {
     expect(CODIGO).toMatch(/"\/api\/assist\/avisos-whatsapp",\s*createAvisosAssistRouter\(requireSupervisorRole,/);
   });
+
+  it("toda llamada al envío de un estado nuevo va precedida de su UPDATE dentro de cambiarEstadoConAviso", () => {
+    // Las rutas que CAMBIAN el estado y avisan: el UPDATE tiene que ir en la
+    // transacción con el aviso. Solo «reenviar ETA» (que no cambia el estado)
+    // llama al envío sin ella.
+    const usos = CODIGO.split("cambiarEstadoConAviso((c) => c.query(").length - 1;
+    expect(usos).toBe(4);
+    const llamadas = [...CODIGO.matchAll(/sendRoadsideStatusWhatsApp\((\w+), "(\w+)"/g)].map((m) => `${m[1]}:${m[2]}`);
+    expect(llamadas.sort()).toEqual(["a:en_camino", "updated:asignada", "updated:en_camino", "updated:en_camino", "updated:finalizada", "updated:finalizada"]);
+    // Cada «updated» sale de una fila devuelta por cambiarEstadoConAviso: no
+    // queda ningún UPDATE de estado a asignada/en_camino/finalizada con db.query.
+    expect(CODIGO).not.toMatch(/await db\.query\(\s*`\s*UPDATE roadside_assistances\s+SET\s+status = 'en_camino'/);
+  });
 });

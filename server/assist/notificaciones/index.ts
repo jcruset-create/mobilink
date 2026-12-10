@@ -8,7 +8,7 @@
 
 export { modoNotificaciones, outboxActivo } from "./config.ts";
 export { initNotificacionesAssist } from "./esquema.ts";
-export { altaConSeguimiento, encolarAvisoEstado, encolarSeguimientoManual } from "./avisos.ts";
+export { altaConSeguimiento, cambiarEstadoConAviso, encolarAvisoEstado, encolarSeguimientoManual } from "./avisos.ts";
 export { procesarCallbackAviso } from "./callback.ts";
 export { createAvisosAssistRouter } from "./router.ts";
 export { startAvisosAssist } from "./worker.ts";
