@@ -41,7 +41,7 @@ export default function FlotasTyreControl() {
   return (
     <section className="rounded-xl border border-cyan-500/30 bg-slate-900/60 p-4 text-sm text-slate-100">
       <h3 className="text-base font-black text-cyan-200">TyreControl · flotas que gestiona cada cliente</h3>
-      <p className="mt-1 text-xs text-slate-400">Con una relación activa, los vehículos de esa empresa se vinculan solos en las asistencias del cliente. Revocar no borra: queda en la auditoría.</p>
+      <p className="mt-1 text-xs text-slate-400">Cada relación autoriza la FLOTA COMPLETA de esa empresa (no un vehículo): sus vehículos se vinculan solos en las asistencias del cliente. Revocar no borra (queda en la auditoría) y recalcula al momento las asistencias abiertas del cliente; las cerradas se quedan como estaban.</p>
       {relaciones.length === 0 && <p className="mt-3 text-slate-400">No hay relaciones que puedas ver.</p>}
       <div className="mt-3 overflow-x-auto">
         <table className="w-full text-left text-sm">

@@ -86,6 +86,10 @@ export async function initVinculos(): Promise<void> {
       motivo TEXT,
       apuntada_at_ms BIGINT NOT NULL
     );
+    ALTER TABLE asistencia_tc_vinculos_cola ADD COLUMN IF NOT EXISTS intentos INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE asistencia_tc_vinculos_cola ADD COLUMN IF NOT EXISTS proximo_ms BIGINT;
+    ALTER TABLE asistencia_tc_vinculos_cola ADD COLUMN IF NOT EXISTS ultimo_error TEXT;
+    CREATE INDEX IF NOT EXISTS idx_tc_vinculos_cola_turno ON asistencia_tc_vinculos_cola (COALESCE(proximo_ms, 0), apuntada_at_ms);
   `);
   // Solo el servidor: cerradas a la API pública de Supabase.
   for (const t of ["asistencia_tc_vinculos", "asistencia_tc_vinculos_cola"]) {
@@ -103,7 +107,8 @@ export async function initVinculos(): Promise<void> {
         BEGIN
           INSERT INTO asistencia_tc_vinculos_cola (assistance_id, motivo, apuntada_at_ms)
           VALUES (NEW.id, TG_OP, (extract(epoch from now()) * 1000)::bigint)
-          ON CONFLICT (assistance_id) DO UPDATE SET motivo = EXCLUDED.motivo, apuntada_at_ms = EXCLUDED.apuntada_at_ms;
+          ON CONFLICT (assistance_id) DO UPDATE SET motivo = EXCLUDED.motivo, apuntada_at_ms = EXCLUDED.apuntada_at_ms,
+            intentos = 0, proximo_ms = NULL, ultimo_error = NULL;
         EXCEPTION WHEN OTHERS THEN NULL; -- apuntar nunca impide guardar la asistencia
         END;
       END IF;
@@ -115,6 +120,51 @@ export async function initVinculos(): Promise<void> {
       AFTER INSERT OR UPDATE OF plate, "plateRemolque", "solicitanteClienteId", "clienteFacturacionId"
       ON roadside_assistances FOR EACH ROW EXECUTE FUNCTION asistencia_tc_vinculos_apuntar();
   `);
+  // Si cambia lo que un cliente abre en TC (su empresa, o una flota que se
+  // recuerda o se revoca), sus asistencias ABIERTAS se recalculan. Las
+  // cerradas no: lo que se decidió entonces se queda como estaba.
+  await db.query(`
+    CREATE OR REPLACE FUNCTION asistencia_tc_vinculos_por_cliente() RETURNS TRIGGER AS $f$
+    DECLARE
+      clientes TEXT[];
+    BEGIN
+      clientes := ARRAY[]::TEXT[];
+      IF TG_OP <> 'INSERT' AND OLD.system = 'tyrecontrol' AND OLD.entity_type IN ('customer', 'customer_fleet') THEN
+        clientes := clientes || OLD.mobilink_id;
+      END IF;
+      IF TG_OP <> 'DELETE' AND NEW.system = 'tyrecontrol' AND NEW.entity_type IN ('customer', 'customer_fleet') THEN
+        clientes := clientes || NEW.mobilink_id;
+      END IF;
+      IF array_length(clientes, 1) IS NULL THEN RETURN NULL; END IF;
+      BEGIN
+        INSERT INTO asistencia_tc_vinculos_cola (assistance_id, motivo, apuntada_at_ms)
+        SELECT a.id, 'cliente', (extract(epoch from now()) * 1000)::bigint
+          FROM roadside_assistances a
+         WHERE a.status NOT IN ('llegada_taller', 'cancelada')
+           AND (a."solicitanteClienteId"::text = ANY(clientes) OR a."clienteFacturacionId"::text = ANY(clientes))
+        ON CONFLICT (assistance_id) DO UPDATE SET motivo = EXCLUDED.motivo, apuntada_at_ms = EXCLUDED.apuntada_at_ms,
+          intentos = 0, proximo_ms = NULL, ultimo_error = NULL;
+      EXCEPTION WHEN OTHERS THEN NULL; -- nunca impide guardar el mapeo
+      END;
+      RETURN NULL;
+    END
+    $f$ LANGUAGE plpgsql;
+    DROP TRIGGER IF EXISTS trg_asistencia_tc_vinculos_por_cliente ON integration_mappings;
+    CREATE TRIGGER trg_asistencia_tc_vinculos_por_cliente
+      AFTER INSERT OR UPDATE OR DELETE ON integration_mappings
+      FOR EACH ROW EXECUTE FUNCTION asistencia_tc_vinculos_por_cliente();
+  `);
+}
+
+/**
+ * Llave apagada: ningún disparador de F1-1 queda vivo. Las tablas, si existen,
+ * se conservan (con RLS y sin acceso público) pero nadie las llena ni las lee.
+ */
+export async function apagarVinculos(): Promise<void> {
+  await db.query(`DROP TRIGGER IF EXISTS trg_asistencia_tc_vinculos_apuntar ON roadside_assistances`);
+  await db.query(`DO $$ BEGIN
+      DROP TRIGGER IF EXISTS trg_asistencia_tc_vinculos_por_cliente ON integration_mappings;
+    EXCEPTION WHEN undefined_table THEN NULL; END $$`);
 }
 
 /* ── Ámbito ──────────────────────────────────────────────────────────────── */
@@ -202,14 +252,24 @@ export async function leerVinculos(assistanceId: number, c: Pick<PoolClient, "qu
  * matrícula no cambie: lo decidió una persona. Si la matrícula cambia, ese
  * vínculo ya no es de este vehículo y se recalcula (queda en la auditoría).
  */
-export async function recalcular(assistanceId: number, porQuien = "sistema"): Promise<FilaVinculo[]> {
+export async function recalcular(assistanceId: number, porQuien = "sistema",
+  opts: { apuntadaMs?: number } = {}): Promise<FilaVinculo[]> {
   const cli = await db.connect();
   try {
     await cli.query("BEGIN");
+    // El bloqueo de la fila hace de turno: una corrección de matrícula que
+    // llegue mientras tanto espera a que esto termine y vuelve a apuntar la
+    // asistencia, así que nunca se graba un vínculo de una matrícula vieja.
     const a = (await cli.query(
       `SELECT id, plate, "plateRemolque", "solicitanteClienteId", "clienteFacturacionId"
          FROM roadside_assistances WHERE id = $1 FOR UPDATE`, [assistanceId])).rows[0];
-    if (!a) { await cli.query("ROLLBACK"); return []; }
+    // Sale de la cola en la MISMA transacción y solo si nadie la ha vuelto a
+    // apuntar desde que se leyó: si se cae aquí, sigue en la cola.
+    if (opts.apuntadaMs != null) {
+      await cli.query(`DELETE FROM asistencia_tc_vinculos_cola WHERE assistance_id = $1 AND apuntada_at_ms = $2`,
+        [assistanceId, opts.apuntadaMs]);
+    }
+    if (!a) { await cli.query("COMMIT"); return []; }
     const ambito = await ambitoDeClientes(a.solicitanteClienteId, a.clienteFacturacionId, cli);
     const previos = new Map((await leerVinculos(assistanceId, cli)).map((v) => [v.rol, v]));
     const ahora = Date.now();
@@ -284,24 +344,51 @@ export async function auditar(c: Pick<PoolClient, "query">, assistanceId: number
 
 /* ── La cola ─────────────────────────────────────────────────────────────── */
 
-/** Procesa hasta `lote` asistencias apuntadas. Devuelve cuántas. */
-export async function procesarCola(lote = 20): Promise<number> {
+/** Espera antes de reintentar: 30 s, 1 min, 2 min… hasta 1 h. */
+export function esperaReintento(intentos: number): number {
+  return Math.min(30_000 * 2 ** Math.max(0, intentos - 1), 3_600_000);
+}
+/** A partir de aquí se avisa en el log: algo la está rompiendo siempre. */
+export const INTENTOS_AVISO = 8;
+
+/**
+ * Procesa hasta `lote` asistencias a las que les toca. Devuelve cuántas.
+ *
+ * La entrada NO se borra al cogerla: la borra `recalcular` al terminar, en su
+ * transacción y solo si nadie la ha vuelto a apuntar. Un reinicio o un error a
+ * mitad la deja en la cola. Un error suma un intento y la aparta con espera
+ * creciente (tope 1 h): una asistencia que falla siempre no frena a las demás.
+ */
+export async function procesarCola(lote = 20, ahora = Date.now()): Promise<number> {
   const r = await db.query(
-    `DELETE FROM asistencia_tc_vinculos_cola
-      WHERE assistance_id IN (SELECT assistance_id FROM asistencia_tc_vinculos_cola
-                               ORDER BY apuntada_at_ms LIMIT $1 FOR UPDATE SKIP LOCKED)
-      RETURNING assistance_id`, [lote]);
+    `SELECT assistance_id, apuntada_at_ms, intentos FROM asistencia_tc_vinculos_cola
+      WHERE COALESCE(proximo_ms, 0) <= $2
+      ORDER BY COALESCE(proximo_ms, 0), apuntada_at_ms LIMIT $1`, [lote, ahora]);
   let n = 0;
   for (const f of r.rows) {
-    try { await recalcular(Number(f.assistance_id)); n++; }
+    const id = Number(f.assistance_id);
+    try { await recalcular(id, "sistema", { apuntadaMs: Number(f.apuntada_at_ms) }); n++; }
     catch (e) {
-      console.error("[TC vínculos] no se ha podido recalcular", f.assistance_id, (e as Error)?.message);
+      const intentos = Number(f.intentos) + 1;
+      const msg = String((e as Error)?.message ?? e).slice(0, 300);
+      if (intentos >= INTENTOS_AVISO) console.error(`[TC vínculos] asistencia ${id}: ${intentos} intentos fallidos:`, msg);
+      else console.warn(`[TC vínculos] asistencia ${id}: reintento ${intentos}:`, msg);
       await db.query(
-        `INSERT INTO asistencia_tc_vinculos_cola (assistance_id, motivo, apuntada_at_ms) VALUES ($1, 'reintento', $2)
-         ON CONFLICT (assistance_id) DO NOTHING`, [f.assistance_id, Date.now() + 60_000]).catch(() => {});
+        `UPDATE asistencia_tc_vinculos_cola SET intentos = $3, proximo_ms = $4, ultimo_error = $5
+          WHERE assistance_id = $1 AND apuntada_at_ms = $2`,
+        [id, f.apuntada_at_ms, intentos, Date.now() + esperaReintento(intentos), msg]).catch(() => {});
     }
   }
   return n;
+}
+
+/** Para la pantalla de administración y para vigilar: cuántas, cuáles fallan, la más antigua. */
+export async function estadoCola(): Promise<{ pendientes: number; conError: number; atascadas: number; masAntiguaMs: number | null }> {
+  const r = (await db.query(
+    `SELECT count(*)::int AS pendientes, count(*) FILTER (WHERE intentos > 0)::int AS con_error,
+            count(*) FILTER (WHERE intentos >= $1)::int AS atascadas, min(apuntada_at_ms) AS antigua
+       FROM asistencia_tc_vinculos_cola`, [INTENTOS_AVISO])).rows[0];
+  return { pendientes: r.pendientes, conError: r.con_error, atascadas: r.atascadas, masAntiguaMs: r.antigua == null ? null : Number(r.antigua) };
 }
 
 let temporizador: ReturnType<typeof setInterval> | null = null;

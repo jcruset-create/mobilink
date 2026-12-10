@@ -173,7 +173,7 @@ import {
 } from "./tyrecontrol/webfleetCredenciales.ts";
 import { createTyreControlRouter } from "./tyrecontrol/router.ts";
 import { createVinculosRouter } from "./tyrecontrol/routerVinculos.ts";
-import { arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
+import { apagarVinculos, arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
 import { createPresenciaRouter } from "./tyrecontrol/presencia/router.ts";
 import { createSateliteRouter } from "./tyrecontrol/satelite/router.ts";
@@ -24960,7 +24960,7 @@ initDb()
   // que la vacíe.
   .then(() => prepararEsquema("Vínculos TyreControl", async () => {
     if (vinculoEmpresaEncendido()) { await initVinculos(); arrancarColaVinculos(); }
-    else await db.query(`DROP TRIGGER IF EXISTS trg_asistencia_tc_vinculos_apuntar ON roadside_assistances`);
+    else await apagarVinculos();
   }))
   // Después de documentos: los recordatorios miran qué documentación falta.
   .then(() => prepararEsquema("Correo del expediente", initCorreo))

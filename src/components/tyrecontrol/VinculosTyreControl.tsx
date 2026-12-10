@@ -16,11 +16,13 @@ import { API_BASE, getAdminHeaders } from "../../modules/workshopApi";
 
 type Vinculo = {
   rol: "tractora" | "remolque"; matricula: string;
-  estado: "VINCULADO_AUTO" | "VINCULADO_OFICINA" | "PENDIENTE_OFICINA" | "NO_REGISTRADO" | "DESCARTADO";
+  estado: "VINCULADO_AUTO" | "VINCULADO_OFICINA" | "PENDIENTE_OFICINA" | "NO_REGISTRADO" | "DESCARTADO" | "SIN_COINCIDENCIA";
   motivo: "varias" | "sin_permiso" | null; permiso: string | null; validadoPor: string | null; validadoAtMs: number | null;
   vehiculo: { matricula: string; marca: string | null; modelo: string | null; tipo: string | null } | null; empresa: string | null;
+  /** Vinculado con una empresa que quien mira no puede consultar: no se enseña cuál. */
+  restringido?: boolean;
 };
-type Candidato = { tcVehiculoId: string; dentroDelAmbito: boolean; puedeRecordar: boolean;
+type Candidato = { tcVehiculoId: string; dentroDelAmbito: boolean; puedeRecordar: boolean; vehiculosDeLaFlota: number | null;
   vehiculo: Vinculo["vehiculo"]; empresa: string | null };
 
 const ESTADO: Record<Vinculo["estado"], { texto: string; clase: string }> = {
@@ -29,6 +31,7 @@ const ESTADO: Record<Vinculo["estado"], { texto: string; clase: string }> = {
   PENDIENTE_OFICINA: { texto: "Pendiente de oficina", clase: "bg-amber-400 text-amber-950" },
   NO_REGISTRADO: { texto: "No está en TyreControl", clase: "border border-slate-500 text-slate-300" },
   DESCARTADO: { texto: "Descartado", clase: "border border-slate-500 text-slate-300" },
+  SIN_COINCIDENCIA: { texto: "Sin coincidencia autorizada", clase: "border border-slate-500 text-slate-300" },
 };
 const PERMISO: Record<string, string> = {
   solicitante: "por el solicitante", facturacion: "por el cliente de facturación",
@@ -46,6 +49,7 @@ export default function VinculosTyreControl(p: { assistanceId: number }) {
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [abierto, setAbierto] = useState<string | null>(null);
   const [candidatos, setCandidatos] = useState<Candidato[]>([]);
+  const [aviso, setAviso] = useState("");
   const [error, setError] = useState("");
   const [confirmar, setConfirmar] = useState<{ cand: Candidato; rol: Vinculo["rol"]; clienteId: number } | null>(null);
   const [descartando, setDescartando] = useState<{ rol: Vinculo["rol"]; motivo: string } | null>(null);
@@ -64,16 +68,30 @@ export default function VinculosTyreControl(p: { assistanceId: number }) {
     const r = await llamar(`/asistencias/${p.assistanceId}/vinculos/${rol}/candidatos`);
     setCandidatos(r.ok ? (await r.json()).candidatos ?? [] : []);
   };
+  const matriculaDe = (rol: Vinculo["rol"]) => vinculos?.find((v) => v.rol === rol)?.matricula ?? "";
+  /** La matrícula ha cambiado mientras se miraba: se recarga y no se aplica nada. */
+  const cambiada = async () => {
+    setAbierto(null); setConfirmar(null); setDescartando(null);
+    setAviso("La matrícula ha cambiado mientras la revisabas. No se ha aplicado nada: revisa el vínculo de nuevo.");
+    const r = await llamar(`/asistencias/${p.assistanceId}/vinculos`);
+    if (r.ok) setVinculos((await r.json()).vinculos);
+  };
   const vincular = async (rol: Vinculo["rol"], cand: Candidato, recordar?: { clienteId: number }) => {
-    setError("");
+    setError(""); setAviso("");
     const r = await llamar(`/asistencias/${p.assistanceId}/vinculos/${rol}`, {
-      method: "PUT", body: JSON.stringify({ tcVehiculoId: cand.tcVehiculoId, ...(recordar ? { recordar: { ...recordar, confirmar: true } } : {}) }),
+      method: "PUT", body: JSON.stringify({
+        tcVehiculoId: cand.tcVehiculoId, matricula: matriculaDe(rol),
+        ...(recordar ? { recordar: { ...recordar, confirmar: true, alcance: "flota_completa" } } : {}),
+      }),
     });
-    if (!r.ok) { setError(r.status === 403 ? "No tienes permiso para recordar esta flota." : "No se ha podido vincular."); return; }
+    if (r.status === 409 && (await r.clone().json().catch(() => null))?.error === "matricula_cambiada") { await cambiada(); return; }
+    if (!r.ok) { setError(r.status === 403 ? "No tienes permiso para autorizar esta flota." : "No se ha podido vincular."); return; }
     setVinculos((await r.json()).vinculos); setAbierto(null); setConfirmar(null);
   };
   const descartar = async (rol: Vinculo["rol"], motivo: string) => {
-    const r = await llamar(`/asistencias/${p.assistanceId}/vinculos/${rol}`, { method: "DELETE", body: JSON.stringify({ motivo }) });
+    setAviso("");
+    const r = await llamar(`/asistencias/${p.assistanceId}/vinculos/${rol}`, { method: "DELETE", body: JSON.stringify({ motivo, matricula: matriculaDe(rol) }) });
+    if (r.status === 409) { await cambiada(); return; }
     if (r.ok) { setVinculos((await r.json()).vinculos); setDescartando(null); } else setError("No se ha podido descartar.");
   };
   const recalcular = async () => {
@@ -104,6 +122,12 @@ export default function VinculosTyreControl(p: { assistanceId: number }) {
               <span className={`mt-1 inline-flex rounded-md px-2 py-0.5 text-[11px] font-black uppercase ${e.clase}`}>
                 {e.texto}{pendiente ? (v.motivo === "varias" ? " · varias coincidencias" : " · sin permiso") : ""}
               </span>
+              {v.restringido && (
+                <p className="mt-1 text-xs text-slate-400">Vinculado por oficina con una empresa de TyreControl que no puedes consultar.</p>
+              )}
+              {v.estado === "SIN_COINCIDENCIA" && (
+                <p className="mt-1 text-xs text-slate-400">No está en ninguna empresa de TyreControl autorizada para esta asistencia.</p>
+              )}
               {v.empresa && (
                 <p className="mt-1 text-slate-200">{v.empresa}{v.vehiculo ? ` · ${[v.vehiculo.tipo, v.vehiculo.marca, v.vehiculo.modelo].filter(Boolean).join(" ")}` : ""}
                   {v.permiso && <span className="text-slate-400"> · {PERMISO[v.permiso] ?? v.permiso}</span>}</p>
@@ -134,10 +158,11 @@ export default function VinculosTyreControl(p: { assistanceId: number }) {
                       <span className="min-w-0">{c.empresa} · {[c.vehiculo?.tipo, c.vehiculo?.marca, c.vehiculo?.modelo].filter(Boolean).join(" ")}
                         {!c.dentroDelAmbito && <span className="text-amber-300"> · fuera del ámbito</span>}</span>
                       <span className="flex gap-1.5">
-                        <button type="button" onClick={() => void vincular(v.rol, c)} className="rounded-md bg-emerald-500 px-2 py-1 text-xs font-black text-emerald-950">Vincular</button>
+                        <button type="button" onClick={() => void vincular(v.rol, c)} className="rounded-md bg-emerald-500 px-2 py-1 text-xs font-black text-emerald-950"
+                          title="Solo este vehículo y solo en esta asistencia">Vincular solo este vehículo</button>
                         {c.puedeRecordar && clientes.map((cl) => (
                           <button key={cl.id} type="button" onClick={() => setConfirmar({ cand: c, rol: v.rol, clienteId: cl.id! })}
-                            className="rounded-md border border-cyan-400/60 px-2 py-1 text-xs font-bold text-cyan-200">Vincular y recordar para {nombreCliente(cl)}</button>
+                            className="rounded-md border border-cyan-400/60 px-2 py-1 text-xs font-bold text-cyan-200">Autorizar la flota completa para {nombreCliente(cl)}…</button>
                         ))}
                       </span>
                     </div>
@@ -150,19 +175,24 @@ export default function VinculosTyreControl(p: { assistanceId: number }) {
       </div>
       {confirmar && (
         <div role="alertdialog" className="mt-3 rounded-lg border border-cyan-400/60 bg-slate-950 p-3">
-          <p className="font-black text-cyan-100">¿Recordar esta flota para el cliente?</p>
-          <p className="mt-1 text-xs text-slate-300">
-            A partir de ahora, los vehículos de <b>{confirmar.cand.empresa}</b> se vincularán solos en las asistencias de
-            <b> {nombreCliente(clientes.find((c) => c.id === confirmar.clienteId))}</b>.
-            Queda registrado en la auditoría y se puede revocar en Clientes de facturación → TyreControl · flotas.
-          </p>
+          <p className="font-black text-cyan-100">Vas a autorizar una FLOTA COMPLETA, no un vehículo</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-slate-300">
+            <li>Empresa de TyreControl: <b>{confirmar.cand.empresa}</b>
+              {confirmar.cand.vehiculosDeLaFlota != null && <> — <b>{confirmar.cand.vehiculosDeLaFlota} vehículo{confirmar.cand.vehiculosDeLaFlota === 1 ? "" : "s"}</b> hoy</>}.</li>
+            <li>Cliente: <b>{nombreCliente(clientes.find((c) => c.id === confirmar.clienteId))}</b>.</li>
+            <li>Desde ahora, cualquier vehículo de esa empresa se vinculará solo en las asistencias de este cliente, también los que se den de alta más adelante.</li>
+            <li>Este vehículo ({matriculaDe(confirmar.rol)}) queda vinculado ya.</li>
+            <li>Queda en la auditoría con tu nombre y se puede revocar en Clientes de facturación → TyreControl · flotas.</li>
+          </ul>
+          <p className="mt-1 text-xs text-slate-400">Si solo quieres este vehículo en esta asistencia, cancela y usa «Vincular solo este vehículo».</p>
           <div className="mt-2 flex gap-2">
             <button type="button" onClick={() => void vincular(confirmar.rol, confirmar.cand, { clienteId: confirmar.clienteId })}
-              className="rounded-md bg-cyan-400 px-3 py-1.5 text-xs font-black text-slate-900">Sí, recordar</button>
+              className="rounded-md bg-cyan-400 px-3 py-1.5 text-xs font-black text-slate-900">Sí, autorizar la flota completa</button>
             <button type="button" onClick={() => setConfirmar(null)} className="rounded-md border border-slate-600 px-3 py-1.5 text-xs font-bold">Cancelar</button>
           </div>
         </div>
       )}
+      {aviso && <p role="status" className="mt-2 text-xs text-amber-200">{aviso}</p>}
       {error && <p className="mt-2 text-xs text-red-300">{error}</p>}
     </section>
   );
