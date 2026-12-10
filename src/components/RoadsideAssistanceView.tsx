@@ -758,10 +758,13 @@ export default function RoadsideAssistanceView({
   const enviandoAltaRef = useRef(false);
   const [avisoAlta, setAvisoAlta] = useState<{ texto: string; confirmarClaveNueva?: boolean } | null>(null);
   const altaSegura = useAltaSegura<RoadsideAssistanceDraft>({
-    alRecuperar: (asistencia) => {
-      setAvisoAlta({ texto: `La asistencia #${asistencia?.id} ya estaba creada: se ha recuperado sin duplicarla. Revisa en su ficha la subcontratación y el seguimiento por WhatsApp.` });
+    alRecuperar: (asistencia, alta) => {
+      setAvisoAlta({ texto: `La asistencia #${asistencia?.id} ya estaba creada: se ha recuperado sin duplicarla. Revisa en su ficha la subcontratación.` });
       setDraft(INITIAL_DRAFT);
       onRefresh();
+      void terminarAltaRecuperada(asistencia, alta).then((extra) => {
+        if (extra) setAvisoAlta((prev) => (prev ? { ...prev, texto: prev.texto + extra } : prev));
+      });
     },
     alRestaurar: (guardado) => {
       setDraft((prev) => (JSON.stringify(prev) === JSON.stringify(INITIAL_DRAFT) ? guardado : prev));
@@ -1222,6 +1225,25 @@ export default function RoadsideAssistanceView({
     }
   }
 
+  /**
+   * Alta recuperada tras perder la respuesta, en modo legado (sin outbox): el
+   * WhatsApp de seguimiento lo manda el panel, y no llegó a mandarlo. Solo se
+   * manda si el servidor lo reserva para esta clave (una vez por alta).
+   */
+  async function terminarAltaRecuperada(
+    asistencia: { id: number; customerPhone?: unknown; avisoSeguimiento?: unknown },
+    alta: { clave: string; draft: RoadsideAssistanceDraft },
+  ): Promise<string> {
+    if (!alta.draft.sendTrackingWhatsapp || !asistencia.customerPhone || asistencia.avisoSeguimiento) return "";
+    if (!(await altaSegura.reclamarSeguimiento(alta.clave))) return "";
+    try {
+      await onSendTrackingWhatsapp(asistencia as unknown as RoadsideAssistance);
+      return " Se ha enviado el WhatsApp de seguimiento.";
+    } catch {
+      return " No se pudo enviar el WhatsApp de seguimiento: envíalo desde la ficha.";
+    }
+  }
+
   async function handleCreate(confirmarClaveNueva = false) {
     if (enviandoAltaRef.current) return;
     setLocalError("");
@@ -1250,7 +1272,8 @@ export default function RoadsideAssistanceView({
           creada = r.asistencia as unknown as RoadsideAssistance;
           if (r.recuperada) {
             onRefresh();
-            setAvisoAlta({ texto: `La asistencia #${r.asistencia?.id} se había creado aunque no llegó la respuesta: se ha recuperado sin duplicarla.` });
+            const extra = await terminarAltaRecuperada(r.asistencia, { clave: r.clave, draft: r.draft });
+            setAvisoAlta({ texto: `La asistencia #${r.asistencia?.id} se había creado aunque no llegó la respuesta: se ha recuperado sin duplicarla.${extra}` });
           }
         } else {
           // Incierta, en conflicto o rechazada: los datos se quedan en el formulario.

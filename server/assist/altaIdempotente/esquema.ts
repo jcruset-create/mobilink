@@ -24,5 +24,27 @@ export async function initAltaIdempotente(): Promise<void> {
       PRIMARY KEY (usuario, clave)
     )
   `);
+  // Columnas de la segunda revisión (recuperación, anulación, seguimiento).
+  await db.query(`
+    ALTER TABLE assist_altas_idempotentes
+      -- reservada (con o sin asistencia) | anulada (descartada por el usuario:
+      -- una petición que llegue tarde con esta clave NO crea nada).
+      ADD COLUMN IF NOT EXISTS estado TEXT NOT NULL DEFAULT 'reservada',
+      -- Lo que necesita el final del alta, para terminarla si el proceso cae.
+      ADD COLUMN IF NOT EXISTS contexto JSONB,
+      -- Pasos que solo pueden hacerse una vez (el push al operario).
+      ADD COLUMN IF NOT EXISTS pasos JSONB NOT NULL DEFAULT '{}'::jsonb,
+      -- Quién se quedó el envío del seguimiento por WhatsApp en modo legado.
+      ADD COLUMN IF NOT EXISTS "seguimientoClienteAtMs" BIGINT,
+      -- Recuperación en curso (para que dos procesos no la hagan a la vez).
+      ADD COLUMN IF NOT EXISTS "recuperandoAtMs" BIGINT,
+      ADD COLUMN IF NOT EXISTS "recuperadaAtMs" BIGINT
+  `);
   await db.query(`CREATE INDEX IF NOT EXISTS assist_altas_idempotentes_creada ON assist_altas_idempotentes ("creadaAtMs")`);
+  await db.query(`
+    CREATE INDEX IF NOT EXISTS assist_altas_idempotentes_incompletas
+      ON assist_altas_idempotentes ("creadaAtMs")
+      WHERE "completadaAtMs" IS NULL AND "asistenciaId" IS NOT NULL
+  `);
 }
+

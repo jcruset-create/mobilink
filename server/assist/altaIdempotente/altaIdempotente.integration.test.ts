@@ -14,7 +14,11 @@
  *   · se recarga y se vuelve a pulsar;
  *   · se cambian los datos después de un envío incierto;
  *   · se pasa a WhatsApp y se vuelve con la petición todavía en vuelo;
- *   · una clave de más de 24 h.
+ *   · una clave de más de 24 h;
+ *   · el proceso cae entre el COMMIT y el final del alta;
+ *   · se descarta un alta incierta con la petición todavía en vuelo;
+ *   · se cierra sesión con un alta incierta;
+ *   · las combinaciones de interruptores A1 (avisos) y A2 (alta idempotente).
  *
  * La regla que se comprueba en todos: NUNCA una segunda asistencia.
  *
@@ -28,8 +32,8 @@ import express from "express";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
-  crearAsistenciaSegura, leerPendiente, olvidarTodasLasPendientes, revisarPendiente,
-  type Almacen, type ConsultaClave, type Dependencias,
+  crearAsistenciaSegura, descartarPendiente, leerPendiente, revisarPendiente,
+  type Almacen, type ConsultaAnular, type ConsultaClave, type Dependencias,
 } from "../../../src/modules/altaSegura.ts";
 
 const RUN = process.env.RUN_DB_TESTS === "1" && !!process.env.DATABASE_URL;
@@ -48,7 +52,23 @@ let servidor: Server;
 let base = "";
 let pushes = 0;
 /** Qué hacer con la próxima petición de alta: retrasar, cortar después de crear… */
-let trampa: { retrasoMs?: number; cortarTrasCrear?: boolean } = {};
+let trampa: { retrasoMs?: number; cortarTrasCrear?: boolean; retrasoAntesMs?: number; caerTrasCommit?: boolean } = {};
+
+/**
+ * El final del alta, como `completarAltaAsistencia` de index.ts: la línea del
+ * historial (repetible) y el push (una vez).
+ */
+async function completarPrueba(
+  a: any, _ctx: unknown, modo: { recuperacion: boolean; pasoUnaVez: (paso: string) => Promise<boolean> },
+): Promise<void> {
+  await db.query(
+    `INSERT INTO roadside_assistance_events ("assistanceId", status, note, "createdBy", "createdAtMs")
+     SELECT $1, 'pendiente', 'Asistencia creada desde oficina', 'prueba', $2
+      WHERE NOT EXISTS (SELECT 1 FROM roadside_assistance_events WHERE "assistanceId" = $1 AND note = 'Asistencia creada desde oficina')`,
+    [a.id, Date.now()],
+  );
+  if (await modo.pasoUnaVez("push")) pushes++;
+}
 
 function montarApp() {
   const app = express();
@@ -63,9 +83,10 @@ function montarApp() {
   app.post("/alta", async (req, res) => {
     const t = trampa;
     trampa = {};
+    if (t.retrasoAntesMs) await new Promise((r) => setTimeout(r, t.retrasoAntesMs));
     const body = req.body ?? {};
     const peticionIdem = modulo.altaIdempotenteActiva()
-      ? { clave: req.get("idempotency-key"), cuerpo: body, identidad: await identidad(req) }
+      ? { clave: req.get("idempotency-key"), cuerpo: body, identidad: await identidad(req), contexto: { prueba: true } }
       : null;
     const alta = await modulo.altaIdempotente(
       peticionIdem,
@@ -77,14 +98,12 @@ function montarApp() {
       ),
     );
     if (alta.tipo === "repetida") return res.json({ ...alta.fila, altaRepetida: true });
-    if (alta.tipo === "conflicto") return res.status(409).json({ error: alta.mensaje, codigo: "ALTA_YA_CREADA_CON_OTROS_DATOS", asistenciaId: alta.asistenciaId });
+    if (alta.tipo === "conflicto") return res.status(409).json({ error: alta.mensaje, codigo: alta.codigo, asistenciaId: alta.asistenciaId });
     const a = alta.resultado.rows[0];
+    // El proceso «muere» justo después del COMMIT: ni historial, ni push, ni marca.
+    if (t.caerTrasCommit) { req.socket.destroy(); return; }
     // Los efectos de después del INSERT, como en index.ts.
-    await db.query(
-      `INSERT INTO roadside_assistance_events ("assistanceId", status, note, "createdBy", "createdAtMs") VALUES ($1, 'pendiente', 'Asistencia creada desde oficina', 'prueba', $2)`,
-      [a.id, Date.now()],
-    );
-    pushes++;
+    await completarPrueba(a, null, { recuperacion: false, pasoUnaVez: (paso) => modulo.pasoDeAltaUnaVez(peticionIdem, paso) });
     await modulo.marcarAltaCompletada(peticionIdem);
     if (t.retrasoMs) await new Promise((r) => setTimeout(r, t.retrasoMs));
     if (t.cortarTrasCrear) { req.socket.destroy(); return; }
@@ -95,6 +114,7 @@ function montarApp() {
     proteger: (_req, _res, next) => next(),
     identidad,
     normalizar: (f) => f,
+    limitePorMinuto: 10_000,
   }));
   return app;
 }
@@ -116,7 +136,9 @@ type Draft = { customerName: string; customerPhone: string; plate: string; sendT
 
 const clavesEnviadas: string[] = [];
 
-function navegador(almacen: Almacen, usuario = "u-ana", opts: { timeoutMs?: number; sinRed?: boolean; taller?: string } = {}): Dependencias<Draft> {
+function navegador(
+  almacen: Almacen, usuario = "u-ana", opts: { timeoutMs?: number; sinRed?: boolean; taller?: string; retencionMs?: number } = {},
+): Dependencias<Draft> & { anular: (clave: string) => Promise<ConsultaAnular>; reclamar: (clave: string) => Promise<boolean> } {
   const cab = (extra: Record<string, string> = {}) => ({
     "content-type": "application/json", "x-usuario-prueba": usuario,
     ...(opts.taller ? { "x-taller-prueba": opts.taller } : {}), ...extra,
@@ -136,6 +158,7 @@ function navegador(almacen: Almacen, usuario = "u-ana", opts: { timeoutMs?: numb
         clearTimeout(t);
       }
     },
+    retencionMs: opts.retencionMs ?? 30 * 86_400_000,
     consultar: async (clave): Promise<ConsultaClave> => {
       try {
         const r = await fetch(`${base}/api/assist/alta-idempotente/clave/${clave}`, { headers: cab() });
@@ -145,6 +168,17 @@ function navegador(almacen: Almacen, usuario = "u-ana", opts: { timeoutMs?: numb
       } catch {
         return { estado: "sin_conexion" };
       }
+    },
+    anular: async (clave): Promise<ConsultaAnular> => {
+      if (opts.sinRed) return { estado: "sin_conexion" };
+      const r = await fetch(`${base}/api/assist/alta-idempotente/clave/${clave}/anular`, { method: "POST", headers: cab() });
+      if (!r.ok) return { estado: "sin_conexion" };
+      const j = (await r.json()) as any;
+      return j.estado === "creada" ? { estado: "creada", asistencia: j.asistencia } : { estado: "anulada" };
+    },
+    reclamar: async (clave) => {
+      const r = await fetch(`${base}/api/assist/alta-idempotente/clave/${clave}/seguimiento`, { method: "POST", headers: cab() });
+      return r.ok && ((await r.json()) as any).enviar === true;
     },
   };
 }
@@ -180,6 +214,7 @@ describe.skipIf(!RUN)("Alta idempotente (A2) de punta a punta", () => {
     modulo = await import("./index.ts");
     avisos = await import("../notificaciones/esquema.ts");
     await modulo.initAltaIdempotente();
+    modulo.registrarCompletarAlta(completarPrueba as any);
     await avisos.initNotificacionesAssist();
     servidor = montarApp().listen(0);
     await new Promise((r) => servidor.once("listening", r));
@@ -195,6 +230,7 @@ describe.skipIf(!RUN)("Alta idempotente (A2) de punta a punta", () => {
   });
 
   afterAll(async () => {
+    modulo?.registrarCompletarAlta(null);
     await new Promise((r) => servidor?.close(r));
     for (const k of VARIABLES) {
       if (antes[k] === undefined) delete process.env[k];
@@ -342,18 +378,39 @@ describe.skipIf(!RUN)("Alta idempotente (A2) de punta a punta", () => {
     expect(((await (await ver("u-otro", "2")).json()) as any).asistencia.id).toBe(b.id);
   });
 
-  it("borrador con clave de más de 24 h: no se envía sin confirmar; confirmado, va con clave nueva", async () => {
+  it("borrador de más de 24 h pero dentro de la retención del servidor: «no consta» es fiable y sigue con la MISMA clave", async () => {
     const almacen = almacenNuevo();
     const ahora = Date.now();
     await crearAsistenciaSegura(borrador("VIEJA"), { ...navegador(almacen, "u-ana", { sinRed: true }), ahora: () => ahora - 30 * 3_600_000 });
-    const n = clavesEnviadas.length;
     const r = await crearAsistenciaSegura(borrador("VIEJA"), navegador(almacen));
+    expect(r.tipo).toBe("creada");
+    expect(new Set(clavesEnviadas).size).toBe(1);
+    expect(await asistenciasDe("VIEJA")).toBe(1);
+  });
+
+  it("borrador más antiguo que la retención del servidor: no se envía sin confirmar; confirmado, va con clave nueva", async () => {
+    const almacen = almacenNuevo();
+    const ahora = Date.now();
+    await crearAsistenciaSegura(borrador("MUYVIEJA"), { ...navegador(almacen, "u-ana", { sinRed: true }), ahora: () => ahora - 40 * 86_400_000 });
+    const n = clavesEnviadas.length;
+    const r = await crearAsistenciaSegura(borrador("MUYVIEJA"), navegador(almacen));
     expect(r.tipo).toBe("clave_caducada");
     expect(clavesEnviadas.length).toBe(n);
-    const ok = await crearAsistenciaSegura(borrador("VIEJA"), navegador(almacen), { confirmarClaveNueva: true });
+    // Los datos siguen guardados: no se pierde nada por antiguo.
+    expect(leerPendiente<Draft>(almacen, "u-ana")?.draft.plate).toBe("MUYVIEJA");
+    const ok = await crearAsistenciaSegura(borrador("MUYVIEJA"), navegador(almacen), { confirmarClaveNueva: true });
     expect(ok.tipo).toBe("creada");
     expect(clavesEnviadas.at(-1)).not.toBe(clavesEnviadas[0]);
-    expect(await asistenciasDe("VIEJA")).toBe(1);
+    expect(await asistenciasDe("MUYVIEJA")).toBe(1);
+  });
+
+  it("sin conexión, un borrador antiguo no se da por caducado: sigue incierto y con sus datos", async () => {
+    const almacen = almacenNuevo();
+    const ahora = Date.now();
+    await crearAsistenciaSegura(borrador("VIEJASINRED"), { ...navegador(almacen, "u-ana", { sinRed: true }), ahora: () => ahora - 40 * 86_400_000 });
+    const nav = { ...navegador(almacen), consultar: async () => ({ estado: "sin_conexion" }) as ConsultaClave };
+    expect((await crearAsistenciaSegura(borrador("VIEJASINRED"), nav)).tipo).toBe("incierta");
+    expect(leerPendiente(almacen, "u-ana")).not.toBeNull();
   });
 
   it("un rechazo del servidor (4xx) no deja nada pendiente", async () => {
@@ -364,13 +421,163 @@ describe.skipIf(!RUN)("Alta idempotente (A2) de punta a punta", () => {
     expect(leerPendiente(almacen, "u-ana")).toBeNull();
   });
 
-  it("al cerrar sesión se borran los borradores pendientes de todos los usuarios del dispositivo", async () => {
+  it("cerrar sesión no borra un alta incierta: al volver a entrar el mismo usuario, se recupera", async () => {
     const almacen = almacenNuevo();
-    await crearAsistenciaSegura(borrador("SESION"), navegador(almacen, "u-ana", { sinRed: true }));
-    await crearAsistenciaSegura(borrador("SESION"), navegador(almacen, "u-otro", { sinRed: true }));
-    almacen.setItem("otra-cosa", "x");
-    olvidarTodasLasPendientes(almacen);
-    expect(almacen.claves()).toEqual(["otra-cosa"]);
+    trampa = { cortarTrasCrear: true };
+    const nav1 = { ...navegador(almacen), consultar: async () => ({ estado: "sin_conexion" }) as ConsultaClave };
+    expect((await crearAsistenciaSegura(borrador("SESION"), nav1)).tipo).toBe("incierta");
+    // Cierre de sesión: el panel ya no borra nada. Otro usuario en el mismo
+    // dispositivo no ve lo de Ana.
+    expect((await revisarPendiente(navegador(almacen, "u-otro"))).tipo).toBe("nada");
+    // Ana vuelve a entrar.
+    const r = await revisarPendiente(navegador(almacen));
+    expect(r.tipo).toBe("creada");
+    expect(await asistenciasDe("SESION")).toBe(1);
+  });
+
+  /* ── Descartar sin duplicar ────────────────────────────────────────── */
+
+  it("descartar con la petición original todavía en vuelo: la clave queda anulada y la petición tardía NO crea nada", async () => {
+    const almacen = almacenNuevo();
+    const nav = navegador(almacen);
+    trampa = { retrasoAntesMs: 2_500 };
+    // Safari no espera: corta a los 100 ms y no puede consultar.
+    const envio = crearAsistenciaSegura(borrador("DESCARTE"), {
+      ...navegador(almacen, "u-ana", { timeoutMs: 100 }), consultar: async () => ({ estado: "sin_conexion" }) as ConsultaClave,
+    });
+    expect((await envio).tipo).toBe("incierta");
+    const d = await descartarPendiente<Draft>({ almacen, usuario: "u-ana", anular: nav.anular });
+    expect(d.tipo).toBe("descartada");
+    expect(leerPendiente(almacen, "u-ana")).toBeNull();
+    // La petición original llega ahora al servidor: encuentra la clave anulada.
+    await new Promise((r) => setTimeout(r, 2_500));
+    expect(await asistenciasDe("DESCARTE")).toBe(0);
+    // Crear de nuevo va con otra clave y crea UNA.
+    expect((await crearAsistenciaSegura(borrador("DESCARTE"), nav)).tipo).toBe("creada");
+    expect(await asistenciasDe("DESCARTE")).toBe(1);
+  });
+
+  it("descartar un alta que sí se creó: no se descarta, se recupera", async () => {
+    const almacen = almacenNuevo();
+    trampa = { cortarTrasCrear: true };
+    const nav1 = { ...navegador(almacen), consultar: async () => ({ estado: "sin_conexion" }) as ConsultaClave };
+    await crearAsistenciaSegura(borrador("DESCREADA"), nav1);
+    const d = await descartarPendiente<Draft>({ almacen, usuario: "u-ana", anular: navegador(almacen).anular });
+    expect(d.tipo).toBe("creada");
+    expect(await asistenciasDe("DESCREADA")).toBe(1);
+  });
+
+  it("descartar sin conexión: no se descarta nada y los datos se quedan", async () => {
+    const almacen = almacenNuevo();
+    await crearAsistenciaSegura(borrador("DESSINRED"), navegador(almacen, "u-ana", { sinRed: true }));
+    const d = await descartarPendiente<Draft>({ almacen, usuario: "u-ana", anular: navegador(almacen, "u-ana", { sinRed: true }).anular });
+    expect(d.tipo).toBe("sin_conexion");
+    expect(leerPendiente<Draft>(almacen, "u-ana")?.draft.plate).toBe("DESSINRED");
+  });
+
+  it("la anulación es del usuario y ámbito que usaron la clave", async () => {
+    const clave = `clave-anular-ajena-${MARCA}`;
+    const post = (u: string, t: string) => fetch(`${base}/api/assist/alta-idempotente/clave/${clave}/anular`, {
+      method: "POST", headers: { "x-usuario-prueba": u, "x-taller-prueba": t },
+    });
+    await fetch(`${base}/alta`, {
+      method: "POST", headers: { "content-type": "application/json", "x-usuario-prueba": "u-ana", "x-taller-prueba": "1", "idempotency-key": clave },
+      body: JSON.stringify(borrador("ANULAJENA")),
+    });
+    expect((await post("u-ana", "9")).status).toBe(404);
+    expect(((await (await post("u-ana", "1")).json()) as any).estado).toBe("creada");
+  });
+
+  /* ── Caída entre el COMMIT y el final del alta ─────────────────────── */
+
+  it("el proceso cae tras el COMMIT: la recuperación termina el alta (historial y push) una sola vez", async () => {
+    const clave = `clave-caida-${MARCA}`;
+    trampa = { caerTrasCommit: true };
+    await fetch(`${base}/alta`, {
+      method: "POST", headers: { "content-type": "application/json", "x-usuario-prueba": "u-ana", "idempotency-key": clave },
+      body: JSON.stringify(borrador("CAIDA")),
+    }).catch(() => null);
+    expect(await asistenciasDe("CAIDA")).toBe(1);
+    expect(await eventosDeCreacion("CAIDA")).toBe(0);
+    expect(pushes).toBe(0);
+    // Lo que dejaron otras pruebas no cuenta aquí.
+    await db.query(`UPDATE assist_altas_idempotentes SET "completadaAtMs" = 0 WHERE clave <> $1 AND "completadaAtMs" IS NULL`, [clave]);
+    // Antes de 2 minutos no se toca: la petición original podría seguir.
+    expect(await modulo.recuperarAltasIncompletas(Date.now())).toBe(0);
+    // Pasados, la recuperación la termina.
+    expect(await modulo.recuperarAltasIncompletas(Date.now() + 3 * 60_000)).toBeGreaterThanOrEqual(1);
+    expect(await eventosDeCreacion("CAIDA")).toBe(1);
+    expect(pushes).toBe(1);
+    // Y no se repite.
+    await modulo.recuperarAltasIncompletas(Date.now() + 20 * 60_000);
+    expect(await eventosDeCreacion("CAIDA")).toBe(1);
+    expect(pushes).toBe(1);
+    const fila = await db.query(`SELECT "completadaAtMs", "recuperadaAtMs" FROM assist_altas_idempotentes WHERE clave = $1`, [clave]);
+    expect(fila.rows[0].recuperadaAtMs).not.toBeNull();
+  });
+
+  it("si la petición original termina a la vez que la recuperación, el push sale una vez", async () => {
+    const clave = `clave-carrera-${MARCA}`;
+    trampa = { caerTrasCommit: true };
+    const cuerpo = borrador("CARRERA");
+    await fetch(`${base}/alta`, {
+      method: "POST", headers: { "content-type": "application/json", "x-usuario-prueba": "u-ana", "idempotency-key": clave },
+      body: JSON.stringify(cuerpo),
+    }).catch(() => null);
+    const a = (await db.query(`SELECT * FROM roadside_assistances WHERE plate = $1`, [`${MARCA}-CARRERA`])).rows[0];
+    const peticion = { clave, cuerpo, identidad: { usuario: "usuario:u-ana", ambito: "sin_taller" } };
+    await db.query(`UPDATE assist_altas_idempotentes SET "completadaAtMs" = 0 WHERE clave <> $1 AND "completadaAtMs" IS NULL`, [clave]);
+    await Promise.all([
+      completarPrueba(a, null, { recuperacion: false, pasoUnaVez: (p) => modulo.pasoDeAltaUnaVez(peticion, p) }),
+      modulo.recuperarAltasIncompletas(Date.now() + 3 * 60_000),
+    ]);
+    expect(pushes).toBe(1);
+    expect(await eventosDeCreacion("CARRERA")).toBe(1);
+  });
+
+  /* ── Interruptores A1 × A2 ──────────────────────────────────────────── */
+
+  it("A1 legado + A2: el seguimiento lo manda el panel UNA vez aunque el alta se recupere o se repita", async () => {
+    delete process.env.ASSIST_WHATSAPP_MODO;
+    const almacen = almacenNuevo();
+    const nav = navegador(almacen);
+    trampa = { cortarTrasCrear: true };
+    const r = await crearAsistenciaSegura(borrador("LEGADO", { sendTrackingWhatsapp: true }), nav);
+    expect(r).toMatchObject({ tipo: "creada", recuperada: true });
+    const clave = (r as any).clave;
+    // Sin outbox no se encola nada en el servidor.
+    const id = (r as any).asistencia.id;
+    expect((await db.query(`SELECT count(*)::int n FROM assist_notificaciones WHERE "asistenciaId" = $1`, [id])).rows[0].n).toBe(0);
+    // El panel reclama el envío: sí la primera vez, no las siguientes (otra pestaña, reintento).
+    expect(await nav.reclamar(clave)).toBe(true);
+    expect(await nav.reclamar(clave)).toBe(false);
+    expect(await navegador(almacenNuevo(), "u-otro").reclamar(clave)).toBe(false);
+  });
+
+  it("A1 simulado + A2: el seguimiento lo encola el servidor en el alta y el panel no lo reclama", async () => {
+    const almacen = almacenNuevo();
+    const nav = navegador(almacen);
+    const r = await crearAsistenciaSegura(borrador("OUTBOX", { sendTrackingWhatsapp: true }), nav);
+    const id = (r as any).asistencia.id;
+    // Repetir con la misma clave no encola otro.
+    await fetch(`${base}/alta`, {
+      method: "POST", headers: { "content-type": "application/json", "x-usuario-prueba": "u-ana", "idempotency-key": (r as any).clave },
+      body: JSON.stringify(borrador("OUTBOX", { sendTrackingWhatsapp: true })),
+    });
+    expect((await db.query(`SELECT count(*)::int n FROM assist_notificaciones WHERE "asistenciaId" = $1`, [id])).rows[0].n).toBe(1);
+    expect(await nav.reclamar((r as any).clave)).toBe(false);
+  });
+
+  it("A1 simulado sin A2: el alta de siempre con su aviso; la cabecera se ignora", async () => {
+    process.env.ASSIST_ALTA_IDEMPOTENTE = "0";
+    const pedir = () => fetch(`${base}/alta`, {
+      method: "POST", headers: { "content-type": "application/json", "x-usuario-prueba": "u-ana", "idempotency-key": `clave-sin-a2-${MARCA}` },
+      body: JSON.stringify(borrador("SINA2", { sendTrackingWhatsapp: true })),
+    }).then((r) => r.json() as Promise<any>);
+    const a = await pedir();
+    expect(a.altaRepetida).toBeUndefined();
+    expect((await db.query(`SELECT count(*)::int n FROM assist_notificaciones WHERE "asistenciaId" = $1`, [a.id])).rows[0].n).toBe(1);
+    expect(pushes).toBe(1);
   });
 
   it("apagada: la cabecera se ignora (como hoy) y la recuperación responde «apagada»", async () => {

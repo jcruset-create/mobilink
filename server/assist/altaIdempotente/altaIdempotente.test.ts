@@ -77,6 +77,12 @@ function alta(): string {
   return CODIGO.slice(i, fin);
 }
 
+function completar(): string {
+  const i = CODIGO.indexOf("async function completarAltaAsistencia(");
+  expect(i).toBeGreaterThan(-1);
+  return CODIGO.slice(i, CODIGO.indexOf('app.post("/api/roadside-assistances"', i));
+}
+
 describe("cableado del alta idempotente en index.ts", () => {
   it("apagada no se lee la cabecera: la petición idempotente es null", () => {
     expect(alta()).toMatch(/const peticionIdem = altaIdempotenteActiva\(\)\s*\?[\s\S]*?:\s*null;/);
@@ -88,23 +94,33 @@ describe("cableado del alta idempotente en index.ts", () => {
     const conflicto = a.indexOf('if (alta.tipo === "conflicto")');
     expect(repetida).toBeGreaterThan(-1);
     expect(conflicto).toBeGreaterThan(-1);
-    for (const efecto of ["tallerAlCrear(", "registrarEventoAsistencia(", "sendFcmNotification(", "INSERT INTO roadside_assistance_events", "syncTechRoadsideOccupation(", "upsertBackoffice("]) {
-      const i = a.indexOf(efecto);
-      expect(i, efecto).toBeGreaterThan(repetida);
-      expect(i, efecto).toBeGreaterThan(conflicto);
+    // Los efectos están todos en completarAltaAsistencia, que se llama después.
+    const llamada = a.indexOf("await completarAltaAsistencia(assistance, contextoAlta");
+    expect(llamada).toBeGreaterThan(repetida);
+    expect(llamada).toBeGreaterThan(conflicto);
+    for (const efecto of ['"tallerId" = $2', "registrarEventoAsistencia(", "sendFcmNotification(", "INSERT INTO roadside_assistance_events", "syncTechRoadsideOccupation(", "upsertBackoffice("]) {
+      expect(a.includes(efecto) ? a.indexOf(efecto) : Infinity, `${efecto} fuera de completarAltaAsistencia`).toBeGreaterThan(llamada);
+      expect(completar(), efecto).toContain(efecto);
     }
   });
 
   it("se conserva el taller de quien crea (cambio reciente de main) en el alta nueva", () => {
-    const a = alta();
-    expect(a).toContain("const tallerDelCreador = tallerAlCrear(await getAssistPanelUser(req));");
-    expect(a).toMatch(/"tallerOrigen" = 'alta_usuario'/);
+    expect(alta()).toContain("tallerDelCreador: tallerAlCrear(usuarioDelPanel)");
+    expect(completar()).toMatch(/"tallerOrigen" = 'alta_usuario' WHERE id = \$1 AND "tallerId" IS NULL/);
   });
 
-  it("la marca de alta completada va justo antes de responder", () => {
+  it("al repetir el final (recuperación) nada se duplica: historial con NOT EXISTS, push una vez, Back Office solo si no hay", () => {
+    const c = completar();
+    expect(c).toMatch(/INSERT INTO roadside_assistance_events[\s\S]*?WHERE NOT EXISTS/);
+    expect(c).toContain('await modo.pasoUnaVez("push")');
+    expect(c).toContain("SELECT 1 FROM roadside_backoffice");
+    expect(CODIGO).toContain("registrarCompletarAlta(completarAltaAsistencia);");
+  });
+
+  it("la marca de alta completada va justo después del final del alta y antes de responder", () => {
     const a = alta();
     const marca = a.indexOf("await marcarAltaCompletada(peticionIdem);");
-    expect(marca).toBeGreaterThan(a.indexOf("syncTechRoadsideOccupation("));
+    expect(marca).toBeGreaterThan(a.indexOf("await completarAltaAsistencia(assistance, contextoAlta"));
     expect(marca).toBeLessThan(a.indexOf("res.json(assistance);"));
   });
 

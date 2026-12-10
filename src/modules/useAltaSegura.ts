@@ -9,26 +9,33 @@
  * pierde el hilo: al abrir el formulario (tras recargar o reabrir Safari) y al
  * volver a la pestaña (de WhatsApp a Safari). Si había un alta a medias:
  *
- *   · si ya se creó, la recupera (`alRecuperar`);
+ *   · si ya se creó, la recupera (`alRecuperar`, con la clave y el borrador
+ *     para terminar lo que faltara, como el seguimiento en modo legado);
  *   · si no consta, devuelve su borrador para restaurarlo (`alRestaurar`).
+ *
+ * Al cerrar sesión no se borra nada: un alta incierta solo desaparece cuando
+ * su resultado es seguro (ver `altaSegura.ts`).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  almacenDelNavegador, crearAsistenciaSegura, leerPendiente, olvidarPendiente, revisarPendiente, usuarioDeToken,
-  type Almacen, type AsistenciaCreada, type ResultadoAltaSegura,
+  almacenDelNavegador, crearAsistenciaSegura, descartarPendiente, revisarPendiente, usuarioDeToken,
+  type Almacen, type AsistenciaCreada, type ConsultaAnular, type ResultadoAltaSegura,
 } from "./altaSegura";
-import { altaSeguraActivaEnServidor, consultarAltaPorClave, ErrorAltaHttp } from "./roadsideAssistanceApi";
+import {
+  anularAltaPorClave, consultarAltaPorClave, ErrorAltaHttp, estadoAltaSeguraEnServidor, reclamarSeguimientoDeAlta,
+} from "./roadsideAssistanceApi";
 import { tokenSesionActual } from "./sesionToken";
 
 const ALMACEN_VACIO: Almacen = { getItem: () => null, setItem: () => {}, removeItem: () => {}, claves: () => [] };
 
 export function useAltaSegura<D>(opts: {
-  alRecuperar: (asistencia: AsistenciaCreada) => void;
+  alRecuperar: (asistencia: AsistenciaCreada, alta: { clave: string; draft: D }) => void;
   alRestaurar: (draft: D) => void;
 }) {
   const [activa, setActiva] = useState(false);
+  const [retencionMs, setRetencionMs] = useState<number | null>(null);
   const [pendiente, setPendiente] = useState(false);
   const almacen = useMemo(() => almacenDelNavegador() ?? ALMACEN_VACIO, []);
   const usuario = usuarioDeToken(tokenSesionActual());
@@ -39,7 +46,11 @@ export function useAltaSegura<D>(opts: {
 
   useEffect(() => {
     let vivo = true;
-    void altaSeguraActivaEnServidor().then((a) => { if (vivo) setActiva(a); });
+    void estadoAltaSeguraEnServidor().then((e) => {
+      if (!vivo) return;
+      setActiva(e.activa);
+      setRetencionMs(e.retencionMs);
+    });
     return () => { vivo = false; };
   }, []);
 
@@ -47,7 +58,7 @@ export function useAltaSegura<D>(opts: {
     const r = await revisarPendiente<D>({ almacen, usuario, consultar: consultarAltaPorClave });
     if (r.tipo === "creada") {
       setPendiente(false);
-      opcionesRef.current.alRecuperar(r.asistencia);
+      opcionesRef.current.alRecuperar(r.asistencia, { clave: r.clave, draft: r.draft });
     } else if (r.tipo === "pendiente") {
       setPendiente(true);
       opcionesRef.current.alRestaurar(r.pendiente.draft);
@@ -75,12 +86,13 @@ export function useAltaSegura<D>(opts: {
       draft: D,
       enviar: (draft: D, clave: string) => Promise<unknown>,
       opciones: { confirmarClaveNueva?: boolean } = {}
-    ): Promise<ResultadoAltaSegura> => {
+    ): Promise<ResultadoAltaSegura<D>> => {
       const r = await crearAsistenciaSegura<D>(
         draft,
         {
           almacen,
           usuario,
+          retencionMs,
           consultar: consultarAltaPorClave,
           enviar: async (d, clave) => {
             try {
@@ -96,27 +108,35 @@ export function useAltaSegura<D>(opts: {
       setPendiente(r.tipo === "incierta" || r.tipo === "clave_caducada");
       return r;
     },
-    [almacen, usuario]
+    [almacen, usuario, retencionMs]
   );
 
-  /** Descartar el alta pendiente: solo si el servidor confirma que no consta. */
+  /**
+   * Descartar el alta pendiente: el servidor anula la clave, así que si la
+   * petición original llega tarde no crea nada. Si ya se creó, se recupera.
+   */
   const descartar = useCallback(async (): Promise<{ ok: boolean; mensaje: string }> => {
-    const p = leerPendiente<D>(almacen, usuario);
-    if (!p) { setPendiente(false); return { ok: true, mensaje: "No había ningún alta pendiente." }; }
-    const c = await consultarAltaPorClave(p.clave);
-    if (c.estado === "creada") {
-      olvidarPendiente(almacen, usuario);
+    const r = await descartarPendiente<D>({
+      almacen, usuario,
+      anular: (clave) => anularAltaPorClave(clave) as Promise<ConsultaAnular>,
+    });
+    if (r.tipo === "creada") {
       setPendiente(false);
-      opcionesRef.current.alRecuperar(c.asistencia);
-      return { ok: false, mensaje: `No se descarta: la asistencia sí se creó (#${c.asistencia?.id}).` };
+      opcionesRef.current.alRecuperar(r.asistencia, { clave: r.clave, draft: r.draft });
+      return { ok: false, mensaje: `No se descarta: la asistencia sí se creó (#${r.asistencia?.id}).` };
     }
-    if (c.estado === "sin_conexion") {
-      return { ok: false, mensaje: "Sin conexión no se puede comprobar si se creó. Inténtalo con cobertura." };
+    if (r.tipo === "sin_conexion") {
+      return { ok: false, mensaje: "Sin conexión no se puede descartar con seguridad. Tus datos siguen aquí; inténtalo con cobertura." };
     }
-    olvidarPendiente(almacen, usuario);
     setPendiente(false);
-    return { ok: true, mensaje: "Alta pendiente descartada." };
+    return { ok: true, mensaje: r.tipo === "nada" ? "No había ningún alta pendiente." : "Alta pendiente descartada." };
   }, [almacen, usuario]);
 
-  return { activa, pendiente, crear, descartar };
+  /**
+   * Modo legado: tras recuperar un alta cuya respuesta se perdió, ¿mando yo el
+   * seguimiento? Solo si el servidor me lo reserva (una vez por clave).
+   */
+  const reclamarSeguimiento = useCallback((clave: string) => reclamarSeguimientoDeAlta(clave), []);
+
+  return { activa, pendiente, crear, descartar, reclamarSeguimiento };
 }

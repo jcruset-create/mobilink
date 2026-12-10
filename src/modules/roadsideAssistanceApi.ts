@@ -410,9 +410,9 @@ export async function deleteRoadsideOperatorCodeInBackend(techName: string) {
 /** El servidor contestó al alta con un error: lleva el código y el cuerpo. */
 export class ErrorAltaHttp extends Error {
   status: number;
-  cuerpo: any;
-  constructor(status: number, cuerpo: any) {
-    super(cuerpo?.error || "No se pudo crear la asistencia.");
+  cuerpo: Record<string, unknown> | null;
+  constructor(status: number, cuerpo: Record<string, unknown> | null) {
+    super(typeof cuerpo?.error === "string" && cuerpo.error ? cuerpo.error : "No se pudo crear la asistencia.");
     this.status = status;
     this.cuerpo = cuerpo;
   }
@@ -449,11 +449,64 @@ export async function createRoadsideAssistanceInBackend(
 }
 
 /** ¿Está activa el alta segura en el servidor? `false` si no contesta o está apagada. */
-export async function altaSeguraActivaEnServidor(): Promise<boolean> {
+/** ¿Tiene el servidor activa el alta idempotente? Y cuánto guarda las claves. */
+export async function estadoAltaSeguraEnServidor(): Promise<{ activa: boolean; retencionMs: number | null }> {
   try {
     const r = await fetchWithTimeout(`${API_BASE}/api/assist/alta-idempotente/estado`, { headers: getAdminHeaders() });
+    if (!r.ok) return { activa: false, retencionMs: null };
+    const j = await r.json();
+    const ret = Number(j?.retencionMs);
+    return { activa: j?.activa === true, retencionMs: Number.isFinite(ret) && ret > 0 ? ret : null };
+  } catch {
+    return { activa: false, retencionMs: null };
+  }
+}
+
+/**
+ * Descartar un alta de resultado incierto: el servidor reserva la clave como
+ * anulada, de modo que si la petición original llega tarde no crea nada. Si
+ * ya se creó, devuelve la asistencia.
+ */
+export async function anularAltaPorClave(
+  clave: string
+): Promise<
+  | { estado: "anulada" }
+  | { estado: "creada"; asistencia: RoadsideAssistance }
+  | { estado: "apagada" }
+  | { estado: "sin_conexion" }
+> {
+  try {
+    const r = await fetchWithTimeout(
+      `${API_BASE}/api/assist/alta-idempotente/clave/${encodeURIComponent(clave)}/anular`,
+      { method: "POST", headers: getAdminHeaders() },
+      10_000
+    );
+    if (r.ok) {
+      const j = await r.json();
+      return j?.estado === "creada" ? { estado: "creada", asistencia: j.asistencia } : { estado: "anulada" };
+    }
+    const cuerpo = await r.json().catch(() => null);
+    if (r.status === 404 && cuerpo?.codigo === "IDEMPOTENCIA_APAGADA") return { estado: "apagada" };
+    return { estado: "sin_conexion" };
+  } catch {
+    return { estado: "sin_conexion" };
+  }
+}
+
+/**
+ * Modo legado: ¿mando yo el WhatsApp de seguimiento de esta alta? El servidor
+ * contesta que sí solo una vez por clave, aunque el alta se repita o se
+ * recupere. Ante cualquier duda, no (y la ficha permite mandarlo a mano).
+ */
+export async function reclamarSeguimientoDeAlta(clave: string): Promise<boolean> {
+  try {
+    const r = await fetchWithTimeout(
+      `${API_BASE}/api/assist/alta-idempotente/clave/${encodeURIComponent(clave)}/seguimiento`,
+      { method: "POST", headers: getAdminHeaders() },
+      10_000
+    );
     if (!r.ok) return false;
-    return (await r.json())?.activa === true;
+    return (await r.json())?.enviar === true;
   } catch {
     return false;
   }

@@ -21,9 +21,13 @@
  *   5. Los datos del formulario no se pierden nunca mientras el resultado sea
  *      incierto: quedan en el borrador pendiente.
  *
- * Privacidad: lo guardado es por usuario (la clave de almacenamiento lleva su
- * id), se borra al confirmarse el alta y al cerrar la sesión. Una clave de más
- * de 24 h no se reutiliza sin preguntar: el servidor las olvida a las 48 h.
+ * Lo guardado es por usuario (la clave de almacenamiento lleva su id) y solo
+ * se borra cuando el resultado es SEGURO: creada, rechazada por el servidor o
+ * descartada con la clave anulada en el servidor. Un alta incierta no se
+ * pierde nunca sola: ni al cerrar sesión (vuelve a aparecer al entrar el mismo
+ * usuario) ni con el tiempo. Mientras el servidor guarda la clave (30 días por
+ * defecto, lo dice `/estado`), «no consta» es fiable y se reintenta con la
+ * MISMA clave; pasado ese plazo se pide confirmación antes de crearla.
  *
  * Todo el módulo recibe sus dependencias (almacén, red, reloj) para poder
  * probar los casos del iPhone sin navegador (`altaSegura.test.ts`).
@@ -55,6 +59,12 @@ export type AsistenciaCreada = { id: number; altaRepetida?: boolean } & Record<s
 
 export type RespuestaAlta = { status: number; cuerpo: Record<string, unknown> | null };
 
+export type ConsultaAnular =
+  | { estado: "anulada" }
+  | { estado: "creada"; asistencia: AsistenciaCreada }
+  | { estado: "apagada" }
+  | { estado: "sin_conexion" };
+
 export type ConsultaClave =
   | { estado: "creada"; asistencia: AsistenciaCreada }
   | { estado: "no_consta" }
@@ -67,20 +77,28 @@ export type Dependencias<D> = {
   /** El POST del alta con la cabecera Idempotency-Key. Lanza si no hay respuesta. */
   enviar: (draft: D, clave: string) => Promise<RespuestaAlta>;
   consultar: (clave: string) => Promise<ConsultaClave>;
+  /** Cuánto guarda el servidor las claves (de `/estado`). Sin dato, 24 h. */
+  retencionMs?: number | null;
   ahora?: () => number;
   esperar?: (ms: number) => Promise<void>;
   nuevaClave?: () => string;
 };
 
-export type ResultadoAltaSegura =
-  | { tipo: "creada"; asistencia: AsistenciaCreada; recuperada: boolean; repetida: boolean }
+export type ResultadoAltaSegura<D = unknown> =
+  | { tipo: "creada"; asistencia: AsistenciaCreada; recuperada: boolean; repetida: boolean; clave: string; draft: D }
   | { tipo: "conflicto"; asistenciaId: number | null; mensaje: string }
   | { tipo: "incierta"; mensaje: string }
   | { tipo: "rechazada"; mensaje: string }
   | { tipo: "clave_caducada"; mensaje: string };
 
 const PREFIJO = "mobilink.altaPendiente.";
+/** Sin saber la retención del servidor, solo se fía de «no consta» durante 24 h. */
 export const CLAVE_CADUCA_MS = 24 * 3_600_000;
+
+/** Hasta cuándo «no consta» es fiable: la retención del servidor menos un día de margen. */
+export function limiteComprobableMs(retencionMs: number | null | undefined): number {
+  return retencionMs && retencionMs > 2 * 86_400_000 ? retencionMs - 86_400_000 : CLAVE_CADUCA_MS;
+}
 /** Esperas entre consultas por clave tras un envío incierto. */
 export const ESPERAS_CONSULTA_MS = [0, 1_500, 3_000];
 
@@ -134,13 +152,6 @@ export function olvidarPendiente(almacen: Almacen, usuario: string): void {
   try { almacen.removeItem(claveAlmacen(usuario)); } catch { /* noop */ }
 }
 
-/** Al cerrar sesión: fuera los pendientes de todos los usuarios de este dispositivo. */
-export function olvidarTodasLasPendientes(almacen: Almacen): void {
-  for (const k of almacen.claves()) if (k.startsWith(PREFIJO)) {
-    try { almacen.removeItem(k); } catch { /* noop */ }
-  }
-}
-
 function sinRespuesta(r: RespuestaAlta | null): boolean {
   // Sin respuesta, 5xx, 408 o 429: el servidor pudo haberla creado o no.
   return !r || r.status >= 500 || r.status === 408 || r.status === 429;
@@ -160,34 +171,39 @@ async function reconciliar<D>(deps: Dependencias<D>, clave: string): Promise<Con
 /**
  * Crear (o reintentar crear) la asistencia del borrador.
  *
- * `confirmarClaveNueva`: el usuario ha confirmado seguir con un borrador cuya
- * clave tenía más de 24 h y que el servidor no reconoce.
+ * `confirmarClaveNueva`: el usuario ha confirmado seguir con un borrador tan
+ * antiguo que el servidor ya puede haber olvidado su clave.
  */
 export async function crearAsistenciaSegura<D>(
   draft: D,
   deps: Dependencias<D>,
   opciones: { confirmarClaveNueva?: boolean } = {},
-): Promise<ResultadoAltaSegura> {
+): Promise<ResultadoAltaSegura<D>> {
   const ahora = deps.ahora ?? Date.now;
   const pendiente = leerPendiente<D>(deps.almacen, deps.usuario);
   let clave = pendiente?.clave ?? null;
 
   if (pendiente && ahora() - pendiente.primeraAtMs > CLAVE_CADUCA_MS) {
-    // El servidor pudo haber olvidado ya esta clave: antes de nada, ¿se creó?
+    // Un alta antigua: antes de nada, ¿se creó?
     const c = await deps.consultar(pendiente.clave).catch(() => ({ estado: "sin_conexion" }) as ConsultaClave);
     if (c.estado === "creada") {
       olvidarPendiente(deps.almacen, deps.usuario);
-      return { tipo: "creada", asistencia: c.asistencia, recuperada: true, repetida: true };
+      return { tipo: "creada", asistencia: c.asistencia, recuperada: true, repetida: true, clave: pendiente.clave, draft: pendiente.draft };
     }
-    if (!opciones.confirmarClaveNueva) {
-      return {
-        tipo: "clave_caducada",
-        mensaje:
-          "Este borrador se envió hace más de 24 horas y no podemos confirmar si se creó. " +
-          "Revisa la lista de asistencias antes de continuar: si no está, confirma para crearla.",
-      };
+    if (c.estado === "sin_conexion") return { tipo: "incierta", mensaje: MENSAJE_INCIERTA };
+    // Dentro de la retención del servidor, «no consta» es fiable: se sigue con
+    // la MISMA clave. Fuera, el servidor pudo haberla olvidado: se pregunta.
+    if (ahora() - pendiente.primeraAtMs > limiteComprobableMs(deps.retencionMs) && c.estado === "no_consta") {
+      if (!opciones.confirmarClaveNueva) {
+        return {
+          tipo: "clave_caducada",
+          mensaje:
+            "Este borrador se envió hace demasiado tiempo y ya no podemos confirmar si se creó. " +
+            "Revisa la lista de asistencias antes de continuar: si no está, confirma para crearla.",
+        };
+      }
+      clave = null;
     }
-    clave = null;
   }
 
   const nueva = !clave;
@@ -210,7 +226,13 @@ export async function crearAsistenciaSegura<D>(
   if (r && r.status >= 200 && r.status < 300 && r.cuerpo) {
     olvidarPendiente(deps.almacen, deps.usuario);
     const asistencia = r.cuerpo as AsistenciaCreada;
-    return { tipo: "creada", asistencia, recuperada: false, repetida: asistencia.altaRepetida === true };
+    return { tipo: "creada", asistencia, recuperada: false, repetida: asistencia.altaRepetida === true, clave, draft };
+  }
+  if (r && r.status === 409 && r.cuerpo?.codigo === "ALTA_ANULADA") {
+    // Esta clave se descartó (en otra pestaña): no se creó nada. Los datos
+    // siguen en el formulario; el próximo intento lleva una clave nueva.
+    olvidarPendiente(deps.almacen, deps.usuario);
+    return { tipo: "rechazada", mensaje: String(r.cuerpo?.error ?? "Esta alta se descartó y no se ha creado.") };
   }
   if (r && r.status === 409 && r.cuerpo?.codigo === "ALTA_YA_CREADA_CON_OTROS_DATOS") {
     olvidarPendiente(deps.almacen, deps.usuario);
@@ -227,7 +249,7 @@ export async function crearAsistenciaSegura<D>(
   const c = await reconciliar(deps, clave);
   if (c.estado === "creada") {
     olvidarPendiente(deps.almacen, deps.usuario);
-    return { tipo: "creada", asistencia: c.asistencia, recuperada: true, repetida: false };
+    return { tipo: "creada", asistencia: c.asistencia, recuperada: true, repetida: false, clave, draft };
   }
   return { tipo: "incierta", mensaje: MENSAJE_INCIERTA };
 }
@@ -239,15 +261,46 @@ export async function crearAsistenciaSegura<D>(
  */
 export async function revisarPendiente<D>(
   deps: Pick<Dependencias<D>, "almacen" | "usuario" | "consultar">,
-): Promise<{ tipo: "nada" } | { tipo: "creada"; asistencia: AsistenciaCreada } | { tipo: "pendiente"; pendiente: AltaPendiente<D> }> {
+): Promise<
+  | { tipo: "nada" }
+  | { tipo: "creada"; asistencia: AsistenciaCreada; clave: string; draft: D }
+  | { tipo: "pendiente"; pendiente: AltaPendiente<D> }
+> {
   const p = leerPendiente<D>(deps.almacen, deps.usuario);
   if (!p) return { tipo: "nada" };
   const c = await deps.consultar(p.clave).catch(() => ({ estado: "sin_conexion" }) as ConsultaClave);
   if (c.estado === "creada") {
     olvidarPendiente(deps.almacen, deps.usuario);
-    return { tipo: "creada", asistencia: c.asistencia };
+    return { tipo: "creada", asistencia: c.asistencia, clave: p.clave, draft: p.draft };
   }
   return { tipo: "pendiente", pendiente: p };
+}
+
+/**
+ * Descartar el alta pendiente SIN riesgo de duplicado: el servidor anula la
+ * clave, así que si la petición original sigue en camino y llega después, no
+ * crea nada. Si ya se había creado, no se descarta: se devuelve para
+ * recuperarla. Sin conexión no se descarta nada (los datos se quedan).
+ */
+export async function descartarPendiente<D>(
+  deps: Pick<Dependencias<D>, "almacen" | "usuario"> & { anular: (clave: string) => Promise<ConsultaAnular> },
+): Promise<
+  | { tipo: "nada" }
+  | { tipo: "descartada" }
+  | { tipo: "creada"; asistencia: AsistenciaCreada; clave: string; draft: D }
+  | { tipo: "sin_conexion" }
+> {
+  const p = leerPendiente<D>(deps.almacen, deps.usuario);
+  if (!p) return { tipo: "nada" };
+  const r = await deps.anular(p.clave).catch(() => ({ estado: "sin_conexion" }) as ConsultaAnular);
+  if (r.estado === "creada") {
+    olvidarPendiente(deps.almacen, deps.usuario);
+    return { tipo: "creada", asistencia: r.asistencia, clave: p.clave, draft: p.draft };
+  }
+  if (r.estado === "sin_conexion") return { tipo: "sin_conexion" };
+  // Anulada en el servidor, o el servidor no usa claves (apagado): nada que proteger.
+  olvidarPendiente(deps.almacen, deps.usuario);
+  return { tipo: "descartada" };
 }
 
 /** El `localStorage` del navegador con la forma de `Almacen`. */

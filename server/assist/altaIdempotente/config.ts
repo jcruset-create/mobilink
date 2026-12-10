@@ -13,11 +13,19 @@ export function altaIdempotenteActiva(env: Env = process.env): boolean {
 }
 
 /**
- * Cuánto se guarda una clave. Pasado este tiempo se borra y una petición con
- * esa clave se trataría como nueva: por eso el cliente no reutiliza claves de
- * más de 24 h sin comprobar antes (ver `src/modules/altaSegura.ts`).
+ * Cuánto se guarda una clave: 30 días por defecto, configurable con
+ * `ASSIST_ALTA_IDEMPOTENTE_RETENCION_DIAS` (mínimo 2). Mientras se guarda, la
+ * consulta por clave es fiable: «no consta» quiere decir que no se creó. El
+ * navegador nunca descarta solo un alta incierta; pasado este plazo pide
+ * confirmación antes de crearla (ver `src/modules/altaSegura.ts`).
  */
-export const RETENCION_MS = 48 * 3_600_000;
+export function retencionMs(env: Env = process.env): number {
+  const dias = Number(env.ASSIST_ALTA_IDEMPOTENTE_RETENCION_DIAS);
+  return (Number.isFinite(dias) && dias >= 2 ? dias : 30) * 86_400_000;
+}
+
+/** Un alta sin marcar como completada pasado este tiempo se da por interrumpida. */
+export const INCOMPLETA_TRAS_MS = 2 * 60_000;
 
 /** UUID o similar: 16-100 caracteres seguros. Nada que se pueda adivinar ni inyectar. */
 const FORMATO_CLAVE = /^[A-Za-z0-9_-]{16,100}$/;
