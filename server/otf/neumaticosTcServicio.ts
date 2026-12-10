@@ -12,7 +12,7 @@
 import db from "../db.ts";
 import { supabase } from "../supabase.ts";
 import { clienteTyreControl } from "../tyrecontrol/sesion.ts";
-import { resolverVehiculoDeCliente } from "../tyrecontrol/vehiculos.ts";
+import { resolverEnContexto, type Alcance } from "../tyrecontrol/contextoVehiculo.ts";
 import {
   etiquetaOtf, montajeOtfActivo, planMontaje,
   type MontajeActual, type NeumaticosTrabajo, type PosicionPlano,
@@ -105,7 +105,13 @@ function medidaHabitual(posiciones: PosicionPlano[]): string | null {
 }
 
 /** ¿Está esta matrícula en TyreControl para el cliente de la OTF? */
-export async function vehiculoParaOtf(otfId: number, plate: unknown): Promise<VehiculoParaOtf> {
+/**
+ * `alcance`: quién pregunta. Por defecto «sistema» (la APK al leer la foto de la
+ * matrícula), que se comporta como el personal interno. Ver contextoVehiculo.ts.
+ */
+export async function vehiculoParaOtf(
+  otfId: number, plate: unknown, alcance: Alcance = { tipo: "sistema" },
+): Promise<VehiculoParaOtf> {
   const mat = String(plate ?? "").toUpperCase().replace(/\s+/g, "");
   const tipos = await tiposTc();
   const base = { tcEmpresaId: null, empresaNombre: null, vehiculo: null, plano: null, tipos };
@@ -117,7 +123,7 @@ export async function vehiculoParaOtf(otfId: number, plate: unknown): Promise<Ve
   const mapeo = await empresaDeCliente(clienteId).catch(() => null);
   const empresa = mapeo?.tcEmpresaId ? await comprobarEmpresa(mapeo.tcEmpresaId).catch(() => null) : null;
 
-  const res = await resolverVehiculoDeCliente(mat, clienteId);
+  const res = await resolverEnContexto({ plate: mat, clienteId, alcance });
   if (res.estado === "FOUND") {
     const v = res.vehiculo;
     const fila = (await supabase.from("tc_vehiculos").select("config_ejes_id").eq("id", v.tcVehicleId).maybeSingle()).data as any;
@@ -203,6 +209,15 @@ function hoyMadrid(): string {
  * Reintentar es seguro: cada rueda montada lleva la marca del trabajo y no se
  * vuelve a montar.
  */
+/** La empresa de TC del cliente de la OTF, solo si el mapeo existe y está activo. */
+async function empresaMapeadaDeOtf(otfId: number): Promise<string | null> {
+  const otf = (await db.query(`SELECT "clientId" FROM otf WHERE id = $1`, [otfId])).rows[0];
+  if (otf?.clientId == null) return null;
+  const { empresaDeCliente } = await import("../tyrecontrol/empresas.ts");
+  const m = await empresaDeCliente(Number(otf.clientId)).catch(() => null);
+  return m?.activo ? m.tcEmpresaId : null;
+}
+
 export async function montarTrabajoEnTc(tid: number): Promise<ResultadoMontaje | null> {
   try {
     // Uno a la vez por trabajo: si hay otro en curso (de hace menos de 10 min), no se entra.
@@ -229,6 +244,30 @@ export async function montarTrabajoEnTc(tid: number): Promise<ResultadoMontaje |
     }
     if (!n.referenciaId) {
       const res: ResultadoMontaje = { estado: "error", atMs: ahora, motivo: "El neumático no es del catálogo de TyreControl: no se puede registrar el montaje." };
+      await guardar(tid, res);
+      return res;
+    }
+
+    /*
+     * Escribir en TyreControl exige que la empresa venga del MAPEO del cliente
+     * de la OTF, nunca de una coincidencia de matrícula en otra empresa: leer
+     * por coincidencia ayuda, escribir así pondría el montaje en la ficha de
+     * un tercero. Ver server/tyrecontrol/contextoVehiculo.ts.
+     */
+    const empresaMapeada = await empresaMapeadaDeOtf(Number(fila.otfId));
+    const empresaAjena = !empresaMapeada || (n.tcEmpresaId != null && n.tcEmpresaId !== empresaMapeada);
+    let vehiculoAjeno = false;
+    if (!empresaAjena && n.tcVehiculoId) {
+      const v = (await supabase.from("tc_vehiculos").select("empresa_id").eq("id", n.tcVehiculoId).maybeSingle()).data as { empresa_id: string } | null;
+      vehiculoAjeno = !v || String(v.empresa_id) !== empresaMapeada;
+    }
+    if (empresaAjena || vehiculoAjeno) {
+      const res: ResultadoMontaje = {
+        estado: "error", atMs: ahora,
+        motivo: empresaMapeada
+          ? "El vehículo no es de la empresa de TyreControl asignada al cliente de la OTF: no se escribe en TyreControl."
+          : "El cliente de la OTF no tiene asignada una empresa de TyreControl: no se escribe en TyreControl.",
+      };
       await guardar(tid, res);
       return res;
     }
