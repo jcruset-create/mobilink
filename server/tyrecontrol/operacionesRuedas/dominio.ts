@@ -309,14 +309,10 @@ export function validarKm(v: unknown): Resultado<Km | null> {
 /**
  * D8: ¿se puede mandar este km a TC? Nunca si TC tiene uno MÁS RECIENTE, ni
  * uno mayor (el odómetro no baja). Sin km de Assist, nada: no se inventa.
+ * Vive en `shared/hojaRuedas.ts` para que la hoja del panel avise con la
+ * MISMA regla; aquí se reexporta.
  */
-export function kmParaEnvio(assist: { km: number; atMs: number } | null, tc: { km: number; atMs: number } | null):
-  { km: number | null; motivo: "sin_dato" | "tc_mas_reciente" | "menor_que_tc" | "ok" } {
-  if (!assist) return { km: null, motivo: "sin_dato" };
-  if (tc && tc.atMs > assist.atMs) return { km: null, motivo: "tc_mas_reciente" };
-  if (tc && tc.km > assist.km) return { km: null, motivo: "menor_que_tc" };
-  return { km: assist.km, motivo: "ok" };
-}
+export { kmParaEnvio } from "../../../shared/hojaRuedas.ts";
 
 /** Foto del neumático que sale tal como estaba en TC al preparar. */
 export const CAMPOS_SALIENTE = ["marca", "modelo", "medida", "dot", "serie", "rfid", "profActualMm", "profRevisionMm"] as const;
