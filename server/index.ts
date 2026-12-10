@@ -137,9 +137,14 @@ import { initConnect, mountConnect, startConnectWorker } from "./connect/index.t
 import { initDriver, montarDriver, moduloEncendido as driverEncendido, urlPublicaDriver } from "./driver/index.ts";
 // Avisos de WhatsApp de Assist por outbox. Apagado (modo «legado») si no se define ASSIST_WHATSAPP_MODO.
 import {
-  altaConSeguimiento, cambiarEstadoConAviso, createAvisosAssistRouter, encolarAvisoEstado, encolarSeguimientoManual,
+  cambiarEstadoConAviso, createAvisosAssistRouter, encolarAvisoEstado, encolarSeguimientoManual,
   initNotificacionesAssist, outboxActivo as avisosOutboxActivo, procesarCallbackAviso, startAvisosAssist,
 } from "./assist/notificaciones/index.ts";
+// Alta idempotente de Assist (A2). Apagada si no se define ASSIST_ALTA_IDEMPOTENTE=1.
+import {
+  altaIdempotente, altaIdempotenteActiva, createAltaIdempotenteRouter, identidadDelAlta, initAltaIdempotente,
+  marcarAltaCompletada, pasoDeAltaUnaVez, registrarCompletarAlta, startAltaIdempotente,
+} from "./assist/altaIdempotente/index.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
 import { createRecepcionVehiculosRouter } from "./recepcionVehiculos/router.ts";
 import { decidirConCuentaExistente, type DuenoDeCuenta } from "./core/altaUsuario.ts";
@@ -10043,6 +10048,136 @@ app.post("/api/roadside-assistances/:id/cola", requireSupervisorRole, async (req
   }
 });
 
+/**
+ * Lo que necesita el final de un alta (`completarAltaAsistencia`). Con alta
+ * idempotente se guarda junto a la reserva de la clave, en la misma
+ * transacción que el INSERT, para poder terminar el alta si el proceso cae.
+ */
+type ContextoAlta = {
+  tallerDelCreador: number | null;
+  paisMatricula: string | null;
+  backoffice: any;
+  redirectedFromId: number | null;
+  createdBy: string;
+  tenantId: number | null;
+  actorName: string | null;
+  nowMs: number;
+};
+
+/**
+ * Todo lo que el alta hace después del INSERT: taller del creador, país de la
+ * matrícula, diario, Back Office, enlace de redirección, primera línea del
+ * historial, push al operario y ocupación.
+ *
+ * Normalmente lo llama el alta justo después del COMMIT (`recuperacion:
+ * false`), y hace exactamente lo de siempre. Si el proceso cayó entre el
+ * COMMIT y el final, lo vuelve a llamar la recuperación de altas incompletas
+ * (`recuperacion: true`), y entonces cada paso es repetible sin duplicar ni
+ * pisar lo que alguien haya cambiado mientras tanto: solo rellena lo que
+ * sigue vacío, la línea del historial solo si no está, el Back Office solo si
+ * no existe, y el push sale como mucho una vez (`pasoUnaVez`).
+ */
+async function completarAltaAsistencia(
+  assistance: any,
+  ctx: ContextoAlta,
+  modo: { recuperacion: boolean; pasoUnaVez: (paso: string) => Promise<boolean> },
+): Promise<void> {
+  const rec = modo.recuperacion;
+  /*
+   * El taller de quien la crea, si tiene uno fijo (assist/tallerAlCrear.ts).
+   * Aparte, como el país, para no renumerar el INSERT. Admin y token del
+   * panel siguen sin taller: no se adivina.
+   */
+  if (ctx.tallerDelCreador != null) {
+    await db.query(
+      `UPDATE roadside_assistances SET "tallerId" = $2, "tallerOrigen" = 'alta_usuario' WHERE id = $1 AND "tallerId" IS NULL`,
+      [assistance.id, ctx.tallerDelCreador],
+    );
+    if (!rec) assistance.tallerId = ctx.tallerDelCreador;
+  }
+  // País de la matrícula: aparte, para no renumerar el INSERT.
+  if (ctx.paisMatricula) {
+    if (!rec) assistance.paisMatricula = ctx.paisMatricula;
+    await db.query(
+      `UPDATE roadside_assistances SET "paisMatricula" = $2 WHERE id = $1${rec ? ` AND "paisMatricula" IS NULL` : ""}`,
+      [assistance.id, ctx.paisMatricula],
+    );
+  }
+
+  /*
+   * Primera línea del diario. Va aquí y no dentro del INSERT porque anotar
+   * no puede tumbar un alta: `registrarEventoAsistencia` traga sus errores.
+   * Su `dedupeKey` la hace repetible.
+   */
+  void registrarEventoAsistencia({
+    system: "assist",
+    tenantId: ctx.tenantId,
+    assistanceId: assistance.id,
+    eventType: "ASSISTANCE_CREATED",
+    actorType: "user",
+    actorName: ctx.actorName,
+    occurredAtMs: ctx.nowMs,
+    payload: {
+      matricula: assistance.plate || null,
+      cliente: assistance.customerName || null,
+      prioridad: assistance.priority,
+      origen: ctx.redirectedFromId ? "redireccion" : "manual",
+    },
+    dedupeKey: `assist-creada-${assistance.id}`,
+  });
+
+  // Si en la creación se rellenó el Back Office, copiarlo a la nueva asistencia
+  if (ctx.backoffice) {
+    try {
+      const yaTiene = rec
+        ? (await db.query(`SELECT 1 FROM roadside_backoffice WHERE "assistanceId" = $1`, [assistance.id])).rows.length > 0
+        : false;
+      if (!yaTiene) await upsertBackoffice(assistance.id, ctx.backoffice);
+    } catch (e) {
+      console.error("Error guardando backoffice en creación:", e);
+    }
+  }
+
+  // Enlace de redirección: si viene de otra asistencia, vincular ambas
+  if (ctx.redirectedFromId) {
+    await db.query(
+      `UPDATE roadside_assistances SET "redirectedFromId" = $2 WHERE id = $1${rec ? ` AND "redirectedFromId" IS NULL` : ""}`,
+      [assistance.id, ctx.redirectedFromId]
+    );
+    await db.query(
+      `UPDATE roadside_assistances SET "redirectedToId" = $2 WHERE id = $1${rec ? ` AND "redirectedToId" IS NULL` : ""}`,
+      [ctx.redirectedFromId, assistance.id]
+    );
+  }
+
+  // Primera línea del historial. Con NOT EXISTS para que repetirla (la
+  // recuperación de un alta interrumpida) no deje dos; en un alta normal la
+  // asistencia es nueva y se inserta siempre, como antes.
+  await db.query(
+    `INSERT INTO roadside_assistance_events ("assistanceId", status, note, "createdBy", "createdAtMs")
+     SELECT $1, $2, 'Asistencia creada desde oficina', $3, $4
+      WHERE NOT EXISTS (
+        SELECT 1 FROM roadside_assistance_events WHERE "assistanceId" = $1 AND note = 'Asistencia creada desde oficina'
+      )`,
+    [assistance.id, assistance.status, ctx.createdBy, ctx.nowMs]
+  );
+
+  // Notificación push al técnico asignado (como mucho una vez por alta)
+  if (assistance.assignedTechName && assistance.status === "asignada" && (await modo.pasoUnaVez("push"))) {
+    void sendFcmNotification(
+      assistance.assignedTechName,
+      "Nueva asistencia asignada",
+      `${assistance.plate || "Vehículo"} · ${assistance.address || assistance.customerName}`
+    );
+  }
+
+  await syncTechRoadsideOccupation(
+    assistance.id,
+    assistance.status,
+    assistance.assignedTechName
+  );
+}
+
 app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) => {
   try {
     const body = req.body ?? {};
@@ -10087,9 +10222,36 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
     /*
      * Con los avisos por outbox activos y «enviar seguimiento» marcado, el
      * INSERT y el aviso van en la misma transacción (assist/notificaciones).
-     * En modo legado `altaConSeguimiento` ejecuta este INSERT tal cual.
+     * En modo legado (y sin alta idempotente) se ejecuta este INSERT tal cual.
      */
-    const result = await altaConSeguimiento({
+    /*
+     * Alta idempotente (A2): con `Idempotency-Key`, una doble pulsación o un
+     * reintento tras perder la respuesta devuelven la MISMA asistencia y no
+     * repiten nada de lo de abajo. Apagada, `altaIdempotente` es el alta de
+     * siempre.
+     */
+    // Lo que necesita el final del alta. Se calcula antes para poder guardarlo
+    // con la reserva de la clave y terminar el alta si el proceso cae a mitad.
+    const usuarioDelPanel = await getAssistPanelUser(req);
+    const contextoAlta: ContextoAlta = {
+      tallerDelCreador: tallerAlCrear(usuarioDelPanel),
+      paisMatricula: paisMatriculaDe(body.paisMatricula) || null,
+      backoffice: backofficeHasData(body.backoffice) ? body.backoffice : null,
+      redirectedFromId: Number.isFinite(Number(body.redirectedFromId)) && Number(body.redirectedFromId) > 0 ? Number(body.redirectedFromId) : null,
+      createdBy: body.createdBy ?? "oficina",
+      tenantId: (req as any).assistPanelUser?.tallerId ?? null,
+      actorName: (req as any).authCtx?.nombre ?? null,
+      nowMs: now,
+    };
+    const peticionIdem = altaIdempotenteActiva()
+      ? {
+          clave: req.get("idempotency-key"),
+          cuerpo: body,
+          identidad: await identidadDelAlta({ adminToken: req.headers["x-admin-token"] }, async () => usuarioDelPanel),
+          contexto: contextoAlta,
+        }
+      : null;
+    const alta = await altaIdempotente(peticionIdem, {
       quiereSeguimiento: body.sendTrackingWhatsapp === true,
       autorizadoPor: (req as any).authCtx?.nombre ?? body.createdBy ?? "oficina",
       urlSeguimiento: (fila) => buildRoadsideTrackingUrl(req, fila, body.trackingBaseUrl),
@@ -10192,107 +10354,25 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
         idOpcional(body.knownPlaceId),
       ]
     ));
+    if (alta.tipo === "repetida") {
+      return res.json({ ...normalizeRoadsideAssistanceRow(alta.fila), altaRepetida: true, ...(alta.incompleta ? { altaIncompleta: true } : {}) });
+    }
+    if (alta.tipo === "conflicto") {
+      return res.status(409).json({ error: alta.mensaje, codigo: alta.codigo, asistenciaId: alta.asistenciaId });
+    }
+    const result = alta.resultado;
 
     const assistance = normalizeRoadsideAssistanceRow(result.rows[0]);
     // Solo con el outbox activo: el panel ya no manda el seguimiento él mismo.
     if (result.avisoSeguimiento) (assistance as any).avisoSeguimiento = result.avisoSeguimiento;
-    /*
-     * El taller de quien la crea, si tiene uno fijo (assist/tallerAlCrear.ts).
-     * Aparte, como el país, para no renumerar el INSERT. Admin y token del
-     * panel siguen sin taller: no se adivina.
-     */
-    const tallerDelCreador = tallerAlCrear(await getAssistPanelUser(req));
-    if (tallerDelCreador != null) {
-      await db.query(
-        `UPDATE roadside_assistances SET "tallerId" = $2, "tallerOrigen" = 'alta_usuario' WHERE id = $1 AND "tallerId" IS NULL`,
-        [assistance.id, tallerDelCreador],
-      );
-      (assistance as any).tallerId = tallerDelCreador;
-    }
-    // País de la matrícula: aparte, para no renumerar el INSERT de arriba.
-    if (paisMatriculaDe(body.paisMatricula)) {
-      assistance.paisMatricula = paisMatriculaDe(body.paisMatricula);
-      await db.query(`UPDATE roadside_assistances SET "paisMatricula" = $2 WHERE id = $1`, [assistance.id, assistance.paisMatricula]);
-    }
-
-    /*
-     * Primera línea del diario. Va aquí y no dentro del INSERT porque anotar
-     * no puede tumbar un alta: `registrarEventoAsistencia` traga sus errores.
-     */
-    void registrarEventoAsistencia({
-      system: "assist",
-      tenantId: (req as any).assistPanelUser?.tallerId ?? null,
-      assistanceId: assistance.id,
-      eventType: "ASSISTANCE_CREATED",
-      actorType: "user",
-      actorName: (req as any).authCtx?.nombre ?? null,
-      occurredAtMs: now,
-      payload: {
-        matricula: assistance.plate || null,
-        cliente: assistance.customerName || null,
-        prioridad: assistance.priority,
-        origen: body.redirectedFromId ? "redireccion" : "manual",
-      },
-      dedupeKey: `assist-creada-${assistance.id}`,
+    // Lo que va después del INSERT (taller, país, diario, Back Office, push…).
+    // Con alta idempotente, si el proceso cae aquí, se termina solo después.
+    await completarAltaAsistencia(assistance, contextoAlta, {
+      recuperacion: false,
+      pasoUnaVez: (paso) => pasoDeAltaUnaVez(peticionIdem, paso),
     });
 
-    // Si en la creación se rellenó el Back Office, copiarlo a la nueva asistencia
-    if (backofficeHasData(body.backoffice)) {
-      try {
-        await upsertBackoffice(assistance.id, body.backoffice);
-      } catch (e) {
-        console.error("Error guardando backoffice en creación:", e);
-      }
-    }
-
-    // Enlace de redirección: si viene de otra asistencia, vincular ambas
-    const redirectedFromId = Number(body.redirectedFromId);
-    if (Number.isFinite(redirectedFromId) && redirectedFromId > 0) {
-      await db.query(
-        `UPDATE roadside_assistances SET "redirectedFromId" = $2 WHERE id = $1`,
-        [assistance.id, redirectedFromId]
-      );
-      await db.query(
-        `UPDATE roadside_assistances SET "redirectedToId" = $2 WHERE id = $1`,
-        [redirectedFromId, assistance.id]
-      );
-    }
-
-    await db.query(
-      `
-        INSERT INTO roadside_assistance_events (
-          "assistanceId",
-          status,
-          note,
-          "createdBy",
-          "createdAtMs"
-        )
-        VALUES ($1, $2, $3, $4, $5)
-      `,
-      [
-        assistance.id,
-        assistance.status,
-        "Asistencia creada desde oficina",
-        body.createdBy ?? "oficina",
-        now,
-      ]
-    );
-
-    // Notificación push al técnico asignado
-    if (assistance.assignedTechName && assistance.status === "asignada") {
-      void sendFcmNotification(
-        assistance.assignedTechName,
-        "Nueva asistencia asignada",
-        `${assistance.plate || "Vehículo"} · ${assistance.address || assistance.customerName}`
-      );
-    }
-
-    await syncTechRoadsideOccupation(
-      assistance.id,
-      assistance.status,
-      assistance.assignedTechName
-    );
-
+    await marcarAltaCompletada(peticionIdem);
     res.json(assistance);
   } catch (error) {
     console.error("POST /api/roadside-assistances error:", error);
@@ -24531,6 +24611,16 @@ app.get("/apps/:app", async (req, res) => {
  * central. Antes de Connect porque `/api/connect/bo/driver` es más específico
  * que el backoffice y Express resuelve por orden de montaje.
  */
+// Alta idempotente (A2): recuperar por clave la asistencia cuya respuesta se perdió.
+app.use(
+  "/api/assist/alta-idempotente",
+  createAltaIdempotenteRouter({
+    proteger: requireSupervisorRole,
+    identidad: (req) => identidadDelAlta({ adminToken: req.headers["x-admin-token"] }, () => getAssistPanelUser(req)),
+    normalizar: normalizeRoadsideAssistanceRow,
+  })
+);
+
 // Avisos de WhatsApp de Assist (outbox): estado y resolución de envíos inciertos.
 app.use(
   "/api/assist/avisos-whatsapp",
@@ -24990,6 +25080,8 @@ initDb()
   .then(() => (driverEncendido() ? prepararEsquema("Mobilink Driver", initDriver) : undefined))
   // Avisos de WhatsApp de Assist: tablas assist_notificacion*, solo fuera del modo legado.
   .then(() => (avisosOutboxActivo() ? prepararEsquema("Avisos WhatsApp de Assist", () => initNotificacionesAssist()) : undefined))
+  // Alta idempotente de Assist: tabla assist_altas_idempotentes, solo con ASSIST_ALTA_IDEMPOTENTE=1.
+  .then(() => (altaIdempotenteActiva() ? prepararEsquema("Alta idempotente de Assist", initAltaIdempotente) : undefined))
   // Después del diario: registrar un documento anota un evento.
   .then(() => prepararEsquema("Documentos", initDocumentos))
   .then(() => prepararEsquema("Mapeo TyreControl", initMapeoEmpresas))
@@ -25055,6 +25147,10 @@ initDb()
       startSatisfactionWorker();
       startAutoEnCaminoWatcher(); // auto "En camino" al salir la furgoneta del taller
       startAvisosAssist(); // avisos WhatsApp de Assist por outbox (no hace nada en modo legado)
+      // Alta idempotente: recuperación de altas interrumpidas y limpieza de
+      // claves. Apagada no hace nada.
+      registrarCompletarAlta(completarAltaAsistencia);
+      startAltaIdempotente();
       startCashErpWorker(); // Mobilink Cash: outbox de cobros/pagos hacia la ERP
       // Mobilink Cash: eventos de dominio hacia MC Central. Sin transporte
       // registrado no hace nada: la cola espera destino (fase 3).

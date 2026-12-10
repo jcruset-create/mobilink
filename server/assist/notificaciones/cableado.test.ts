@@ -38,11 +38,11 @@ describe("cableado de los avisos de WhatsApp de Assist en index.ts", () => {
     expect(cuerpo.slice(guarda, guarda + 200)).toContain("return encolarAvisoEstado(");
   });
 
-  it("el alta pasa el INSERT por altaConSeguimiento (que en legado lo ejecuta tal cual)", () => {
+  it("el alta pasa el INSERT por altaIdempotente (que, apagada y en legado, lo ejecuta tal cual)", () => {
     const i = CODIGO.indexOf('app.post("/api/roadside-assistances"');
     expect(i).toBeGreaterThan(-1);
     const alta = CODIGO.slice(i, i + 12_000);
-    expect(alta).toMatch(/const result = await altaConSeguimiento\(\{/);
+    expect(alta).toMatch(/const alta = await altaIdempotente\(peticionIdem, \{/);
     expect(alta).toMatch(/quiereSeguimiento: body\.sendTrackingWhatsapp === true/);
     expect(alta).toMatch(/\(consultor\) => consultor\.query\(/);
     // Sin un `db.query` suelto para el INSERT: iría fuera de la transacción.

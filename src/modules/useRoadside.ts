@@ -10,6 +10,7 @@ import {
   loadRoadsideAssistancesFromBackend,
   loadRoadsideOperatorCodesFromBackend,
   loadRoadsideVehiclesFromBackend,
+  reclamarSeguimientoDeAlta,
   sendRoadsideTrackingWhatsappInBackend,
   updateRoadsideAssistanceInBackend,
   updateRoadsideAssistanceStatusInBackend,
@@ -204,11 +205,14 @@ export function useRoadside({
     appendLog(`Operario baja asistencia: ${deleted.techName}.`);
   }
 
-  async function createRoadsideAssistance(draft: RoadsideAssistanceDraft) {
-    const created = await createRoadsideAssistanceInBackend({
-      ...draft,
-      workshopId: selectedWorkshopId,
-    });
+  async function createRoadsideAssistance(
+    draft: RoadsideAssistanceDraft,
+    opciones: { claveIdempotencia?: string } = {}
+  ) {
+    const created = await createRoadsideAssistanceInBackend(
+      { ...draft, workshopId: selectedWorkshopId },
+      opciones
+    );
 
     let assistanceToStore = created;
 
@@ -226,7 +230,13 @@ export function useRoadside({
           avisoSeguimiento.motivo ? ` (${avisoSeguimiento.motivo})` : ""
         } · ${created.plate || created.customerName || created.id}.`
       );
-    } else if (draft.sendTrackingWhatsapp && created.customerPhone) {
+    } else if (
+      draft.sendTrackingWhatsapp &&
+      created.customerPhone &&
+      // Con alta segura (A2), el servidor decide quién lo manda: una sola vez
+      // por alta aunque se repita o se recupere tras perder la respuesta.
+      (!opciones.claveIdempotencia || (await reclamarSeguimientoDeAlta(opciones.claveIdempotencia)))
+    ) {
       try {
         const result = await sendRoadsideTrackingWhatsappInBackend(created.id);
         assistanceToStore = result.assistance;
@@ -243,6 +253,10 @@ export function useRoadside({
           }.`
         );
       }
+    }
+
+    if (created.altaRepetida) {
+      appendLog(`Asistencia ya creada antes (reintento sin duplicar): ${created.plate || created.customerName || created.id}.`);
     }
 
     setRoadsideAssistances((prev) => [
