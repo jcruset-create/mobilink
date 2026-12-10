@@ -53,7 +53,11 @@ export const MODULOS_APP: ModuloApp[] = [
     label: "Mobilink Assist",
     // Asistencias en carretera. Sin pantallas gateadas: el acceso es al
     // módulo entero, y sirve para que la cabecera de los demás enseñe su icono.
-    roles: ROL_ACCESO,
+    // «Validador de neumáticos» (TyreControl F2-2, server/tyrecontrol/
+    // permisosRuedas.ts) es un perfil y no una pantalla a propósito: en
+    // pantallas `null` quiere decir «todas», y eso haría validador a todo el
+    // que ya tiene Assist.
+    roles: [...ROL_ACCESO, { value: "validador_neumaticos", label: "Usuario + validador de neumáticos" }],
     pantallas: [],
   },
   {
