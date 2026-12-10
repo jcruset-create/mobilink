@@ -10,6 +10,11 @@
  * a quien no tiene permiso sobre ella en TyreControl: ni en la lista, ni en un
  * contador, ni en un error. Un id que no es candidato da el mismo 409 que uno
  * que no existe.
+ *
+ * Piloto (`TC_VINCULO_CLIENTES`, ver vinculoEmpresa.ts): una asistencia cuyos
+ * clientes no están en él responde `{ fueraDePiloto: true }` con listas vacías
+ * en las lecturas (el panel no pinta el bloque) y 409 `fuera_de_piloto` en lo
+ * que cambia algo. Ni una cosa ni otra lleva dato alguno de TC.
  */
 
 import { json, Router, type Request, type Response } from "express";
@@ -23,7 +28,8 @@ import {
 } from "./permisosVinculo.ts";
 import { normalizarMatricula } from "./matricula.ts";
 import {
-  ambitoDeClientes, auditar, coincidencias, estadoCola, leerVinculos, notificarCambioVehiculo, recalcular, ROLES,
+  ambitoDeClientes, auditar, coincidencias, dentroDelPiloto, estadoCola, estadoPiloto, leerVinculos, notificarCambioVehiculo,
+  recalcular, ROLES,
   type FilaVinculo, type Rol,
 } from "./vinculoEmpresa.ts";
 
@@ -56,13 +62,16 @@ async function detalles(vehiculos: string[], empresas: string[]) {
  * esa misma matrícula? Si el worker aún no ha recalculado tras una corrección,
  * el vínculo es de la vieja y tampoco vale.
  */
-async function matriculaSigue(cli: Pick<PoolClient, "query">, id: number, rol: Rol, vista: string): Promise<boolean> {
-  const a = (await cli.query(`SELECT plate, "plateRemolque" FROM roadside_assistances WHERE id = $1 FOR UPDATE`, [id])).rows[0];
-  if (!a) return false;
+async function matriculaSigue(cli: Pick<PoolClient, "query">, id: number, rol: Rol, vista: string): Promise<"si" | "cambiada" | "fuera_de_piloto"> {
+  const a = (await cli.query(
+    `SELECT plate, "plateRemolque", "solicitanteClienteId", "clienteFacturacionId" FROM roadside_assistances WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+  if (!a) return "cambiada";
+  // Con la fila bloqueada: si le han cambiado el cliente y ha salido del piloto, tampoco.
+  if (!dentroDelPiloto(a.solicitanteClienteId, a.clienteFacturacionId)) return "fuera_de_piloto";
   const actual = normalizarMatricula(rol === "tractora" ? a.plate : a.plateRemolque);
-  if (actual !== vista) return false;
+  if (actual !== vista) return "cambiada";
   const vin = (await cli.query(`SELECT matricula FROM asistencia_tc_vinculos WHERE assistance_id = $1 AND rol = $2`, [id, rol])).rows[0];
-  return !!vin && vin.matricula === vista;
+  return !!vin && vin.matricula === vista ? "si" : "cambiada";
 }
 
 export function createVinculosRouter(deps: Deps): Router {
@@ -70,8 +79,15 @@ export function createVinculosRouter(deps: Deps): Router {
   r.use(json({ limit: "32kb" }));
   r.use(deps.guarda);
 
-  // Guardas compartidas con las rutas de ruedas (accesoAsistencia.ts).
+  // Guardas compartidas con las rutas de ruedas (accesoAsistencia.ts); `visible` ya dice si está fuera del piloto.
   const { quienDe, visible } = accesoAsistencia(deps);
+
+  /** Lo que cambia algo, fuera del piloto: 409 sin más. Devuelve true si ha respondido. */
+  const rechazarFuera = (v: { fueraDePiloto: boolean }, res: Response): boolean => {
+    if (!v.fueraDePiloto) return false;
+    res.status(409).json({ error: "fuera_de_piloto" });
+    return true;
+  };
 
   const rolDe = (req: Request, res: Response): Rol | null => {
     const rol = String(req.params.rol) as Rol;
@@ -121,6 +137,7 @@ export function createVinculosRouter(deps: Deps): Router {
   r.get("/asistencias/:id/vinculos", async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
+      if (v.fueraDePiloto) return res.json({ fueraDePiloto: true, vinculos: [], clientes: [] });
       // Los clientes de la asistencia, con nombre, para «recordar para este cliente».
       const ids = [v.a.solicitanteClienteId, v.a.clienteFacturacionId].filter((x) => x != null).map(Number);
       const nombres = ids.length ? (await db.query(`SELECT id, name FROM connect_clients WHERE id = ANY($1::int[])`, [ids])).rows : [];
@@ -137,6 +154,7 @@ export function createVinculosRouter(deps: Deps): Router {
   r.post("/asistencias/:id/vinculos/recalcular", async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
+      if (rechazarFuera(v, res)) return;
       res.json({ vinculos: await presentar(v.id, v.a, await recalcular(v.id, v.quien.nombre), v.perfil) });
     } catch (e) { fallo(res, e); }
   });
@@ -157,6 +175,7 @@ export function createVinculosRouter(deps: Deps): Router {
     try {
       const v = await visible(req, res); if (!v) return;
       const rol = rolDe(req, res); if (!rol) return;
+      if (v.fueraDePiloto) return res.json({ fueraDePiloto: true, matricula: null, candidatos: [] });
       const { vin, lista } = await candidatosVisibles(v.id, v.a, rol, v.perfil);
       const d = await detalles(lista.map((c) => c.vehiculoId), lista.map((c) => c.empresaId));
       // Para la confirmación de «recordar»: cuántos vehículos abre la flota
@@ -182,6 +201,7 @@ export function createVinculosRouter(deps: Deps): Router {
   r.put("/asistencias/:id/vinculos/:rol", async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
+      if (rechazarFuera(v, res)) return;
       const rol = rolDe(req, res); if (!rol) return;
       const tcVehiculoId = String(req.body?.tcVehiculoId ?? "");
       const { vin, lista } = await candidatosVisibles(v.id, v.a, rol, v.perfil);
@@ -215,9 +235,10 @@ export function createVinculosRouter(deps: Deps): Router {
         // Mismo turno que el worker: con la fila bloqueada, la matrícula de la
         // asistencia tiene que seguir siendo la que se vio, y el vínculo
         // también. Si no, una elección vieja pisaría una matrícula nueva.
-        if (!(await matriculaSigue(cli, v.id, rol, vista))) {
+        const sigue = await matriculaSigue(cli, v.id, rol, vista);
+        if (sigue !== "si") {
           await cli.query("ROLLBACK");
-          return res.status(409).json({ error: "matricula_cambiada" });
+          return res.status(409).json({ error: sigue === "fuera_de_piloto" ? "fuera_de_piloto" : "matricula_cambiada" });
         }
         const anterior = (await cli.query(
           `SELECT tc_vehiculo_id FROM asistencia_tc_vinculos WHERE assistance_id = $1 AND rol = $2 AND matricula = $3 FOR UPDATE`,
@@ -247,6 +268,7 @@ export function createVinculosRouter(deps: Deps): Router {
   r.delete("/asistencias/:id/vinculos/:rol", async (req, res) => {
     try {
       const v = await visible(req, res); if (!v) return;
+      if (rechazarFuera(v, res)) return;
       const rol = rolDe(req, res); if (!rol) return;
       const motivo = String(req.body?.motivo ?? "").trim().slice(0, 300);
       if (!motivo) return res.status(400).json({ error: "falta_motivo" });
@@ -255,9 +277,10 @@ export function createVinculosRouter(deps: Deps): Router {
       const cli = await db.connect();
       try {
         await cli.query("BEGIN");
-        if (!(await matriculaSigue(cli, v.id, rol, vista))) {
+        const sigue = await matriculaSigue(cli, v.id, rol, vista);
+        if (sigue !== "si") {
           await cli.query("ROLLBACK");
-          return res.status(409).json({ error: "matricula_cambiada" });
+          return res.status(409).json({ error: sigue === "fuera_de_piloto" ? "fuera_de_piloto" : "matricula_cambiada" });
         }
         const anterior = (await cli.query(
           `SELECT tc_vehiculo_id FROM asistencia_tc_vinculos WHERE assistance_id = $1 AND rol = $2 AND matricula = $3 FOR UPDATE`,
@@ -281,7 +304,7 @@ export function createVinculosRouter(deps: Deps): Router {
     try {
       const { quien } = await quienDe(req);
       if (!quien.esAdminAssist) return res.status(403).json({ error: "sin_permiso" });
-      res.json(await estadoCola());
+      res.json({ ...(await estadoCola()), piloto: estadoPiloto() });
     } catch (e) { fallo(res, e); }
   });
 

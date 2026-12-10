@@ -13,6 +13,9 @@
  * Un vínculo con una empresa de TC fuera del ámbito de la asistencia que quien
  * mira no puede consultar (`restringido`) aparece sin plano y sin nada de TC
  * (diseño §5.1). Al técnico, además, solo la lista blanca de D3.
+ *
+ * Con el piloto de `TC_VINCULO_CLIENTES` (#913), una asistencia fuera de él no
+ * enseña nada de TC: lista de vehículos vacía (y `fueraDePiloto` en el panel).
  */
 
 import { Router, type Express, type Request, type RequestHandler, type Response } from "express";
@@ -22,7 +25,7 @@ import { alcanceDePanel, contextoDeAsistencia, puedeVerAsistencia, type UsuarioP
 import { perfilTc, puedeConsultarVehiculos } from "./permisosVinculo.ts";
 import { leerPlanoVehiculo } from "./planoVehiculo.ts";
 import { planoParaTecnico, ruedasEncendido } from "./ruedas.ts";
-import { ambitoDeClientes, leerVinculos, vinculoEmpresaEncendido, type FilaVinculo } from "./vinculoEmpresa.ts";
+import { ambitoDeClientes, dentroDelPiloto, leerVinculos, vinculoEmpresaEncendido, type FilaVinculo } from "./vinculoEmpresa.ts";
 
 type UsuarioDelPanel = (UsuarioPanel & { userId?: string | null }) | null;
 
@@ -32,6 +35,12 @@ const fallo = (res: Response, e: unknown) => {
   console.error("[TC ruedas]", (e as Error)?.message);
   if (!res.headersSent) res.status(500).json({ error: "No se ha podido completar la operación" });
 };
+
+/** ¿Está la asistencia en el piloto de `TC_VINCULO_CLIENTES` (#913)? Sin piloto, todas. */
+async function enPiloto(id: number): Promise<boolean> {
+  const a = (await db.query(`SELECT "solicitanteClienteId", "clienteFacturacionId" FROM roadside_assistances WHERE id = $1`, [id])).rows[0];
+  return !!a && dentroDelPiloto(a.solicitanteClienteId, a.clienteFacturacionId);
+}
 
 /** Vínculos con vehículo y si su empresa está dentro del ámbito de la asistencia. */
 async function vinculadosDe(id: number) {
@@ -55,6 +64,8 @@ export function createRuedasRouter(deps: { guarda: RequestHandler; usuario: (req
       const usuario = await deps.usuario(req).catch(() => null);
       const ctx = Number.isInteger(id) ? await contextoDeAsistencia(id) : null;
       if (!ctx || !puedeVerAsistencia(alcanceDePanel(usuario), ctx)) return res.status(404).json({ error: "Asistencia no encontrada" });
+      // Fuera del piloto (#913) no se enseña nada de TC, igual que los vínculos.
+      if (!(await enPiloto(id))) return res.json({ fueraDePiloto: true, vehiculos: [], operaciones: [] });
       const perfil = await perfilTc(usuario?.userId ?? null);
 
       const vehiculos = await Promise.all((await vinculadosDe(id)).map(async ({ v, dentro }) => {
@@ -100,6 +111,7 @@ export function createRuedasOperadorRouter(deps: { guarda: RequestHandler }): Ro
       const suya = (await db.query(
         `SELECT 1 FROM roadside_assistances WHERE id = $1 AND "assignedTechName" = $2 LIMIT 1`, [id, operador.techName])).rows.length > 0;
       if (!suya) return res.status(404).json({ error: "Asistencia no encontrada" });
+      if (!(await enPiloto(id))) return res.json({ vehiculos: [] });
 
       const vehiculos = await Promise.all((await vinculadosDe(id)).map(async ({ v, dentro }) => {
         // Fuera del ámbito: solo la geometría (diseño §5.1), sin leer la goma.
