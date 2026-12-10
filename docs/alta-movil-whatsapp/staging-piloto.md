@@ -123,7 +123,7 @@ se abre con el botón naranja «Abrir simulador (pruebas)» del propio alta.
 9. **A**: revisar cada campo: su origen (mensaje original) y su estado. La
    IA no inventa: lo que no está en los mensajes queda vacío. (Sin clave de
    OpenAI el análisis dice que la IA no está disponible y se rellena a mano.)
-10. **A**: Operario → `PRUEBAS Técnico Ana`; Furgoneta → `PRUEBAS Furgoneta
+10. **A**: Operario → `PRUEBAS Técnico Bruno` (Ana ya está ocupada con una asistencia de la semilla); Furgoneta → `PRUEBAS Furgoneta
     1`; Furgoneta Webfleet → `SIM-0001 — PRUEBAS Furgoneta 1 (simulada)`.
 11. **A**: confirmar el seguimiento si lo pide y **pulsar «Crear» dos veces
     seguidas**: se crea **una** asistencia.
@@ -131,8 +131,8 @@ se abre con el botón naranja «Abrir simulador (pruebas)» del propio alta.
     la furgoneta y el estado del WhatsApp «simulado · no sale nada». Las
     fotos y el PDF pasan a la asistencia (en menos de un minuto).
 13. **S**: abajo, «Avisos push al técnico (simulados)»: aparece el aviso a
-    Ana. No ha salido ningún push real.
-14. **A**: Nueva otra vez. En Operario, Ana sale «· en la #N»: está ocupada.
+    Bruno. No ha salido ningún push real.
+14. **A**: Nueva otra vez. En Operario, Bruno sale «· en la #N»: está ocupado.
 15. **A**: «Empezar captura» en esta alta y luego «Pausar». **S**: «Foto
     tractora». **A**: sale «1 mensaje pendiente de asignar · Revisar» y
     **no** se ha añadido solo.
