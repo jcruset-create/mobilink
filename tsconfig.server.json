@@ -35,6 +35,8 @@
   // igual, y las llamadas al diario acababan escribiendo en otra tabla.
   "include": [
     "server/connect/**/*.ts",
+    "server/assist/asistenciasSinTaller.ts",
+    "server/assist/asistenciasSinTaller.http.integration.test.ts",
     "server/dispatch/**/*.ts",
     "server/driver/**/*.ts",
     "server/acuerdos/**/*.ts",
