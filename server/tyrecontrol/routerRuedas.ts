@@ -18,13 +18,10 @@
 import { Router, type Express, type Request, type RequestHandler, type Response } from "express";
 
 import db from "../db.ts";
-import { planoTc } from "../otf/neumaticosTcServicio.ts";
-import { supabase } from "../supabase.ts";
 import { alcanceDePanel, contextoDeAsistencia, puedeVerAsistencia, type UsuarioPanel } from "./contextoVehiculo.ts";
-import { estadoDeVehiculo } from "./estadoVehiculo.ts";
 import { perfilTc, puedeConsultarVehiculos } from "./permisosVinculo.ts";
-import { fusionarPlano, planoParaTecnico, ruedasEncendido, type PlanoRuedas } from "./ruedas.ts";
-import { cargarVehiculo } from "./vehiculos.ts";
+import { leerPlanoVehiculo } from "./planoVehiculo.ts";
+import { planoParaTecnico, ruedasEncendido } from "./ruedas.ts";
 import { ambitoDeClientes, leerVinculos, vinculoEmpresaEncendido, type FilaVinculo } from "./vinculoEmpresa.ts";
 
 type UsuarioDelPanel = (UsuarioPanel & { userId?: string | null }) | null;
@@ -35,24 +32,6 @@ const fallo = (res: Response, e: unknown) => {
   console.error("[TC ruedas]", (e as Error)?.message);
   if (!res.headersSent) res.status(500).json({ error: "No se ha podido completar la operación" });
 };
-
-/**
- * El plano de un vehículo de TC. `conGoma = false` lee solo la geometría (tipo
- * y posiciones), sin montajes ni revisiones: es lo que se usa cuando quien mira
- * no puede ver los datos de esa empresa.
- */
-async function leerPlano(tcVehiculoId: string, conGoma: boolean) {
-  const veh = await cargarVehiculo(tcVehiculoId);
-  if (!veh) return { veh: null, plano: null as PlanoRuedas | null };
-  if (!veh.tipoVehiculoId) return { veh, plano: null };
-  const fila = (await supabase.from("tc_vehiculos").select("config_ejes_id").eq("id", tcVehiculoId).maybeSingle()).data as
-    { config_ejes_id?: string | null } | null;
-  const [plano, estado] = await Promise.all([
-    planoTc(veh.tipoVehiculoId, { configEjesId: fila?.config_ejes_id ?? null }),
-    conGoma ? estadoDeVehiculo(veh) : Promise.resolve(null),
-  ]);
-  return { veh, plano: fusionarPlano(plano, estado) };
-}
 
 /** Vínculos con vehículo y si su empresa está dentro del ámbito de la asistencia. */
 async function vinculadosDe(id: number) {
@@ -84,7 +63,7 @@ export function createRuedasRouter(deps: { guarda: RequestHandler; usuario: (req
         // Restringido: «vinculado» y nada más. Ni se lee TC.
         if (restringido) return { ...base, vehiculo: null, plano: null };
         try {
-          const { veh, plano } = await leerPlano(v.tc_vehiculo_id, true);
+          const { veh, plano } = await leerPlanoVehiculo(v.tc_vehiculo_id, true);
           return {
             ...base,
             vehiculo: veh ? { matricula: veh.matricula, marca: veh.marca, modelo: veh.modelo, tipo: veh.tipoVehiculo } : null,
@@ -125,7 +104,7 @@ export function createRuedasOperadorRouter(deps: { guarda: RequestHandler }): Ro
       const vehiculos = await Promise.all((await vinculadosDe(id)).map(async ({ v, dentro }) => {
         // Fuera del ámbito: solo la geometría (diseño §5.1), sin leer la goma.
         try {
-          const { plano } = await leerPlano(v.tc_vehiculo_id, dentro);
+          const { plano } = await leerPlanoVehiculo(v.tc_vehiculo_id, dentro);
           return { rol: v.rol, matricula: v.matricula, plano: planoParaTecnico(plano, dentro) };
         } catch (e) {
           console.error("[TC ruedas] plano técnico", v.rol, (e as Error)?.message);
@@ -144,7 +123,7 @@ export function createRuedasOperadorRouter(deps: { guarda: RequestHandler }): Ro
  * `TC_RUEDAS=1`). Apagadas, no existen: 404, y el panel no pinta el bloque.
  * Va ANTES del router general de TyreControl, como el de vínculos.
  */
-export function montarRuedas(
+export function montarPlanoRuedas(
   app: Pick<Express, "use">,
   deps: { guardaPanel: RequestHandler; usuario: (req: Request) => Promise<UsuarioDelPanel>; guardaOperador: RequestHandler },
   env: Record<string, string | undefined> = process.env,

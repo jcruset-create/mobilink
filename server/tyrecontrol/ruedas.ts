@@ -38,6 +38,8 @@ export type PosicionRueda = {
   interiorExterior: string | null;
   x: number | null; y: number | null; w: number | null; h: number | null;
   montajeActualId: string | null;
+  /** Neumático montado según TC (`tc_neumaticos.id`). Va con `montajeActualId`: o los dos o ninguno. */
+  neumaticoId: string | null;
   neumatico: {
     marca: string | null; modelo: string | null; medida: string | null; dot: string | null;
     serie: string | null; rfid: string | null; estado: string | null; profActualMm: number | null;
@@ -75,7 +77,7 @@ export function fusionarPlano(plano: Plano | null, estado: EstadoVehiculoTc | nu
   const config = plano?.tipo.config ?? null;
   const porId = new Map<string, PosicionTc>((estado?.posiciones ?? []).map((p) => [p.posicionId, p]));
 
-  let base: Omit<PosicionRueda, "montajeActualId" | "neumatico" | "revision">[] = plano
+  let base: Omit<PosicionRueda, "montajeActualId" | "neumaticoId" | "neumatico" | "revision">[] = plano
     ? plano.posiciones.map((p) => ({
         posicionId: p.id, codigo: p.codigo, nombre: p.nombre ?? null, eje: p.eje ?? null, lado: p.lado ?? null,
         interiorExterior: p.interiorExterior ?? null, x: p.x ?? null, y: p.y ?? null, w: p.w ?? null, h: p.h ?? null,
@@ -123,6 +125,7 @@ export function fusionarPlano(plano: Plano | null, estado: EstadoVehiculoTc | nu
       return {
         ...p,
         montajeActualId: e?.montajeActualId ?? null,
+        neumaticoId: n?.neumaticoId ?? null,
         neumatico: n ? {
           marca: n.marca, modelo: n.modelo, medida: n.medida, dot: n.dot, serie: n.numeroSerie, rfid: n.rfid,
           estado: n.estado || null, profActualMm: n.profundidadActualMm,
@@ -188,6 +191,29 @@ export function soloGeometria(plano: PlanoRuedas | null): PlanoRuedas | null {
   if (!plano) return null;
   return {
     ...plano,
-    posiciones: plano.posiciones.map((p) => ({ ...p, posicionId: null, montajeActualId: null, neumatico: null, revision: null })),
+    posiciones: plano.posiciones.map((p) => ({ ...p, posicionId: null, montajeActualId: null, neumaticoId: null, neumatico: null, revision: null })),
   };
+}
+
+/* ── Posición de un vehículo, para las operaciones de ruedas ─────────────── */
+
+/**
+ * Normalización ÚNICA que se admite al buscar un código de posición: quitar
+ * espacios de los extremos y pasar a mayúsculas. Nada más: `E1IZQ` NO es
+ * `E1_IZQ` ni `E1-IZQ` es `E1_IZQ`. Si se «arreglase» el código, una
+ * operación podría acabar en una rueda que nadie eligió.
+ */
+export const codigoPosicionLimpio = (v: unknown): string => (typeof v === "string" ? v.trim().toUpperCase() : "");
+
+/**
+ * La posición REAL de TC con ese código en este plano, o null.
+ *
+ * Solo cuenta una posición con `posicionId` (existe en `tc_posiciones_vehiculo`
+ * para el tipo del vehículo). Las posiciones generadas por la configuración de
+ * ejes (tipo sin calibrar) no son de TC y no sirven para operar.
+ */
+export function posicionDelPlano(plano: PlanoRuedas | null, codigo: unknown): PosicionRueda | null {
+  const c = codigoPosicionLimpio(codigo);
+  if (!plano || !c) return null;
+  return plano.posiciones.find((p) => p.posicionId != null && codigoPosicionLimpio(p.codigo) === c) ?? null;
 }

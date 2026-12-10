@@ -17,54 +17,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const RUN = process.env.RUN_DB_TESTS === "1" && !!process.env.DATABASE_URL;
 
-/* ── Supabase → SQL (solo lo que usan las lecturas de este flujo) ───────── */
-
-/** Parte por comas de primer nivel (respeta los paréntesis de los embebidos). */
-function columnas(sel: string): string[] {
-  const out: string[] = []; let nivel = 0; let actual = "";
-  for (const ch of sel) {
-    if (ch === "(") nivel++;
-    if (ch === ")") nivel--;
-    if (ch === "," && nivel === 0) { out.push(actual.trim()); actual = ""; } else actual += ch;
-  }
-  if (actual.trim()) out.push(actual.trim());
-  return out;
-}
-const SEGURO = /^[a-z_][a-z0-9_]*$/;
-function traducir(sel: string): string {
-  return columnas(sel).map((c) => {
-    const emb = c.match(/^(\w+):(\w+)\((.*)\)$/);
-    if (emb) {
-      const [, alias, tabla, cols] = emb;
-      const lista = columnas(cols).filter((x) => SEGURO.test(x)).join(", ");
-      return `(SELECT row_to_json(s) FROM (SELECT ${lista} FROM ${tabla} WHERE id = t.${alias}_id) s) AS ${alias}`;
-    }
-    if (!SEGURO.test(c)) throw new Error(`columna no admitida en la prueba: ${c}`);
-    return `t.${c}`;
-  }).join(", ");
-}
-
-vi.mock("../supabase.ts", () => {
-  function from(tabla: string) {
-    let sel = "*"; const donde: string[] = []; const vals: unknown[] = []; let orden = ""; let limite = "";
-    const correr = async () => {
-      const pg = (await import("../db.ts")).default;
-      const sql = `SELECT ${sel === "*" ? "t.*" : traducir(sel)} FROM ${tabla} t ${donde.length ? `WHERE ${donde.join(" AND ")}` : ""} ${orden} ${limite}`;
-      try { return { data: (await pg.query(sql, vals)).rows, error: null }; } catch (e) { return { data: null, error: { message: (e as Error).message } }; }
-    };
-    const api = {
-      select: (s: string) => { sel = s; return api; },
-      eq: (c: string, v: unknown) => { vals.push(String(v)); donde.push(`t.${c}::text = $${vals.length}`); return api; },
-      in: (c: string, v: unknown[]) => { vals.push(v.map(String)); donde.push(`t.${c}::text = ANY($${vals.length}::text[])`); return api; },
-      order: (c: string, o?: { ascending?: boolean }) => { orden = `ORDER BY t.${c} ${o?.ascending === false ? "DESC" : "ASC"}`; return api; },
-      limit: (n: number) => { limite = `LIMIT ${Number(n)}`; return correr(); },
-      maybeSingle: async () => { const r = await correr(); return { data: r.data?.[0] ?? null, error: r.error }; },
-      then: (ok: (x: unknown) => unknown, ko?: (e: unknown) => unknown) => correr().then(ok, ko),
-    };
-    return api;
-  }
-  return { supabase: { from }, supabaseAnonAuth: {}, SUPABASE_STORAGE_BUCKET: "avatars", SUPABASE_ROADSIDE_BUCKET: "roadside" };
-});
+// TyreControl simulado con tablas `tc_*` sintéticas (ver supabaseSobreSql.ts).
+vi.mock("../supabase.ts", async () => (await import("./supabaseSobreSql.ts")).moduloSupabaseSobreSql());
 
 let db: typeof import("../db.ts").default;
 let servidor: Server;
@@ -198,7 +152,7 @@ describe.skipIf(!RUN)("F2-1 · plano real de ruedas", () => {
     ID_SIN_POS = await crearAsistencia({ plate: `S${suf}`, solicitanteClienteId: C1, assignedTechName: TECNICO });
     await vincular(ID_SIN_POS, "tractora", `S${suf}`, "VINCULADO_AUTO", VS, E1);
 
-    const { montarRuedas } = await import("./routerRuedas.ts");
+    const { montarPlanoRuedas } = await import("./routerRuedas.ts");
     const deps = {
       guardaPanel: ((_req, _res, next) => next()) as express.RequestHandler,
       usuario: async (req: express.Request) => {
@@ -213,14 +167,14 @@ describe.skipIf(!RUN)("F2-1 · plano real de ruedas", () => {
       }) as express.RequestHandler,
     };
     const app = express();
-    expect(montarRuedas(app, deps, { TC_VINCULO_EMPRESA: "1", TC_RUEDAS: "1" })).toBe(true);
+    expect(montarPlanoRuedas(app, deps, { TC_VINCULO_EMPRESA: "1", TC_RUEDAS: "1" })).toBe(true);
     servidor = app.listen(0);
     await new Promise<void>((ok) => servidor.once("listening", () => ok()));
     base = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}`;
 
     // La misma app con la llave TC_RUEDAS apagada.
     const apagada = express();
-    expect(montarRuedas(apagada, deps, { TC_VINCULO_EMPRESA: "1" })).toBe(false);
+    expect(montarPlanoRuedas(apagada, deps, { TC_VINCULO_EMPRESA: "1" })).toBe(false);
     servidorApagado = apagada.listen(0);
     await new Promise<void>((ok) => servidorApagado.once("listening", () => ok()));
     baseApagado = `http://127.0.0.1:${(servidorApagado.address() as AddressInfo).port}`;
