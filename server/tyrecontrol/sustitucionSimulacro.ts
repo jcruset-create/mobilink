@@ -22,7 +22,7 @@
 
 import db from "../db.ts";
 import { escrituraHabilitada } from "./conector.ts";
-import { resolverVehiculoDeCliente } from "./vehiculos.ts";
+import { resolverEnContexto } from "./contextoVehiculo.ts";
 import { empresaEnAlcance } from "./reparacion.ts";
 import {
   EXPLICACION_SUSTITUCION, evaluarAptitudSustitucion, sincronizacionSustitucionActiva,
@@ -88,9 +88,10 @@ export async function simulacroSustitucion(assistanceId: number): Promise<Simula
     };
   }
 
-  const res = await resolverVehiculoDeCliente(a.plate, clienteId, a.tallerId ?? null);
+  // Igual que el cierre: lo que haría el sistema al cerrar.
+  const res = await resolverEnContexto({ plate: a.plate, clienteId, tenantId: a.tallerId ?? null, alcance: { tipo: "sistema" } });
   if (res.estado !== "FOUND") {
-    const motivo = res.estado === "MAPPING_ERROR"
+    const motivo = res.estado === "MAPPING_ERROR" || res.estado === "SIN_MAPEO"
       ? res.motivo
       : res.estado === "AMBIGUOUS"
         ? `La matrícula está en ${res.candidatos.length} empresas de TyreControl.`

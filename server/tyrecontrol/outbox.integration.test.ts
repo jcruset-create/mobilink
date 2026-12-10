@@ -182,7 +182,13 @@ describe.skipIf(!RUN)("Cola de reparaciones", () => {
     desenlace = { estado: "RETRY", codigo: "tc_unavailable", motivo: "sin red" };
     await outbox.encolarReparacion({ assistanceId: asistencia, plan: PLAN, refRueda: "E2_IZQ_EXT" });
     expect(await outbox.procesar(await outbox.reclamarSiguiente())).toBe("RETRY_PENDING");
-    // Y ésta SÍ se vuelve a coger.
+    // No al instante: hay backoff (1 minuto tras el primer fallo)…
+    expect(await outbox.reclamarSiguiente()).toBeNull();
+    // …pero cumplida la espera, SÍ se vuelve a coger.
+    await db.query(
+      `UPDATE integration_operations SET updated_at_ms = updated_at_ms - $2
+        WHERE correlation_id = $1`,
+      [`assist:${asistencia}:tc:repair:E2_IZQ_EXT`, outbox.esperaTrasIntentos(1) + 1000]);
     expect(await outbox.reclamarSiguiente()).toBeTruthy();
   });
 

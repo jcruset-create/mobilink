@@ -162,9 +162,9 @@ export type TyreControlInfo = {
   ultimaRevision?: { fecha: string; km: number | null; posiciones: number; alertas: number; minProfundidadMm: number | null } | null;
 };
 
-export async function fetchTyreControlInfo(plate: string): Promise<TyreControlInfo | null> {
+export async function fetchTyreControlInfo(plate: string, otfId: number): Promise<TyreControlInfo | null> {
   const res = await fetchWithTimeout(
-    `${API_BASE}/api/otf-tyrecontrol-info?plate=${encodeURIComponent(plate)}`,
+    `${API_BASE}/api/otf-tyrecontrol-info?otfId=${encodeURIComponent(String(otfId))}&plate=${encodeURIComponent(plate)}`,
     { headers: getAdminHeaders() }
   );
   if (!res.ok) return null;

@@ -20,8 +20,12 @@ import { Router, json, type Request, type Response } from "express";
 import db from "../db.ts";
 import { registrarAuditoria } from "../core/auth.ts";
 
-import { ErrorTyreControl, resolverVehiculo, resolverVehiculoDeCliente } from "./vehiculos.ts";
+import { ErrorTyreControl } from "./vehiculos.ts";
 import { estadoDeVehiculo } from "./estadoVehiculo.ts";
+import {
+  alcanceDePanel, clienteDeOtf, contextoDeAsistencia, puedeVerAsistencia, resolverEnContexto,
+  resolverVehiculoDeAsistencia, type Alcance, type ResolucionContexto, type UsuarioPanel,
+} from "./contextoVehiculo.ts";
 
 function fallo(res: Response, e: unknown) {
   if (e instanceof ErrorTyreControl) {
@@ -32,78 +36,124 @@ function fallo(res: Response, e: unknown) {
   return res.status(500).json({ estado: "ERROR", code: "server_error", error: "Error consultando TyreControl" });
 }
 
-export function createTyreControlRouter(guarda: any): Router {
+/**
+ * `quienConsulta` devuelve el usuario del panel (taller fijo o admin). Todas
+ * las rutas van detrás de `guarda` (supervisor o admin): sin `quienConsulta`,
+ * o si devuelve null, el alcance es el interno de siempre.
+ */
+export function createTyreControlRouter(
+  guarda: any,
+  quienConsulta?: (req: Request) => Promise<UsuarioPanel>,
+): Router {
   const router = Router();
   router.use(json({ limit: "256kb" }));
   router.use(guarda);
 
-  /**
-   * Estado técnico de un vehículo, por matrícula o por id de TC.
+  /*
+   * ── Contexto y alcance ──────────────────────────────────────────────────
    *
-   * `estado`: FOUND | NOT_FOUND | AMBIGUOUS | ERROR.
+   * Ninguna consulta de vehículo va suelta: siempre cuelga de una asistencia
+   * (?asistenciaId=) o de una OTF (?otfId=), de la que sale el cliente y, por
+   * el mapeo, su empresa de TyreControl. Las reglas están en
+   * `contextoVehiculo.ts`. Ya no se acepta ni una matrícula sin contexto, ni
+   * un `tcVehicleId` ni un `empresaId` elegidos por quien llama.
+   */
+  const alcanceDe = async (req: Request): Promise<Alcance> =>
+    alcanceDePanel(quienConsulta ? await quienConsulta(req).catch(() => null) : null);
+
+  /**
+   * La asistencia del contexto, si quien pregunta puede verla. Si no puede, se
+   * contesta 404 y no 403: no se confirma que exista.
+   */
+  async function asistenciaVisible(req: Request, res: Response, idTexto: unknown) {
+    const ctx = await contextoDeAsistencia(Number(idTexto));
+    const alcance = await alcanceDe(req);
+    if (!ctx || !puedeVerAsistencia(alcance, ctx)) {
+      res.status(404).json({ estado: "ERROR", code: "not_found", error: "Asistencia no encontrada" });
+      return null;
+    }
+    return { ctx, alcance };
+  }
+
+  /** Resolución con contexto: asistencia u OTF. `null` si ya se ha contestado. */
+  async function resolverDeConsulta(req: Request, res: Response): Promise<ResolucionContexto | null> {
+    const plate = String(req.query.plate ?? "").trim();
+    const asistenciaId = String(req.query.asistenciaId ?? "").trim();
+    const otfId = String(req.query.otfId ?? "").trim();
+
+    if (asistenciaId) {
+      const v = await asistenciaVisible(req, res, asistenciaId);
+      if (!v) return null;
+      if (!plate && !v.ctx.plate) return { estado: "NOT_FOUND" };
+      return resolverVehiculoDeAsistencia(v.ctx, v.alcance, plate || undefined);
+    }
+    if (otfId) {
+      const alcance = await alcanceDe(req);
+      const otf = await clienteDeOtf(Number(otfId));
+      if (!otf.existe || alcance.tipo === "ninguno") {
+        res.status(404).json({ estado: "ERROR", code: "not_found", error: "OTF no encontrada" });
+        return null;
+      }
+      if (!plate) {
+        res.status(422).json({ estado: "ERROR", code: "missing_query", error: "Indica la matrícula" });
+        return null;
+      }
+      return resolverEnContexto({ plate, clienteId: otf.clienteId, alcance });
+    }
+    res.status(422).json({
+      estado: "ERROR", code: "contexto_requerido",
+      error: "La consulta tiene que ir ligada a una asistencia (asistenciaId) o a una OTF (otfId)",
+    });
+    return null;
+  }
+
+  /**
+   * Estado técnico del vehículo de una asistencia o de una OTF.
+   *
+   * `estado`: FOUND | NOT_FOUND | AMBIGUOUS | MAPPING_ERROR | SIN_MAPEO | ERROR.
    */
   router.get("/vehicle-state", async (req: Request, res: Response) => {
     const t0 = Date.now();
     try {
-      const tcVehicleId = String(req.query.tcVehicleId ?? "").trim();
-      const plate = String(req.query.plate ?? "").trim();
-      const empresaId = String(req.query.empresaId ?? "").trim() || null;
-
-      if (!tcVehicleId && !plate) {
-        return res.status(422).json({
-          estado: "ERROR", code: "missing_query",
-          error: "Indica una matrícula (plate) o un tcVehicleId",
-        });
-      }
-
-      // Por id no hay ambigüedad posible: se salta la resolución.
-      if (tcVehicleId) {
-        const estado = await estadoDeVehiculo(tcVehicleId);
-        if (!estado) return res.json({ estado: "NOT_FOUND" });
-        return res.json({ estado: "FOUND", ...estado, msConsulta: Date.now() - t0 });
-      }
-
-      /*
-       * Con cliente se pasa por el mapeo, que es lo que quita la ambigüedad.
-       * Sin cliente se busca en toda la base y puede salir ambigua: es
-       * información honesta, no un fallo.
-       */
-      const clienteId = Number(req.query.clienteId ?? "");
-      const r = Number.isInteger(clienteId) && clienteId > 0
-        ? await resolverVehiculoDeCliente(plate, clienteId, String(req.query.tallerId ?? "") || null)
-        : await resolverVehiculo(plate, { empresaId });
+      const r = await resolverDeConsulta(req, res);
+      if (!r) return;
 
       if (r.estado === "NOT_FOUND") return res.json({ estado: "NOT_FOUND" });
       if (r.estado === "AMBIGUOUS") return res.json({ estado: "AMBIGUOUS", candidatos: r.candidatos });
+      if (r.estado === "SIN_MAPEO") return res.json({ estado: "SIN_MAPEO", motivo: r.motivo });
       if (r.estado === "MAPPING_ERROR") {
         return res.json({ estado: "MAPPING_ERROR", motivo: r.motivo, tcEmpresaId: r.tcEmpresaId });
       }
 
       const estado = await estadoDeVehiculo(r.vehiculo);
+      if (!estado) return res.json({ estado: "NOT_FOUND" });
       const ms = Date.now() - t0;
-      if (ms > 1500) console.warn(`[TyreControl] estado de ${plate} tardó ${ms} ms`);
-      return res.json({ estado: "FOUND", origenEmpresa: r.origenEmpresa, ...estado!, msConsulta: ms });
+      if (ms > 1500) console.warn(`[TyreControl] estado de vehículo tardó ${ms} ms`);
+      return res.json({ estado: "FOUND", origenEmpresa: r.origenEmpresa, ...estado, msConsulta: ms });
     } catch (e) {
       fallo(res, e);
     }
   });
 
-  /** Solo la resolución, sin el estado técnico: más barata para un listado. */
+  /** Solo la resolución, sin el estado técnico. Mismo contexto obligatorio. */
   router.get("/resolve", async (req: Request, res: Response) => {
     try {
-      const plate = String(req.query.plate ?? "").trim();
-      if (!plate) {
-        return res.status(422).json({ estado: "ERROR", code: "missing_query", error: "Indica una matrícula" });
-      }
-      const clienteId = Number(req.query.clienteId ?? "");
-      const r = Number.isInteger(clienteId) && clienteId > 0
-        ? await resolverVehiculoDeCliente(plate, clienteId, String(req.query.tallerId ?? "") || null)
-        : await resolverVehiculo(plate, { empresaId: String(req.query.empresaId ?? "").trim() || null });
-      res.json(r);
+      const r = await resolverDeConsulta(req, res);
+      if (r) res.json(r);
     } catch (e) {
       fallo(res, e);
     }
   });
+
+  /*
+   * Todo lo que cuelga de UNA asistencia exige poder verla. Un usuario con
+   * taller fijo no puede leer ni marcar asistencias de otro taller.
+   */
+  for (const ruta of ["/asistencias/:id", "/simulacro/asistencia/:id", "/sync/asistencia/:id", "/simulacro/sustitucion/:id"]) {
+    router.use(ruta, (req, res, next) => {
+      void asistenciaVisible(req, res, req.params.id).then((v) => { if (v) next(); }).catch((e) => fallo(res, e));
+    });
+  }
 
   /* ── Mapeo cliente Assist ↔ empresa TyreControl ────────────────────────── */
   /*
@@ -299,6 +349,12 @@ export function createTyreControlRouter(guarda: any): Router {
       const correlationId = String(req.body?.correlationId ?? "");
       if (!correlationId) {
         return res.status(422).json({ error: "Indica la referencia de la sincronización" });
+      }
+      // La referencia es `assist:<id>:…`: se exige poder ver esa asistencia.
+      const deAsistencia = /^assist:(\d+):/.exec(correlationId)?.[1];
+      if (!deAsistencia || !(await asistenciaVisible(req, res, deAsistencia))) {
+        if (!res.headersSent) res.status(404).json({ error: "Sincronización no encontrada" });
+        return;
       }
       const { reintentarAMano } = await import("./outbox.ts");
       res.json({ estado: await reintentarAMano(correlationId) });
