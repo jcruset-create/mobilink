@@ -106,7 +106,7 @@ describe.skipIf(!RUN)("F2 · unidad 1 · operaciones de ruedas", () => {
     await db.query(`UPDATE asistencia_tc_vinculos SET estado = 'VINCULADO_OFICINA', motivo = NULL, tc_vehiculo_id = $2, tc_empresa_id = $3
                      WHERE assistance_id = $1 AND rol = 'remolque'`, [AR, v2, E2]);
 
-    const { montarRuedas } = await import("./router.ts");
+    const { montarOperacionesRuedas } = await import("./router.ts");
     const deps = {
       guarda: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
       usuario: async (req: express.Request) => {
@@ -115,12 +115,12 @@ describe.skipIf(!RUN)("F2 · unidad 1 · operaciones de ruedas", () => {
       },
     };
     const app = express();
-    expect(montarRuedas(app, deps)).toBe(true);
+    expect(montarOperacionesRuedas(app, deps)).toBe(true);
     servidor = app.listen(0);
     // Mismo montaje con la llave de ruedas apagada (y con la de vínculos apagada).
     const app2 = express();
-    expect(montarRuedas(app2, deps, { TC_VINCULO_EMPRESA: "1" })).toBe(false);
-    expect(montarRuedas(app2, deps, { TC_RUEDAS_OPERACIONES: "1" })).toBe(false);
+    expect(montarOperacionesRuedas(app2, deps, { TC_VINCULO_EMPRESA: "1" })).toBe(false);
+    expect(montarOperacionesRuedas(app2, deps, { TC_RUEDAS_OPERACIONES: "1" })).toBe(false);
     apagado = app2.listen(0);
     await Promise.all([servidor, apagado].map((s) => new Promise<void>((ok) => s.once("listening", () => ok()))));
     base = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}`;

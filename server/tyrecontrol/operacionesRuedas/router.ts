@@ -39,7 +39,7 @@ const fallo = (res: Response, e: unknown) => {
   if (!res.headersSent) res.status(500).json({ error: "No se ha podido completar la operación" });
 };
 
-export function createRuedasRouter(deps: DepsAcceso): Router {
+export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
   const r = Router();
   // Guarda y cuerpo POR RUTA: este router cuelga de /api/tyrecontrol y no debe
   // tocar peticiones que no son suyas.
@@ -145,8 +145,8 @@ export function createRuedasRouter(deps: DepsAcceso): Router {
  * Monta las rutas bajo /api/tyrecontrol SOLO con las dos llaves. Apagadas, no
  * se monta nada y las rutas dan 404. Devuelve si se montaron.
  */
-export function montarRuedas(app: Pick<Express, "use">, deps: DepsAcceso, env: Record<string, string | undefined> = process.env): boolean {
+export function montarOperacionesRuedas(app: Pick<Express, "use">, deps: DepsAcceso, env: Record<string, string | undefined> = process.env): boolean {
   if (!ruedasOperacionesEncendido(env)) return false;
-  app.use("/api/tyrecontrol", createRuedasRouter(deps));
+  app.use("/api/tyrecontrol", createOperacionesRuedasRouter(deps));
   return true;
 }
