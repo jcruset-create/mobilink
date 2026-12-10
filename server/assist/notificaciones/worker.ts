@@ -8,7 +8,9 @@
 
 import db from "../../db.ts";
 import { caducidadMs, ESPERAS_REINTENTO_MS, listaDePrueba, MAX_INTENTOS, maximoPorHora, modoNotificaciones } from "./config.ts";
+import { reencolarFallido } from "./avisos.ts";
 import { decidirEnvio } from "./decidir.ts";
+import { recuperarEncoladosFallidos } from "./recuperacion.ts";
 import { enviar } from "./enviador.ts";
 import { contentSidDe, telefonoE164 } from "./plantillas.ts";
 import {
@@ -127,6 +129,7 @@ export async function procesarCola(ahoraMs = Date.now()): Promise<number> {
   if (modo === "legado" || ocupado) return 0;
   ocupado = true;
   try {
+    await recuperarEncoladosFallidos(ahoraMs, reencolarFallido);
     await caducarVencidos(ahoraMs);
     await recuperarAtascados(ahoraMs);
     let n = POR_VUELTA;

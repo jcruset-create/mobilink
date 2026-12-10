@@ -22,6 +22,7 @@ import db from "../../db.ts";
 import { modoNotificaciones, outboxActivo } from "./config.ts";
 import { ETIQUETA_ESTADO, type EstadoAviso } from "./estados.ts";
 import { contentSidDe, telefonoE164, VARIABLE_PLANTILLA, variablesDe, type DatosAsistencia, type TipoAviso } from "./plantillas.ts";
+import { guardarFalloDeEncolado, type FalloEncolado } from "./recuperacion.ts";
 import { avisoEnCurso, encolar, type Consultor, type FilaAviso } from "./repositorio.ts";
 import { procesarAhora } from "./worker.ts";
 
@@ -40,7 +41,9 @@ export function resumen(a: FilaAviso, nuevo = true): ResumenAviso {
   return { id: a.id, tipo: a.tipo, estado: a.estado, etiqueta: ETIQUETA_ESTADO[a.estado], motivo: a.motivo, modo: a.modo, nuevo };
 }
 
-type Asistencia = DatosAsistencia & { id: number; customerPhone?: string | null };
+type Asistencia = DatosAsistencia & {
+  id: number; customerPhone?: string | null; trackingToken?: string | null; reportToken?: string | null;
+};
 
 async function encolarTipo(c: Consultor, p: {
   tipo: TipoAviso; clave: string; asistencia: Asistencia; autorizadoPor: string | null;
@@ -130,12 +133,48 @@ export async function encolarSeguimientoManual(p: {
   return { http: nuevo ? 202 : 409, aviso: resumen(aviso, nuevo) };
 }
 
+/** La base pública a partir de la URL de estado (`<base>/api/whatsapp/status`). */
+function baseDe(urlEstado: string | null): string | null {
+  const u = String(urlEstado ?? "").trim();
+  const i = u.indexOf("/api/whatsapp/status");
+  return i > 0 ? u.slice(0, i) : null;
+}
+
+/**
+ * Los enlaces del aviso. Se usan los que pasa quien llama y, si falta alguno,
+ * se construye con el token de la asistencia: `send-eta` de la app del técnico
+ * no pasa el de seguimiento, y sin él el «en camino» nacería omitido y, al ser
+ * uno por asistencia, bloquearía el bueno que llega después.
+ */
+export function urlsDelAviso(
+  asistencia: { trackingToken?: string | null; reportToken?: string | null },
+  extra: { trackingUrl?: string; reportUrl?: string } | undefined,
+  base: string | null,
+): { seguimiento: string | null; informe: string | null } {
+  const token = String(asistencia.trackingToken ?? "").trim();
+  const informe = String(asistencia.reportToken ?? "").trim();
+  return {
+    seguimiento: extra?.trackingUrl || (base && token ? `${base}/seguimiento/${token}` : null),
+    informe: extra?.reportUrl || (base && informe ? `${base}/informe/${informe}` : null),
+  };
+}
+
+function tipoDeEstado(estado: string): TipoAviso | null {
+  return estado === "asignada" ? "asignada" : estado === "en_camino" ? "en_camino" : estado === "finalizada" ? "finalizada" : null;
+}
+
 /**
  * Aviso de cambio de estado. Uno por asistencia y tipo: la clave lo garantiza
  * aunque el mismo estado se dispare desde dos sitios (botón, Webfleet, app).
  *
  * Devuelve la misma forma que `sendRoadsideStatusWhatsApp` para no tocar a los
  * que lo llaman: `queued` cuando queda en cola, `skipped` si no procede.
+ *
+ * Si encolar falla, el cambio de estado ya está guardado (va antes, en otra
+ * consulta). Para que el aviso no se pierda en un log, el intento se guarda en
+ * la base como `encolado_fallido` y el worker lo vuelve a intentar (ver
+ * `recuperacion.ts`). Si ni eso se puede escribir, se guarda en memoria y se
+ * reintenta escribirlo en cada vuelta.
  */
 export async function encolarAvisoEstado(
   asistencia: Asistencia,
@@ -143,15 +182,41 @@ export async function encolarAvisoEstado(
   extra: { trackingUrl?: string; reportUrl?: string } | undefined,
   urlEstado: string | null,
 ): Promise<{ status: "queued" | "skipped"; reason?: string; aviso?: ResumenAviso }> {
-  const tipo: TipoAviso | null = estado === "asignada" ? "asignada" : estado === "en_camino" ? "en_camino" : estado === "finalizada" ? "finalizada" : null;
+  const tipo = tipoDeEstado(estado);
   if (!tipo) return { status: "skipped", reason: `estado ${estado} sin aviso` };
-  const { aviso, nuevo } = await encolarTipo(db, {
-    tipo, clave: `${tipo}:${asistencia.id}`, asistencia,
-    autorizadoPor: "sistema (cambio de estado)",
-    urls: { seguimiento: extra?.trackingUrl ?? null, informe: extra?.reportUrl ?? null },
-    urlEstado, ahoraMs: Date.now(),
-  });
+  const urls = urlsDelAviso(asistencia, extra, baseDe(urlEstado));
+  const clave = `${tipo}:${asistencia.id}`;
+  const ahoraMs = Date.now();
+  let r: { aviso: FilaAviso; nuevo: boolean };
+  try {
+    r = await encolarTipo(db, {
+      tipo, clave, asistencia, autorizadoPor: "sistema (cambio de estado)", urls, urlEstado, ahoraMs,
+    });
+  } catch (e: any) {
+    await guardarFalloDeEncolado({
+      asistenciaId: asistencia.id, tipo, clave, urls, urlEstado, modo: modoNotificaciones() as "simulado" | "real",
+      error: String(e?.message ?? e), atMs: ahoraMs,
+    });
+    return { status: "queued", reason: "no se pudo encolar; queda guardado y se reintentará" };
+  }
+  const { aviso, nuevo } = r;
   if (nuevo) procesarAhora();
   if (aviso.estado === "omitida") return { status: "skipped", reason: aviso.motivo ?? "omitido", aviso: resumen(aviso, nuevo) };
   return { status: "queued", reason: nuevo ? "en cola" : "ya estaba en cola o enviado", aviso: resumen(aviso, nuevo) };
+}
+
+/**
+ * Reintento de un encolado que falló (lo llama el worker). Recarga la
+ * asistencia: el teléfono y los datos son los de ahora. Idempotente por clave.
+ */
+export async function reencolarFallido(f: FalloEncolado): Promise<{ hecho: boolean; motivo: string }> {
+  const r = await db.query(`SELECT * FROM roadside_assistances WHERE id = $1`, [f.asistenciaId]);
+  if (!r.rows[0]) return { hecho: true, motivo: "la asistencia ya no existe" };
+  const { aviso, nuevo } = await encolarTipo(db, {
+    tipo: f.tipo, clave: f.clave, asistencia: { ...r.rows[0], id: Number(r.rows[0].id) },
+    autorizadoPor: "sistema (cambio de estado, reintento)", urls: f.urls, urlEstado: f.urlEstado,
+    // La vigencia cuenta desde el cambio de estado, no desde el reintento.
+    ahoraMs: f.atMs,
+  });
+  return { hecho: true, motivo: nuevo ? `encolado como aviso #${aviso.id}` : `ya existía el aviso #${aviso.id}` };
 }

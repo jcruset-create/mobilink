@@ -26,6 +26,7 @@ let worker: typeof import("./worker.ts");
 let enviador: typeof import("./enviador.ts");
 let callback: typeof import("./callback.ts");
 let esquema: typeof import("./esquema.ts");
+let recuperacion: typeof import("./recuperacion.ts");
 
 const SID_SEGUIMIENTO = `HX${"a".repeat(32)}`;
 const SID_ASIGNADA = `HX${"b".repeat(32)}`;
@@ -35,7 +36,7 @@ const URL_ESTADO = `https://${HOST}/api/whatsapp/status`;
 
 const VARIABLES = [
   "ASSIST_WHATSAPP_MODO", "ASSIST_WHATSAPP_TELEFONOS_PRUEBA", "ASSIST_WHATSAPP_MAX_HORA",
-  "ASSIST_WHATSAPP_CADUCIDAD_MIN", "TWILIO_ROADSIDE_CONTENT_SID", "TWILIO_TEMPLATE_ASIGNADA",
+  "ASSIST_WHATSAPP_CADUCIDAD_MIN", "TWILIO_ROADSIDE_CONTENT_SID", "TWILIO_TEMPLATE_ASIGNADA", "TWILIO_TEMPLATE_EN_CAMINO",
   "TWILIO_AUTH_TOKEN", "PUBLIC_APP_URL",
 ] as const;
 const antes: Record<string, string | undefined> = {};
@@ -72,6 +73,7 @@ describe.skipIf(!RUN)("Avisos de WhatsApp de Assist (outbox)", () => {
     for (const k of VARIABLES) antes[k] = process.env[k];
     db = (await import("../../db.ts")).default;
     esquema = await import("./esquema.ts");
+    recuperacion = await import("./recuperacion.ts");
     avisos = await import("./avisos.ts");
     repo = await import("./repositorio.ts");
     worker = await import("./worker.ts");
@@ -86,6 +88,7 @@ describe.skipIf(!RUN)("Avisos de WhatsApp de Assist (outbox)", () => {
 
   beforeEach(async () => {
     await calma().catch(() => {});
+    recuperacion.olvidarPendientesEnMemoria();
     await db.query(`TRUNCATE assist_notificaciones, assist_notificacion_eventos RESTART IDENTITY`);
     llamadas = [];
     respuesta = async () => ({ tipo: "aceptado", sid: `SM${Date.now()}${Math.random().toString(36).slice(2)}`, estadoTwilio: "queued" });
@@ -331,6 +334,108 @@ describe.skipIf(!RUN)("Avisos de WhatsApp de Assist (outbox)", () => {
     [a] = await repo.avisosDe(db, asis.id);
     expect(a.estado).toBe("fallida");
     expect(a.errorCode).toBe("63016");
+  });
+
+  /* ── Comprobaciones de cierre de A1 ─────────────────────────────────── */
+
+  it("«en camino» sin enlace (send-eta) usa el del token de la asistencia y no queda omitido", async () => {
+    process.env.TWILIO_TEMPLATE_EN_CAMINO = `HX${"e".repeat(32)}`;
+    const asis = await crearAsistencia();
+    const r = await avisos.encolarAvisoEstado(asis, "en_camino", undefined, URL_ESTADO);
+    expect(r.status).toBe("queued");
+    await calma();
+    const [a] = await repo.avisosDe(db, asis.id);
+    expect(a.variables["3"]).toBe(`https://${HOST}/seguimiento/${asis.trackingToken}`);
+    expect(a.estado).toBe("simulada");
+    delete process.env.TWILIO_TEMPLATE_EN_CAMINO;
+  });
+
+  it("si encolar un aviso de estado falla, queda guardado en la base y el worker lo reencola una sola vez", async () => {
+    const asis = await crearAsistencia();
+    await db.query(`ALTER TABLE assist_notificaciones RENAME TO assist_notificaciones_fuera`);
+    let r;
+    try {
+      r = await avisos.encolarAvisoEstado(asis, "asignada", undefined, URL_ESTADO);
+    } finally {
+      await db.query(`ALTER TABLE assist_notificaciones_fuera RENAME TO assist_notificaciones`);
+    }
+    expect(r.status).toBe("queued");
+    const ev = await db.query(`SELECT detalle FROM assist_notificacion_eventos WHERE tipo = 'encolado_fallido' AND aplicado = false`);
+    expect(ev.rowCount).toBe(1);
+    expect(ev.rows[0].detalle).toMatchObject({ asistenciaId: asis.id, tipo: "asignada", clave: `asignada:${asis.id}`, modo: "simulado" });
+
+    await calma();
+    await calma();
+    const lista = await repo.avisosDe(db, asis.id);
+    expect(lista).toHaveLength(1);
+    expect(lista[0].estado).toBe("simulada");
+    const fin = await db.query(`SELECT aplicado, "estadoDespues" FROM assist_notificacion_eventos WHERE tipo = 'encolado_fallido'`);
+    expect(fin.rows[0]).toEqual({ aplicado: true, estadoDespues: "reencolada" });
+  });
+
+  it("si ni el fallo se puede guardar, se queda en memoria y se recupera cuando vuelve la base", async () => {
+    const asis = await crearAsistencia();
+    await db.query(`ALTER TABLE assist_notificaciones RENAME TO assist_notificaciones_fuera`);
+    await db.query(`ALTER TABLE assist_notificacion_eventos RENAME TO assist_notificacion_eventos_fuera`);
+    try {
+      await avisos.encolarAvisoEstado(asis, "asignada", undefined, URL_ESTADO);
+      expect(recuperacion.pendientesEnMemoria()).toBe(1);
+    } finally {
+      await db.query(`ALTER TABLE assist_notificaciones_fuera RENAME TO assist_notificaciones`);
+      await db.query(`ALTER TABLE assist_notificacion_eventos_fuera RENAME TO assist_notificacion_eventos`);
+    }
+    await calma();
+    await calma();
+    expect(recuperacion.pendientesEnMemoria()).toBe(0);
+    expect(await repo.avisosDe(db, asis.id)).toHaveLength(1);
+  });
+
+  it("un fallo de encolado en simulado no se convierte en envío real al pasar a real; uno viejo caduca", async () => {
+    const asis = await crearAsistencia();
+    const base = { asistenciaId: asis.id, tipo: "asignada" as const, clave: `asignada:${asis.id}`,
+      urls: { seguimiento: null, informe: null }, urlEstado: URL_ESTADO, error: "x" };
+    await recuperacion.guardarFalloDeEncolado({ ...base, modo: "simulado", atMs: Date.now() });
+    const otra = await crearAsistencia();
+    await recuperacion.guardarFalloDeEncolado({ ...base, asistenciaId: otra.id, clave: `asignada:${otra.id}`, modo: "real", atMs: Date.now() - 3_600_000 });
+    process.env.ASSIST_WHATSAPP_MODO = "real";
+    process.env.ASSIST_WHATSAPP_TELEFONOS_PRUEBA = "todos";
+    await calma();
+    const est = (await db.query(`SELECT "estadoDespues" e FROM assist_notificacion_eventos WHERE tipo = 'encolado_fallido' ORDER BY id`)).rows.map((x) => x.e);
+    expect(est).toEqual(["descartada", "caducada"]);
+    expect((await db.query(`SELECT count(*)::int n FROM assist_notificaciones`)).rows[0].n).toBe(0);
+    expect(llamadas).toHaveLength(0);
+  });
+
+  it("al activar el modo real no sale nada simulado ni antiguo", async () => {
+    const asis = await crearAsistencia();
+    // Encolado en simulado, sin dar tiempo a procesarlo.
+    await repo.encolar(db, {
+      asistenciaId: asis.id, tipo: "asignada", clave: "sim-pendiente", modo: "simulado", telefonoE164: "+34600111222",
+      autorizadoPor: "t", plantillaVar: "X", contentSid: SID_ASIGNADA, variables: { "1": "a" }, urlEstado: null, ahoraMs: Date.now(),
+    });
+    process.env.ASSIST_WHATSAPP_MODO = "real";
+    process.env.ASSIST_WHATSAPP_TELEFONOS_PRUEBA = "todos";
+    await calma();
+    await worker.procesarCola(Date.now() + 60 * 60_000);
+    expect(llamadas).toHaveLength(0);
+    expect((await repo.avisosDe(db, asis.id))[0].estado).toBe("caducada");
+  });
+
+  it("una caída con la petición ya hecha a Twilio no provoca un segundo envío, por muchas vueltas que pasen", async () => {
+    process.env.ASSIST_WHATSAPP_MODO = "real";
+    process.env.ASSIST_WHATSAPP_TELEFONOS_PRUEBA = "todos";
+    const ahora = Date.now();
+    const asis = await crearAsistencia();
+    await repo.encolar(db, {
+      asistenciaId: asis.id, tipo: "asignada", clave: "caida", modo: "real", telefonoE164: "+34600111222",
+      autorizadoPor: "t", plantillaVar: "X", contentSid: SID_ASIGNADA, variables: { "1": "a" }, urlEstado: null, ahoraMs: ahora,
+    });
+    // El proceso reclama, marca la petición… y muere antes de saber la respuesta.
+    const [a] = await repo.reclamar("real", 1, ahora);
+    await repo.marcarPeticion(a.id, ahora);
+    for (const t of [1, 3, 5, 10, 14]) await worker.procesarCola(ahora + t * 60_000);
+    expect(llamadas).toHaveLength(0);
+    expect((await repo.porId(db, a.id))!.estado).toBe("incierta");
   });
 
   /* ── Callbacks de Twilio ────────────────────────────────────────────── */
