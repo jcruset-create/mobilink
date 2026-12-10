@@ -6529,7 +6529,7 @@ app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
       SELECT u.id AS "userId", u.username, u.nombre, u.es_superadmin AS "esSuperadmin",
              p."tallerId", COALESCE(p."esAdmin", false) AS "esAdmin"
       FROM app_usuarios u
-      LEFT JOIN assist_panel_users p ON p."userId" = u.id
+      LEFT JOIN assist_panel_users p ON p."userId" = u.id::text
       WHERE u.activo = true
       ORDER BY u.nombre ASC NULLS LAST, u.username ASC
     `);
