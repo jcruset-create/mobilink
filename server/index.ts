@@ -137,9 +137,14 @@ import { initConnect, mountConnect, startConnectWorker } from "./connect/index.t
 import { initDriver, montarDriver, moduloEncendido as driverEncendido, urlPublicaDriver } from "./driver/index.ts";
 // Avisos de WhatsApp de Assist por outbox. Apagado (modo «legado») si no se define ASSIST_WHATSAPP_MODO.
 import {
-  altaConSeguimiento, createAvisosAssistRouter, encolarAvisoEstado, encolarSeguimientoManual,
+  createAvisosAssistRouter, encolarAvisoEstado, encolarSeguimientoManual,
   initNotificacionesAssist, outboxActivo as avisosOutboxActivo, procesarCallbackAviso, startAvisosAssist,
 } from "./assist/notificaciones/index.ts";
+// Alta idempotente de Assist (A2). Apagada si no se define ASSIST_ALTA_IDEMPOTENTE=1.
+import {
+  altaIdempotente, altaIdempotenteActiva, createAltaIdempotenteRouter, identidadDelAlta, initAltaIdempotente,
+  marcarAltaCompletada, startAltaIdempotente,
+} from "./assist/altaIdempotente/index.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
 import { createRecepcionVehiculosRouter } from "./recepcionVehiculos/router.ts";
 import { decidirConCuentaExistente, type DuenoDeCuenta } from "./core/altaUsuario.ts";
@@ -10080,9 +10085,22 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
     /*
      * Con los avisos por outbox activos y «enviar seguimiento» marcado, el
      * INSERT y el aviso van en la misma transacción (assist/notificaciones).
-     * En modo legado `altaConSeguimiento` ejecuta este INSERT tal cual.
+     * En modo legado (y sin alta idempotente) se ejecuta este INSERT tal cual.
      */
-    const result = await altaConSeguimiento({
+    /*
+     * Alta idempotente (A2): con `Idempotency-Key`, una doble pulsación o un
+     * reintento tras perder la respuesta devuelven la MISMA asistencia y no
+     * repiten nada de lo de abajo. Apagada, `altaIdempotente` es el alta de
+     * siempre.
+     */
+    const peticionIdem = altaIdempotenteActiva()
+      ? {
+          clave: req.get("idempotency-key"),
+          cuerpo: body,
+          identidad: await identidadDelAlta({ adminToken: req.headers["x-admin-token"] }, () => getAssistPanelUser(req)),
+        }
+      : null;
+    const alta = await altaIdempotente(peticionIdem, {
       quiereSeguimiento: body.sendTrackingWhatsapp === true,
       autorizadoPor: (req as any).authCtx?.nombre ?? body.createdBy ?? "oficina",
       urlSeguimiento: (fila) => buildRoadsideTrackingUrl(req, fila, body.trackingBaseUrl),
@@ -10185,6 +10203,13 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
         idOpcional(body.knownPlaceId),
       ]
     ));
+    if (alta.tipo === "repetida") {
+      return res.json({ ...normalizeRoadsideAssistanceRow(alta.fila), altaRepetida: true, ...(alta.incompleta ? { altaIncompleta: true } : {}) });
+    }
+    if (alta.tipo === "conflicto") {
+      return res.status(409).json({ error: alta.mensaje, codigo: "ALTA_YA_CREADA_CON_OTROS_DATOS", asistenciaId: alta.asistenciaId });
+    }
+    const result = alta.resultado;
 
     const assistance = normalizeRoadsideAssistanceRow(result.rows[0]);
     // Solo con el outbox activo: el panel ya no manda el seguimiento él mismo.
@@ -10286,6 +10311,7 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
       assistance.assignedTechName
     );
 
+    await marcarAltaCompletada(peticionIdem);
     res.json(assistance);
   } catch (error) {
     console.error("POST /api/roadside-assistances error:", error);
@@ -24520,6 +24546,16 @@ app.get("/apps/:app", async (req, res) => {
  * central. Antes de Connect porque `/api/connect/bo/driver` es más específico
  * que el backoffice y Express resuelve por orden de montaje.
  */
+// Alta idempotente (A2): recuperar por clave la asistencia cuya respuesta se perdió.
+app.use(
+  "/api/assist/alta-idempotente",
+  createAltaIdempotenteRouter({
+    proteger: requireSupervisorRole,
+    identidad: (req) => identidadDelAlta({ adminToken: req.headers["x-admin-token"] }, () => getAssistPanelUser(req)),
+    normalizar: normalizeRoadsideAssistanceRow,
+  })
+);
+
 // Avisos de WhatsApp de Assist (outbox): estado y resolución de envíos inciertos.
 app.use(
   "/api/assist/avisos-whatsapp",
@@ -24977,6 +25013,8 @@ initDb()
   .then(() => (driverEncendido() ? prepararEsquema("Mobilink Driver", initDriver) : undefined))
   // Avisos de WhatsApp de Assist: tablas assist_notificacion*, solo fuera del modo legado.
   .then(() => (avisosOutboxActivo() ? prepararEsquema("Avisos WhatsApp de Assist", () => initNotificacionesAssist()) : undefined))
+  // Alta idempotente de Assist: tabla assist_altas_idempotentes, solo con ASSIST_ALTA_IDEMPOTENTE=1.
+  .then(() => (altaIdempotenteActiva() ? prepararEsquema("Alta idempotente de Assist", initAltaIdempotente) : undefined))
   // Después del diario: registrar un documento anota un evento.
   .then(() => prepararEsquema("Documentos", initDocumentos))
   .then(() => prepararEsquema("Mapeo TyreControl", initMapeoEmpresas))
@@ -25042,6 +25080,7 @@ initDb()
       startSatisfactionWorker();
       startAutoEnCaminoWatcher(); // auto "En camino" al salir la furgoneta del taller
       startAvisosAssist(); // avisos WhatsApp de Assist por outbox (no hace nada en modo legado)
+      startAltaIdempotente(); // limpieza de claves del alta idempotente (no hace nada apagada)
       startCashErpWorker(); // Mobilink Cash: outbox de cobros/pagos hacia la ERP
       // Mobilink Cash: eventos de dominio hacia MC Central. Sin transporte
       // registrado no hace nada: la cola espera destino (fase 3).

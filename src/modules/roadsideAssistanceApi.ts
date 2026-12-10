@@ -407,27 +407,82 @@ export async function deleteRoadsideOperatorCodeInBackend(techName: string) {
   return (await response.json()) as RoadsideOperatorCode;
 }
 
+/** El servidor contestó al alta con un error: lleva el código y el cuerpo. */
+export class ErrorAltaHttp extends Error {
+  status: number;
+  cuerpo: any;
+  constructor(status: number, cuerpo: any) {
+    super(cuerpo?.error || "No se pudo crear la asistencia.");
+    this.status = status;
+    this.cuerpo = cuerpo;
+  }
+}
+
 export async function createRoadsideAssistanceInBackend(
-  draft: RoadsideAssistanceDraft & { workshopId?: string | null }
+  draft: RoadsideAssistanceDraft & { workshopId?: string | null },
+  opciones: { claveIdempotencia?: string } = {}
 ) {
-  const response = await fetchWithTimeout(`${API_BASE}/api/roadside-assistances`, {
-    method: "POST",
-    headers: getAdminHeaders({
-      "Content-Type": "application/json",
-    }),
-    body: JSON.stringify({
-      ...draft,
-      latitude: draft.latitude.trim() ? Number(draft.latitude) : null,
-      longitude: draft.longitude.trim() ? Number(draft.longitude) : null,
-    }),
-  });
+  const extra: Record<string, string> = { "Content-Type": "application/json" };
+  // Alta segura (A2): la misma clave en todos los reintentos de esta alta.
+  if (opciones.claveIdempotencia) extra["Idempotency-Key"] = opciones.claveIdempotencia;
+  const response = await fetchWithTimeout(
+    `${API_BASE}/api/roadside-assistances`,
+    {
+      method: "POST",
+      headers: getAdminHeaders(extra),
+      body: JSON.stringify({
+        ...draft,
+        latitude: draft.latitude.trim() ? Number(draft.latitude) : null,
+        longitude: draft.longitude.trim() ? Number(draft.longitude) : null,
+      }),
+    },
+    // Con clave, reintentar es seguro y se puede esperar más a una red lenta.
+    opciones.claveIdempotencia ? 25_000 : undefined
+  );
 
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new Error(error?.error || "No se pudo crear la asistencia.");
+    throw new ErrorAltaHttp(response.status, error);
   }
 
-  return (await response.json()) as RoadsideAssistance;
+  return (await response.json()) as RoadsideAssistance & { altaRepetida?: boolean; altaIncompleta?: boolean };
+}
+
+/** ¿Está activa el alta segura en el servidor? `false` si no contesta o está apagada. */
+export async function altaSeguraActivaEnServidor(): Promise<boolean> {
+  try {
+    const r = await fetchWithTimeout(`${API_BASE}/api/assist/alta-idempotente/estado`, { headers: getAdminHeaders() });
+    if (!r.ok) return false;
+    return (await r.json())?.activa === true;
+  } catch {
+    return false;
+  }
+}
+
+/** La asistencia creada con esta clave, si el servidor la tiene. */
+export async function consultarAltaPorClave(
+  clave: string
+): Promise<
+  | { estado: "creada"; asistencia: RoadsideAssistance }
+  | { estado: "no_consta" }
+  | { estado: "apagada" }
+  | { estado: "sin_conexion" }
+> {
+  try {
+    const r = await fetchWithTimeout(
+      `${API_BASE}/api/assist/alta-idempotente/clave/${encodeURIComponent(clave)}`,
+      { headers: getAdminHeaders() },
+      10_000
+    );
+    if (r.ok) return { estado: "creada", asistencia: (await r.json()).asistencia };
+    if (r.status === 404) {
+      const cuerpo = await r.json().catch(() => null);
+      return cuerpo?.codigo === "IDEMPOTENCIA_APAGADA" ? { estado: "apagada" } : { estado: "no_consta" };
+    }
+    return { estado: "sin_conexion" };
+  } catch {
+    return { estado: "sin_conexion" };
+  }
 }
 
 export async function updateRoadsideAssistanceInBackend(

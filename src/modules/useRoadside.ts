@@ -204,11 +204,14 @@ export function useRoadside({
     appendLog(`Operario baja asistencia: ${deleted.techName}.`);
   }
 
-  async function createRoadsideAssistance(draft: RoadsideAssistanceDraft) {
-    const created = await createRoadsideAssistanceInBackend({
-      ...draft,
-      workshopId: selectedWorkshopId,
-    });
+  async function createRoadsideAssistance(
+    draft: RoadsideAssistanceDraft,
+    opciones: { claveIdempotencia?: string } = {}
+  ) {
+    const created = await createRoadsideAssistanceInBackend(
+      { ...draft, workshopId: selectedWorkshopId },
+      opciones
+    );
 
     let assistanceToStore = created;
 
@@ -226,6 +229,9 @@ export function useRoadside({
           avisoSeguimiento.motivo ? ` (${avisoSeguimiento.motivo})` : ""
         } · ${created.plate || created.customerName || created.id}.`
       );
+    } else if (created.altaRepetida) {
+      // Reintento de un alta que ya existía: no se repite nada, tampoco el WhatsApp.
+      appendLog(`Asistencia ya creada antes (reintento sin duplicar): ${created.plate || created.customerName || created.id}.`);
     } else if (draft.sendTrackingWhatsapp && created.customerPhone) {
       try {
         const result = await sendRoadsideTrackingWhatsappInBackend(created.id);

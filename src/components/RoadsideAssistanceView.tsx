@@ -1,5 +1,6 @@
 import { apiFetch } from "../modules/apiFetch";
 import { getAdminHeaders } from "../modules/adminHeaders";
+import { useAltaSegura } from "../modules/useAltaSegura";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -553,7 +554,9 @@ type Props = {
   // Devuelve la asistencia creada: hace falta su id para colgarle la
   // subcontratación, que se guarda en una llamada aparte.
   onCreate: (
-    draft: RoadsideAssistanceDraft
+    draft: RoadsideAssistanceDraft,
+    // Alta segura (A2): la clave de idempotencia de esta alta, si está activa.
+    opciones?: { claveIdempotencia?: string }
   ) => Promise<RoadsideAssistance | void>;
   onUpdate: (
     assistance: RoadsideAssistance,
@@ -747,6 +750,24 @@ export default function RoadsideAssistanceView({
   const [editDraft, setEditDraft] =
     useState<RoadsideAssistanceEditDraft>(INITIAL_EDIT_DRAFT);
   const [saving, setSaving] = useState(false);
+  /*
+   * Alta segura (A2). Solo actúa si el servidor la tiene activa; si no, el
+   * formulario es el de siempre. `enviandoAltaRef` corta la doble pulsación
+   * antes de que React llegue a pintar el botón desactivado.
+   */
+  const enviandoAltaRef = useRef(false);
+  const [avisoAlta, setAvisoAlta] = useState<{ texto: string; confirmarClaveNueva?: boolean } | null>(null);
+  const altaSegura = useAltaSegura<RoadsideAssistanceDraft>({
+    alRecuperar: (asistencia) => {
+      setAvisoAlta({ texto: `La asistencia #${asistencia?.id} ya estaba creada: se ha recuperado sin duplicarla. Revisa en su ficha la subcontratación y el seguimiento por WhatsApp.` });
+      setDraft(INITIAL_DRAFT);
+      onRefresh();
+    },
+    alRestaurar: (guardado) => {
+      setDraft((prev) => (JSON.stringify(prev) === JSON.stringify(INITIAL_DRAFT) ? guardado : prev));
+      setAvisoAlta({ texto: "Hay un alta sin confirmar y sus datos están en el formulario. Pulsa «Crear asistencia» para terminarla: si ya se creó, no se creará otra." });
+    },
+  });
   const [savingEdit, setSavingEdit] = useState(false);
   const [localError, setLocalError] = useState("");
   /**
@@ -1201,7 +1222,8 @@ export default function RoadsideAssistanceView({
     }
   }
 
-  async function handleCreate() {
+  async function handleCreate(confirmarClaveNueva = false) {
+    if (enviandoAltaRef.current) return;
     setLocalError("");
 
     const hasCustomer =
@@ -1212,10 +1234,34 @@ export default function RoadsideAssistanceView({
       return;
     }
 
+    enviandoAltaRef.current = true;
     setSaving(true);
+    setAvisoAlta(null);
 
     try {
-      const creada = await onCreate(draft);
+      let creada: RoadsideAssistance | void;
+      if (altaSegura.activa) {
+        const r = await altaSegura.crear(
+          draft,
+          (d, clave) => onCreate(d, { claveIdempotencia: clave }),
+          { confirmarClaveNueva }
+        );
+        if (r.tipo === "creada") {
+          creada = r.asistencia as unknown as RoadsideAssistance;
+          if (r.recuperada) {
+            onRefresh();
+            setAvisoAlta({ texto: `La asistencia #${r.asistencia?.id} se había creado aunque no llegó la respuesta: se ha recuperado sin duplicarla.` });
+          }
+        } else {
+          // Incierta, en conflicto o rechazada: los datos se quedan en el formulario.
+          if (r.tipo === "conflicto") onRefresh();
+          if (r.tipo === "rechazada" || r.tipo === "conflicto") setLocalError(r.mensaje);
+          else setAvisoAlta({ texto: r.mensaje, confirmarClaveNueva: r.tipo === "clave_caducada" });
+          return;
+        }
+      } else {
+        creada = await onCreate(draft);
+      }
       // Si falla solo la subcontratación, la asistencia ya está creada: se avisa
       // pero no se pierde el alta ni se reintenta a ciegas.
       if (creada && subcontrata.proveedorId) {
@@ -1239,6 +1285,7 @@ export default function RoadsideAssistanceView({
           : "No se pudo crear la asistencia."
       );
     } finally {
+      enviandoAltaRef.current = false;
       setSaving(false);
     }
   }
@@ -1947,6 +1994,19 @@ export default function RoadsideAssistanceView({
             </div>
           )}
 
+          {avisoAlta && panelTab !== "nueva" && (
+            <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-sm font-semibold text-amber-200">
+              <span>{avisoAlta.texto}</span>
+              <button
+                type="button"
+                onClick={() => setAvisoAlta(null)}
+                className="shrink-0 rounded-lg border border-slate-600 px-2.5 py-1 text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                Entendido
+              </button>
+            </div>
+          )}
+
           {avisoCola && panelTab !== "nueva" && (
             <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-sm font-semibold text-amber-200">
               <span>{avisoCola}</span>
@@ -2554,9 +2614,37 @@ export default function RoadsideAssistanceView({
                 </div>
               )}
 
+              {avisoAlta && (
+                <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm font-semibold text-amber-200">
+                  <p>{avisoAlta.texto}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {avisoAlta.confirmarClaveNueva && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCreate(true)}
+                        className="rounded-lg border border-amber-500/60 px-3 py-2 text-xs font-bold text-amber-100"
+                      >
+                        No está en la lista: crearla
+                      </button>
+                    )}
+                    {altaSegura.pendiente && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void altaSegura.descartar().then((r) => setAvisoAlta(r.ok ? null : { texto: r.mensaje }))
+                        }
+                        className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-bold text-slate-300"
+                      >
+                        Descartar alta pendiente
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <button
                 type="button"
-                onClick={handleCreate}
+                onClick={() => void handleCreate()}
                 disabled={saving}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-orange-600 px-4 py-3 text-sm font-bold text-white hover:bg-orange-500 disabled:opacity-60"
               >

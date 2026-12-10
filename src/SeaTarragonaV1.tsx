@@ -1,4 +1,5 @@
 import { apiFetch } from "./modules/apiFetch";
+import { olvidarAltasPendientes } from "./modules/altaSeguraSesion";
 import { ajustesVigentes } from "./modules/ajustesWorkplannerApi";
 import { decidirSesionPanel } from "./modules/panelSession";
 import React, {
@@ -368,6 +369,7 @@ function canView(v: AppView) {
 function forceLogout(reason?: string) {
   try {
     localStorage.removeItem("sea-authenticated");
+    olvidarAltasPendientes(); // alta segura (A2): borradores con datos personales
     localStorage.removeItem("sea-admin-token");
     localStorage.removeItem("sea-role");
     localStorage.removeItem("sea-allowed-views");
@@ -4586,6 +4588,7 @@ if (userRole === "tv75") {
       onBack={undefined}
       onLogout={() => {
         localStorage.removeItem("sea-authenticated");
+        olvidarAltasPendientes(); // alta segura (A2): borradores con datos personales
         localStorage.removeItem("sea-admin-token");
         localStorage.removeItem("sea-role");
         localStorage.removeItem("sea-allowed-views");
@@ -4757,6 +4760,7 @@ if (view === "operarios" && canView("operarios")) {
       canGoBack={canView("operativo")}
       onLogout={() => {
         localStorage.removeItem("sea-authenticated");
+        olvidarAltasPendientes(); // alta segura (A2): borradores con datos personales
         localStorage.removeItem("sea-admin-token");
         localStorage.removeItem("sea-role");
         localStorage.removeItem("sea-allowed-views");
@@ -4787,6 +4791,7 @@ if (view === "workshop_tv_75" && canView("workshop_tv_75")) {
       }
       onLogout={() => {
         localStorage.removeItem("sea-authenticated");
+        olvidarAltasPendientes(); // alta segura (A2): borradores con datos personales
         localStorage.removeItem("sea-admin-token");
         localStorage.removeItem("sea-role");
         localStorage.removeItem("sea-allowed-views");
@@ -5655,6 +5660,7 @@ return (
     type="button"
     onClick={() => {
       localStorage.removeItem("sea-authenticated");
+      olvidarAltasPendientes(); // alta segura (A2): borradores con datos personales
       localStorage.removeItem("sea-admin-token");
       localStorage.removeItem("sea-role");
       localStorage.removeItem("sea-allowed-views");

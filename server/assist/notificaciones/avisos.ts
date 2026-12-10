@@ -67,6 +67,37 @@ async function encolarTipo(c: Consultor, p: {
   });
 }
 
+export type OpcionesSeguimientoAlta = {
+  quiereSeguimiento: boolean;
+  autorizadoPor: string | null;
+  urlSeguimiento: (fila: any) => string;
+  urlEstado: string | null;
+};
+
+/** ¿El alta tiene que encolar el seguimiento? Solo con el outbox activo y la casilla marcada. */
+export function altaLlevaSeguimiento(opts: OpcionesSeguimientoAlta): boolean {
+  return outboxActivo() && opts.quiereSeguimiento;
+}
+
+/**
+ * Encola el seguimiento del alta con el cliente de la transacción del alta.
+ * Lo usan `altaConSeguimiento` y el alta idempotente (assist/altaIdempotente).
+ */
+export async function encolarSeguimientoDeAlta(
+  cliente: Consultor, filaAsistencia: any, opts: OpcionesSeguimientoAlta,
+): Promise<ResumenAviso> {
+  const { aviso, nuevo } = await encolarTipo(cliente, {
+    tipo: "seguimiento",
+    clave: `seguimiento:alta:${filaAsistencia.id}`,
+    asistencia: filaAsistencia,
+    autorizadoPor: opts.autorizadoPor,
+    urls: { seguimiento: opts.urlSeguimiento(filaAsistencia) },
+    urlEstado: opts.urlEstado,
+    ahoraMs: Date.now(),
+  });
+  return resumen(aviso, nuevo);
+}
+
 /**
  * El alta y su aviso de seguimiento, juntos o ninguno.
  *
@@ -75,34 +106,18 @@ async function encolarTipo(c: Consultor, p: {
  * pasa el pool de siempre y no hay transacción: exactamente lo de antes.
  */
 export async function altaConSeguimiento(
-  opts: {
-    quiereSeguimiento: boolean;
-    autorizadoPor: string | null;
-    urlSeguimiento: (fila: any) => string;
-    urlEstado: string | null;
-  },
+  opts: OpcionesSeguimientoAlta,
   insertar: (c: Consultor) => Promise<QueryResult>,
 ): Promise<QueryResult & { avisoSeguimiento?: ResumenAviso }> {
-  if (!outboxActivo() || !opts.quiereSeguimiento) return insertar(db);
+  if (!altaLlevaSeguimiento(opts)) return insertar(db);
 
   const cliente: PoolClient = await db.connect();
   let resultado: QueryResult & { avisoSeguimiento?: ResumenAviso };
   try {
     await cliente.query("BEGIN");
     resultado = await insertar(cliente);
-    const filaAsistencia = resultado.rows[0];
-    const ahoraMs = Date.now();
-    const { aviso, nuevo } = await encolarTipo(cliente, {
-      tipo: "seguimiento",
-      clave: `seguimiento:alta:${filaAsistencia.id}`,
-      asistencia: filaAsistencia,
-      autorizadoPor: opts.autorizadoPor,
-      urls: { seguimiento: opts.urlSeguimiento(filaAsistencia) },
-      urlEstado: opts.urlEstado,
-      ahoraMs,
-    });
+    resultado.avisoSeguimiento = await encolarSeguimientoDeAlta(cliente, resultado.rows[0], opts);
     await cliente.query("COMMIT");
-    resultado.avisoSeguimiento = resumen(aviso, nuevo);
   } catch (e) {
     await cliente.query("ROLLBACK").catch(() => {});
     throw e;
