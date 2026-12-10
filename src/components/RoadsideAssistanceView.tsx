@@ -97,6 +97,7 @@ import { filtrar as filtrarAsistencias, hayCriterios, operariosDe, SIN_OPERARIO 
 import SubcontratacionExterna from "./SubcontratacionExterna";
 import TimelineAsistencia from "./TimelineAsistencia";
 import DatosConductor from "./driver/DatosConductor";
+import VinculosTyreControl from "./tyrecontrol/VinculosTyreControl";
 import { DRIVER_UI } from "../modules/driver/activo";
 import MovimientosFurgonetaModal from "./MovimientosFurgonetaModal";
 import KilometrosDelRastro from "./KilometrosDelRastro";
@@ -4063,6 +4064,12 @@ export default function RoadsideAssistanceView({
                       assistanceId={editingAssistance.id}
                       editable
                     />
+                  </div>
+                )}
+                {/* F1-1: tractora y remolque con su empresa de TyreControl. No se pinta si la llave está apagada. */}
+                {editingAssistance && (editingAssistance.plate || editingAssistance.plateRemolque) && (
+                  <div className="md:col-span-2">
+                    <VinculosTyreControl assistanceId={editingAssistance.id} />
                   </div>
                 )}
 
