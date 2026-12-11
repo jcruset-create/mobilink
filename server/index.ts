@@ -12051,7 +12051,7 @@ async function buildVehicleTrackingPdfBuffer(
   doc.fillColor("#000000").moveDown(0.8);
 
   function row(label: string, value: string) {
-    doc.fontSize(10).font("Helvetica-Bold").text(label, { continued: true, width: 180 });
+    doc.fontSize(10).font("Helvetica-Bold").text(`${label} `, { continued: true, width: 180 });
     doc.font("Helvetica").text(value);
   }
 
@@ -12223,7 +12223,7 @@ async function buildTabletTrackingPdfBuffer(
   doc.fillColor("#000000").moveDown(0.8);
 
   function row(label: string, value: string) {
-    doc.fontSize(10).font("Helvetica-Bold").text(label, { continued: true, width: 180 });
+    doc.fontSize(10).font("Helvetica-Bold").text(`${label} `, { continued: true, width: 180 });
     doc.font("Helvetica").text(value);
   }
 
