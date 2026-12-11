@@ -81,6 +81,10 @@ export const PERMANENTES = [
   "tc_credentials_missing",
   "tc_config_missing",
   "tc_write_disabled",
+  // Fase 2 · unidad 6: la puerta del conector (lista blanca y entorno).
+  "empresa_no_autorizada",
+  "tc_entorno_produccion",
+  "tc_entorno_desconocido",
 ] as const;
 
 /** Motivos por los que sí merece la pena volver a intentarlo. */
