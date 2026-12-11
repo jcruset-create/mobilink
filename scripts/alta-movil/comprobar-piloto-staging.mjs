@@ -264,6 +264,25 @@ const opB = nuevoOperador("sinasignar");
   await alta.bringToFront();
   ok("…no ha llegado aún", !(await esperarTexto(alta, "[data-testid=contadores-captura]", /^4\s*mensajes/, 5000)));
   ok("…llega al cabo de 30 s", await esperarTexto(alta, "[data-testid=contadores-captura]", /^4\s*mensajes/, 40000), await texto(alta, "[data-testid=contadores-captura]"));
+
+  // Foto y PDF propios, elegidos con el selector de ficheros de la página (como en Safari).
+  await sim.bringToFront();
+  const raiz = new URL("../../server/assist/simulador/ficheros/", import.meta.url).pathname;
+  await sim.setInputFiles("#propio", `${raiz}foto-remolque.jpg`);
+  await sim.fill("#propioTexto", "Foto hecha ahora (prueba)");
+  const fp = await pulsar(sim, "propio", { de: opB.telefono });
+  ok("simulador: foto propia elegida en el iPhone", /Enviado/.test(fp), fp);
+  await sim.setInputFiles("#propio", `${raiz}parte-prueba.pdf`);
+  await sim.fill("#propioTexto", "");
+  const dp = await pulsar(sim, "propio", { de: opB.telefono });
+  ok("simulador: PDF propio elegido en el iPhone", /Enviado/.test(dp), dp);
+  await sim.setInputFiles("#propio", { name: "no-es-foto.gif", mimeType: "image/jpeg", buffer: Buffer.from("GIF89a no es una foto") });
+  const malo = await pulsar(sim, "propio", { de: opB.telefono });
+  ok("…un fichero que no es foto ni PDF se rechaza aunque diga que es JPEG", /No se ha podido: Solo fotos JPEG o PNG/.test(malo), malo);
+  await alta.bringToFront();
+  ok("…la foto y el PDF propios entran en la captura", await esperarTexto(alta, "[data-testid=contadores-captura]", /^6\s*mensajes\s*1\s*foto\s*1\s*doc/, 20000), await texto(alta, "[data-testid=contadores-captura]"));
+  const propios = sql(`SELECT count(m.media_stored_url) || '/' || count(*) FROM whatsapp_capture_messages m WHERE m.media_url LIKE '%/simulador/%' AND m.id >= (SELECT max(id) FROM whatsapp_capture_messages WHERE text_content = 'Foto hecha ahora (prueba)')`);
+  ok("…y quedan guardados en el almacén de pruebas", propios === "2/2", propios);
   await ctx.close();
 }
 

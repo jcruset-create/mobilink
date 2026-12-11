@@ -16,7 +16,11 @@
  *      authenticated, y prueba EFECTIVA (SET ROLE anon / authenticated y leer).
  *      Si algo no cuadra, se para con error y se deshace todo el ensayo.
  *
- * La salida final es una tabla con una fila por comprobación (todas «OK»).
+ * La salida final es una tabla con una fila por comprobación: todas «OK»
+ * (o «AVISO» en la lectura real si el editor no puede hacerse pasar por anon;
+ * esa prueba se hace también desde fuera con la clave pública).
+ * Al terminar, la migración QUEDA APLICADA en staging. Si alguna comprobación
+ * sale MAL, se deshace todo y no queda nada aplicado.
  * Vuelta atrás: ensayo-016-staging-vuelta-atras.sql (usa la copia del paso 1).
  *
  * NO es para producción: en producción la 016 se aplica con su fichero, y la
@@ -109,38 +113,54 @@ BEGIN
 END $$;
 
 -- ── 4. Comprobación (se para si algo no cuadra) ─────────────────────────
-CREATE TEMP TABLE resultado_016 (comprobacion text, valor text, estado text) ON COMMIT DROP;
+CREATE TABLE IF NOT EXISTS ensayo_016.resultado (comprobacion text, valor text, estado text, ejecutado_at timestamptz DEFAULT now());
+TRUNCATE ensayo_016.resultado;
 
 DO $$
-DECLARE t text; rol text; leido boolean; malas int := 0;
+DECLARE t text; rol text; leido boolean; puede boolean; malas int := 0;
 BEGIN
   FOREACH t IN ARRAY ARRAY['whatsapp_messages','whatsapp_capture_messages','whatsapp_capture_sessions','assistance_drafts'] LOOP
-    INSERT INTO resultado_016
+    INSERT INTO ensayo_016.resultado (comprobacion, valor, estado)
     SELECT t || ' · RLS', c.relrowsecurity::text, CASE WHEN c.relrowsecurity THEN 'OK' ELSE 'MAL' END
       FROM pg_class c WHERE c.oid = ('public.' || t)::regclass;
-    INSERT INTO resultado_016
+    INSERT INTO ensayo_016.resultado (comprobacion, valor, estado)
     SELECT t || ' · políticas', count(*)::text, CASE WHEN count(*) = 0 THEN 'OK' ELSE 'MAL' END
       FROM pg_policies WHERE schemaname = 'public' AND tablename = t;
     FOREACH rol IN ARRAY ARRAY['anon','authenticated'] LOOP
-      INSERT INTO resultado_016
+      INSERT INTO ensayo_016.resultado (comprobacion, valor, estado)
       SELECT t || ' · permisos de ' || rol,
              (has_table_privilege(rol, ('public.' || t)::regclass, 'SELECT,INSERT,UPDATE,DELETE'))::text,
              CASE WHEN has_table_privilege(rol, ('public.' || t)::regclass, 'SELECT,INSERT,UPDATE,DELETE') THEN 'MAL' ELSE 'OK' END;
-      -- Prueba efectiva: leer con ese rol tiene que fallar.
+      -- Prueba efectiva: leer con ese rol tiene que fallar. Primero se mira
+      -- si este usuario PUEDE hacerse pasar por el rol: si no puede, la prueba
+      -- no vale (un «permiso denegado» al cambiar de rol no es un OK) y sale
+      -- como AVISO; la lectura real con la clave pública se prueba aparte.
       BEGIN
         EXECUTE format('SET LOCAL ROLE %I', rol);
-        EXECUTE format('SELECT true FROM public.%I LIMIT 1', t) INTO leido;
-        leido := true;
-      EXCEPTION WHEN insufficient_privilege THEN
-        leido := false;
+        puede := true;
+        RESET ROLE;
+      EXCEPTION WHEN OTHERS THEN
+        puede := false;
       END;
-      RESET ROLE;
-      INSERT INTO resultado_016 VALUES (t || ' · lectura real como ' || rol,
-        CASE WHEN leido THEN 'leído' ELSE 'denegado' END, CASE WHEN leido THEN 'MAL' ELSE 'OK' END);
+      IF puede THEN
+        BEGIN
+          EXECUTE format('SET LOCAL ROLE %I', rol);
+          EXECUTE format('SELECT true FROM public.%I LIMIT 1', t) INTO leido;
+          leido := true;
+        EXCEPTION WHEN insufficient_privilege THEN
+          leido := false;
+        END;
+        RESET ROLE;
+        INSERT INTO ensayo_016.resultado (comprobacion, valor, estado) VALUES (t || ' · lectura real como ' || rol,
+          CASE WHEN leido THEN 'leído' ELSE 'denegado' END, CASE WHEN leido THEN 'MAL' ELSE 'OK' END);
+      ELSE
+        INSERT INTO ensayo_016.resultado (comprobacion, valor, estado) VALUES (t || ' · lectura real como ' || rol,
+          'no comprobable desde aquí (no se puede cambiar de rol)', 'AVISO');
+      END IF;
     END LOOP;
   END LOOP;
 
-  INSERT INTO resultado_016
+  INSERT INTO ensayo_016.resultado (comprobacion, valor, estado)
   SELECT 'secuencias · permisos de anon/authenticated', count(*)::text, CASE WHEN count(*) = 0 THEN 'OK' ELSE 'MAL' END
     FROM ensayo_016.copia_estado e
     JOIN pg_class c ON c.relname = e.relname AND c.relkind = 'S'
@@ -149,7 +169,7 @@ BEGIN
     JOIN pg_roles r ON r.oid = a.grantee AND r.rolname IN ('anon','authenticated');
 
   -- El servidor (dueño) sigue leyendo y escribiendo como siempre.
-  INSERT INTO resultado_016
+  INSERT INTO ensayo_016.resultado (comprobacion, valor, estado)
   SELECT 'dueño de las tablas (el servidor) no queda afectado',
          string_agg(DISTINCT pg_get_userbyid(c.relowner), ','),
          CASE WHEN bool_and(NOT c.relforcerowsecurity) THEN 'OK' ELSE 'MAL' END
@@ -157,7 +177,7 @@ BEGIN
    WHERE c.oid IN ('public.whatsapp_messages'::regclass, 'public.whatsapp_capture_messages'::regclass,
                    'public.whatsapp_capture_sessions'::regclass, 'public.assistance_drafts'::regclass);
 
-  INSERT INTO resultado_016
+  INSERT INTO ensayo_016.resultado (comprobacion, valor, estado)
   SELECT 'filas intactas (copia = tabla)', format('%s/%s/%s/%s',
            (SELECT count(*) FROM public.whatsapp_messages), (SELECT count(*) FROM public.whatsapp_capture_messages),
            (SELECT count(*) FROM public.whatsapp_capture_sessions), (SELECT count(*) FROM public.assistance_drafts)),
@@ -165,15 +185,18 @@ BEGIN
                AND (SELECT count(*) FROM public.assistance_drafts) >= (SELECT count(*) FROM ensayo_016.datos_assistance_drafts)
               THEN 'OK' ELSE 'MAL' END;
 
-  INSERT INTO resultado_016 VALUES ('migración aplicada dos veces sin error (idempotente)', '2 pasadas', 'OK');
+  INSERT INTO ensayo_016.resultado (comprobacion, valor, estado) VALUES ('migración aplicada dos veces sin error (idempotente)', '2 pasadas', 'OK');
 
-  SELECT count(*) INTO malas FROM resultado_016 WHERE estado <> 'OK';
+  SELECT count(*) INTO malas FROM ensayo_016.resultado WHERE estado = 'MAL';
   IF malas > 0 THEN
     RAISE EXCEPTION 'ENSAYO 016: % comprobación(es) MAL; se deshace todo: %', malas,
-      (SELECT string_agg(comprobacion || '=' || valor, '; ') FROM resultado_016 WHERE estado <> 'OK');
+      (SELECT string_agg(comprobacion || '=' || valor, '; ') FROM ensayo_016.resultado WHERE estado = 'MAL');
   END IF;
 END $$;
 
-SELECT * FROM resultado_016 ORDER BY comprobacion;
-
 COMMIT;
+
+-- Lo último que se ejecuta es esta consulta, para que el editor de Supabase
+-- enseñe la tabla de comprobaciones (solo muestra el resultado del final).
+SELECT comprobacion, valor, estado FROM ensayo_016.resultado
+ ORDER BY CASE estado WHEN 'MAL' THEN 0 WHEN 'AVISO' THEN 1 ELSE 2 END, comprobacion;

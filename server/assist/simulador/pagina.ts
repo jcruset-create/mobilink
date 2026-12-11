@@ -92,6 +92,14 @@ export function paginaSimulador(): string {
     <button class="verde" data-p="libre">Enviar texto</button>
   </div>
 
+  <h2>Tu foto o documento</h2>
+  <div class="caja">
+    <label for="propio">Haz una foto o elige una (JPEG o PNG) o un PDF, de hasta 7 MB. Solo datos ficticios: nada con personas, matrículas o documentos reales.</label>
+    <input id="propio" type="file" accept="image/jpeg,image/png,application/pdf">
+    <input id="propioTexto" placeholder="Texto que acompaña (opcional)">
+    <button class="verde" data-p="propio">Enviar mi foto o PDF</button>
+  </div>
+
   <h2>Código de verificación</h2>
   <div class="caja">
     <label for="codigo">Los 6 números que enseña la pantalla de alta</label>
@@ -183,19 +191,30 @@ export function paginaSimulador(): string {
       case "retrasado": return { mensajes: [{ tipo: "texto", texto: TX.retrasado }], retrasoSeg: Number($("retraso").value) };
       case "enlace": var u = $("enlace").value.trim(); if (!u) throw new Error("Pega antes un enlace."); return { mensajes: [{ tipo: "texto", texto: "Estoy aquí: " + u }] };
       case "libre": var x = $("libre").value.trim(); if (!x) throw new Error("Escribe un texto."); return { mensajes: [{ tipo: "texto", texto: x, reenviado: $("reenviado").checked }] };
+      case "propio":
+        var f = $("propio").files && $("propio").files[0];
+        if (!f) throw new Error("Elige antes una foto o un PDF.");
+        if (f.size > 7 * 1024 * 1024) throw new Error("El fichero pasa de 7 MB.");
+        return new Promise(function (ok, ko) {
+          var lector = new FileReader();
+          lector.onload = function () { ok({ mensajes: [{ tipo: "propio", datos: String(lector.result), texto: $("propioTexto").value.trim() || undefined }] }); };
+          lector.onerror = function () { ko(new Error("No se ha podido leer el fichero.")); };
+          lector.readAsDataURL(f);
+        });
       case "codigo": var c = $("codigo").value.replace(/\\D/g, ""); if (c.length !== 6) throw new Error("El código tiene 6 números."); return { mensajes: [{ tipo: "texto", texto: "MOBILINK VERIFICAR " + c }] };
     }
     throw new Error("Desconocido");
   }
   document.querySelectorAll("button[data-p]").forEach(function (b) {
     b.addEventListener("click", function () {
-      var cuerpo;
-      try { cuerpo = preset(b.getAttribute("data-p")); } catch (e) { $("estado").textContent = e.message; return; }
-      cuerpo.de = $("de").value || $("deOtro").value;
-      if (!cuerpo.de) { $("estado").textContent = "Elige o escribe el teléfono que envía."; return; }
+      var de = $("de").value || $("deOtro").value;
+      if (!de) { $("estado").textContent = "Elige o escribe el teléfono que envía."; return; }
       var botones = document.querySelectorAll("button"); botones.forEach(function (x) { x.disabled = true; });
       $("estado").textContent = "Enviando…";
-      api("/api/pruebas/simulador/enviar", cuerpo).then(function (j) {
+      Promise.resolve().then(function () { return preset(b.getAttribute("data-p")); }).then(function (cuerpo) {
+        cuerpo.de = de;
+        return api("/api/pruebas/simulador/enviar", cuerpo);
+      }).then(function (j) {
         $("estado").textContent = j.programado ? ("Programado: llegará en " + j.retrasoSeg + " s.") : "Enviado. Vuelve al alta: se actualiza sola.";
         return cargar();
       }).catch(function (e) { $("estado").textContent = "No se ha podido: " + e.message; })

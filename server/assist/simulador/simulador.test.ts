@@ -4,7 +4,7 @@ import { join } from "node:path";
 import twilio from "twilio";
 import { describe, expect, it } from "vitest";
 
-import { firmaTwilio, medioSimulado, simuladorPermitido, validarMensajes } from "./index.ts";
+import { firmaTwilio, MAX_FICHERO_PROPIO, medioSimulado, simuladorPermitido, tipoDeContenido, validarMensajes } from "./index.ts";
 
 const STAGING = {
   MOBILINK_ENTORNO: "staging",
@@ -121,5 +121,38 @@ describe("Webfleet simulado", async () => {
     expect(fuente.match(/webfleetSimuladoActivo\(\)/g)).toHaveLength(2);
     const tc = readFileSync(join(import.meta.dirname, "../../tyrecontrol/webfleetCredenciales.ts"), "utf8");
     expect(tc).not.toMatch(/simulador|SIMULADO/);
+  });
+});
+
+describe("simulador: foto o PDF propios del iPhone", () => {
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
+  const pdf = Buffer.from("%PDF-1.7\n%prueba");
+  const b64 = (b: Buffer, tipo = "image/jpeg") => `data:${tipo};base64,${b.toString("base64")}`;
+
+  it("acepta JPEG, PNG y PDF por su contenido, no por el nombre ni el tipo que diga el navegador", () => {
+    expect(validarMensajes([{ tipo: "propio", datos: b64(jpg) }])[0]).toMatchObject({ tipo: "propio", contentType: "image/jpeg", ext: "jpg" });
+    expect(validarMensajes([{ tipo: "propio", datos: b64(png, "application/pdf") }])[0]).toMatchObject({ contentType: "image/png", ext: "png" });
+    expect(validarMensajes([{ tipo: "propio", datos: pdf.toString("base64"), texto: "parte" }])[0]).toMatchObject({ contentType: "application/pdf", ext: "pdf", texto: "parte" });
+  });
+
+  it("rechaza lo que no es foto ni PDF, lo vacío y lo que pasa del máximo", () => {
+    expect(() => validarMensajes([{ tipo: "propio", datos: b64(Buffer.from("GIF89a....")) }])).toThrow(/JPEG o PNG/);
+    expect(() => validarMensajes([{ tipo: "propio", datos: b64(Buffer.from("MZ\x90\x00 ejecutable")) }])).toThrow(/JPEG o PNG/);
+    expect(() => validarMensajes([{ tipo: "propio", datos: "" }])).toThrow(/vacío/);
+    const grande = Buffer.concat([jpg, Buffer.alloc(MAX_FICHERO_PROPIO)]);
+    expect(() => validarMensajes([{ tipo: "propio", datos: grande.toString("base64") }])).toThrow(/7 MB/);
+    expect(tipoDeContenido(Buffer.alloc(0))).toBeNull();
+  });
+
+  it("en base64 cabe en el límite global de 10 MB del JSON del servidor", () => {
+    expect(Math.ceil(MAX_FICHERO_PROPIO / 3) * 4 + 1000).toBeLessThan(10 * 1024 * 1024);
+  });
+
+  it("los PNG subidos se leen del almacén de pruebas como los JPEG y los PDF", () => {
+    const u = "https://roninkyaqspavnggmdfm.supabase.co/storage/v1/object/sign/roadside/simulador/0123456789abcdef01234567.png?token=x";
+    const env = { MOBILINK_ENTORNO: "staging", ALTA_SIMULADOR: "1", TWILIO_AUTH_TOKEN: "t", PUBLIC_APP_URL: "https://mobilink-staging.onrender.com", SUPABASE_URL: "https://roninkyaqspavnggmdfm.supabase.co" };
+    expect(medioSimulado(u, env)).toBe("simulador/0123456789abcdef01234567.png");
+    expect(medioSimulado(u.replace(".png", ".gif"), env)).toBeNull();
   });
 });

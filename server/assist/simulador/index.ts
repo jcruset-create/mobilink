@@ -72,7 +72,17 @@ export const FICHEROS = {
 } as const;
 export type NombreFichero = keyof typeof FICHEROS;
 
-const RE_RUTA_SIMULADA = /^simulador\/[A-Za-z0-9_-]{8,80}\.(jpg|pdf)$/;
+const RE_RUTA_SIMULADA = /^simulador\/[A-Za-z0-9_-]{8,80}\.(jpg|png|pdf)$/;
+
+/** Tipos de fichero propio que acepta el simulador (por su contenido, no por el nombre). */
+export const MAX_FICHERO_PROPIO = 7 * 1024 * 1024; // en base64 cabe en el límite global de 10 MB del JSON
+export function tipoDeContenido(b: Buffer): { tipo: string; ext: "jpg" | "png" | "pdf" } | null {
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { tipo: "image/jpeg", ext: "jpg" };
+  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { tipo: "image/png", ext: "png" };
+  if (b.length >= 5 && b.subarray(0, 5).toString("latin1") === "%PDF-") return { tipo: "application/pdf", ext: "pdf" };
+  return null;
+}
+const TIPO_POR_EXT: Record<string, string> = { jpg: "image/jpeg", png: "image/png", pdf: "application/pdf" };
 
 /**
  * Si `url` es un adjunto subido por el simulador, su ruta en el bucket; si no,
@@ -101,13 +111,17 @@ export function medioSimulado(url: string, env: Env = process.env): string | nul
 export async function descargarMedioSimulado(ruta: string): Promise<{ cuerpo: Buffer; contentType: string }> {
   const { data, error } = await supabase.storage.from(SUPABASE_ROADSIDE_BUCKET).download(ruta);
   if (error || !data) throw new Error(`Almacén de pruebas: ${error?.message ?? "sin datos"}`);
-  return { cuerpo: Buffer.from(await data.arrayBuffer()), contentType: ruta.endsWith(".pdf") ? "application/pdf" : "image/jpeg" };
+  return { cuerpo: Buffer.from(await data.arrayBuffer()), contentType: TIPO_POR_EXT[ruta.split(".").pop() ?? ""] ?? "application/octet-stream" };
 }
 
 async function subirFichero(nombre: NombreFichero): Promise<string> {
   const f = FICHEROS[nombre];
-  const ruta = `simulador/${randomBytes(12).toString("hex")}.${f.ext}`;
-  const { error } = await supabase.storage.from(SUPABASE_ROADSIDE_BUCKET).upload(ruta, readFileSync(join(DIR, f.fichero)), { contentType: f.tipo, upsert: false });
+  return subirContenido(readFileSync(join(DIR, f.fichero)), f.tipo, f.ext);
+}
+
+async function subirContenido(cuerpo: Buffer, tipo: string, ext: string): Promise<string> {
+  const ruta = `simulador/${randomBytes(12).toString("hex")}.${ext}`;
+  const { error } = await supabase.storage.from(SUPABASE_ROADSIDE_BUCKET).upload(ruta, cuerpo, { contentType: tipo, upsert: false });
   if (error) throw new Error(`No se ha podido subir el fichero de prueba: ${error.message}`);
   const { data, error: e2 } = await supabase.storage.from(SUPABASE_ROADSIDE_BUCKET).createSignedUrl(ruta, 3600);
   if (e2 || !data?.signedUrl) throw new Error(`No se ha podido firmar el fichero de prueba: ${e2?.message ?? "sin enlace"}`);
@@ -133,7 +147,8 @@ export function anotarPushSimulado(tecnico: string, titulo: string, texto: strin
 export type MensajeSimulado =
   | { tipo: "texto"; texto: string; reenviado?: boolean }
   | { tipo: "ubicacion"; lat: number; lng: number; direccion?: string }
-  | { tipo: "fichero"; fichero: NombreFichero; texto?: string };
+  | { tipo: "fichero"; fichero: NombreFichero; texto?: string }
+  | { tipo: "propio"; cuerpo: Buffer; contentType: string; ext: string; texto?: string };
 
 export function validarMensajes(v: unknown): MensajeSimulado[] {
   if (!Array.isArray(v) || v.length === 0 || v.length > 10) throw new ErrorSimulador(400, "Entre 1 y 10 mensajes por envío.");
@@ -147,6 +162,16 @@ export function validarMensajes(v: unknown): MensajeSimulado[] {
       const lat = Number(m.lat), lng = Number(m.lng);
       if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw new ErrorSimulador(400, "Coordenadas no válidas.");
       return { tipo: "ubicacion", lat, lng, direccion: m.direccion ? String(m.direccion).slice(0, 200) : undefined };
+    }
+    if (m?.tipo === "propio") {
+      // Foto o PDF elegido en el iPhone, en base64. Se mira el contenido real.
+      const b64 = String(m.datos ?? "").replace(/^data:[^,]*,/, "");
+      if (!b64 || b64.length > Math.ceil(MAX_FICHERO_PROPIO / 3) * 4 + 8) throw new ErrorSimulador(400, "Fichero vacío o de más de 7 MB.");
+      const cuerpo = Buffer.from(b64, "base64");
+      if (!cuerpo.length || cuerpo.length > MAX_FICHERO_PROPIO) throw new ErrorSimulador(400, "Fichero vacío o de más de 7 MB.");
+      const t = tipoDeContenido(cuerpo);
+      if (!t) throw new ErrorSimulador(400, "Solo fotos JPEG o PNG, o documentos PDF.");
+      return { tipo: "propio", cuerpo, contentType: t.tipo, ext: t.ext, texto: m.texto ? String(m.texto).slice(0, 500) : undefined };
     }
     if (m?.tipo === "fichero" && typeof m.fichero === "string" && m.fichero in FICHEROS) {
       return { tipo: "fichero", fichero: m.fichero as NombreFichero, texto: m.texto ? String(m.texto).slice(0, 500) : undefined };
@@ -178,6 +203,11 @@ async function aPayload(m: MensajeSimulado, de: string, sid: string): Promise<Re
     p.Latitude = String(m.lat);
     p.Longitude = String(m.lng);
     if (m.direccion) p.Address = m.direccion;
+  } else if (m.tipo === "propio") {
+    p.NumMedia = "1";
+    p.MediaContentType0 = m.contentType;
+    p.MediaUrl0 = await subirContenido(m.cuerpo, m.contentType, m.ext);
+    if (m.texto) p.Body = m.texto;
   } else {
     p.NumMedia = "1";
     p.MediaContentType0 = FICHEROS[m.fichero].tipo;
@@ -262,7 +292,7 @@ export function createSimuladorRouter(opts: {
     res.json({ operador: op.nombre, telefonos: await telefonosPropios(op), registro: registro.get(op.usuario) ?? [], push: pushSimulados.slice(0, 10) });
   });
 
-  r.post("/api/pruebas/simulador/enviar", opts.proteger, express.json({ limit: "64kb" }), async (req, res) => {
+  r.post("/api/pruebas/simulador/enviar", opts.proteger, express.json({ limit: "10mb" }), async (req, res) => {
     const op = await operador(req, res);
     if (!op) return;
     try {
@@ -277,7 +307,7 @@ export function createSimuladorRouter(opts: {
       const preparados: { tipo: string; p: Record<string, string> }[] = [];
       for (const m of mensajes) {
         const sid = `SMsim${randomBytes(14).toString("hex")}`;
-        preparados.push({ tipo: m.tipo === "fichero" ? m.fichero : m.tipo, p: await aPayload(m, de, sid) });
+        preparados.push({ tipo: m.tipo === "fichero" ? m.fichero : m.tipo === "propio" ? `propio (${m.ext})` : m.tipo, p: await aPayload(m, de, sid) });
       }
       const enviar = async () => {
         for (const { tipo, p } of preparados) {

@@ -38,6 +38,8 @@ BEGIN
   END LOOP;
 END $$;
 
+COMMIT;
+
 -- Comprobación: el estado vuelve a ser el de la copia.
 SELECT e.relname, e.rls AS rls_antes, c.relrowsecurity AS rls_ahora,
        (SELECT count(*) FROM ensayo_016.copia_permisos p WHERE p.relname = e.relname) AS permisos_antes,
@@ -48,7 +50,6 @@ SELECT e.relname, e.rls AS rls_antes, c.relrowsecurity AS rls_ahora,
   JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
  ORDER BY 1;
 
-COMMIT;
 
 -- Para repetir el ensayo desde cero, después de volver atrás:
 --   DROP SCHEMA ensayo_016 CASCADE;
