@@ -8,18 +8,22 @@
  *                   búsqueda de evidencia. Solo en sitio: las tres operaciones
  *                   trabajan sobre un neumático MONTADO (unidad 1), y una
  *                   reparación que exige desmontar no se sincroniza.
- *   · SUSTITUCION desde el almacén de la empresa en TC → `tc_sustituir_neumatico`
- *                   con los mismos argumentos que `prepararSustitucion`.
- *   · SUSTITUCION con otra procedencia (D4) → `tc_desmontar_neumatico` del
- *                   saliente + `tc_montar_fuera_almacen` del entrante: NO
+ *   · SUSTITUCION desde el almacén de la empresa en TC → `tc_assist_sustituir_desde_almacen`
+ *                   (envuelve `tc_sustituir_neumatico` con los argumentos de
+ *                   `prepararSustitucion`).
+ *   · SUSTITUCION con otra procedencia (D4) → `tc_sustituir_fuera_almacen_atomica`
+ *                   (unidad 7, D3): desmontaje + alta o reutilización del
+ *                   entrante (D2) + montaje en UNA transacción de TC. NO
  *                   descuenta stock de TC.
- *   · DESMONTAJE  → `tc_desmontar_neumatico`.
+ *   · DESMONTAJE  → `tc_assist_desmontar_neumatico`.
  *
- * Destino del retirado (D5) → estado del neumático en TC. Solo se manda lo que
- * tiene un equivalente EXACTO en `tc_desmontar_neumatico` (que admite
- * `almacen`, `reparacion`, `descartado` y `pendiente_reciclaje`). El resto no se
- * adivina: la operación no se encola (`destino_sin_equivalente_tc`) y lo decide
- * una persona. Ver docs/tyrecontrol/f2-escrituras-staging.md (preguntas abiertas).
+ * Las tres RPC son de `tyrecontrol_assist_escrituras_seguras_f2_7.sql`: llevan
+ * la correlación (idempotentes: la segunda llamada devuelve lo ya aplicado) y
+ * el testigo completo (montaje, vehículo, posición y neumático), que TC
+ * comprueba con el montaje BLOQUEADO.
+ *
+ * Destino del retirado (D1 de la unidad 7) → estado + ubicación física +
+ * destino previsto en TC (`retiradaTc`). Ver docs/tyrecontrol/f2-7-escrituras-seguras.md.
  */
 
 import { admiteEnSitio, type ResultadoReparacion, type TipoReparacion } from "../reparacion.ts";
@@ -28,7 +32,7 @@ import { datosParaRpc, tieneIdentidad, type IdentidadEntrante } from "../sustitu
 import type { OperacionTc } from "../operaciones.ts";
 import {
   kmParaEnvio, OPERACION_COLA,
-  type DatosReparacion, type DatosRetirada, type DatosSustitucion, type DestinoRetiradoF2, type ProcedenciaEntrante, type TipoOperacion,
+  type DatosReparacion, type DatosRetirada, type DatosSustitucion, type ProcedenciaEntrante, type TipoOperacion,
 } from "./dominio.ts";
 
 /* ── Llaves ──────────────────────────────────────────────────────────────── */
@@ -63,24 +67,43 @@ export function tiposColaActivos(env: Env = process.env): string[] {
   return (Object.keys(LLAVE_TIPO) as TipoOperacion[]).filter((t) => envioTipoActivo(t, env)).map((t) => OPERACION_COLA[t]);
 }
 
-/* ── D5 · destino del retirado → estado en TC ────────────────────────────── */
+/* ── D1 · destino del retirado → estado + ubicación + destino previsto ───── */
+
+export type EstadoRetiradoTc = "almacen" | "desmontado" | "pendiente_recauchutado" | "en_recauchutado" | "pendiente_reciclaje" | "descartado";
+export type UbicacionTc = "almacen_empresa" | "taller" | "cliente" | "recauchutador" | "gestor_residuos" | "transito" | "sin_determinar";
+export type DestinoPrevistoTc = "almacen" | "recauchutado" | "reciclaje";
+export type RetiradaTc = {
+  estado: EstadoRetiradoTc; ubicacion: UbicacionTc; destinoPrevisto: DestinoPrevistoTc | null;
+  /** ¿Cambia el stock de TC? Solo la entrada confirmada en almacén (+1 usado, contado por ficha). */
+  tocaStock: boolean;
+};
 
 /**
- * Equivalencia EXACTA con el estado que admite `tc_desmontar_neumatico`.
- * `null` = no hay equivalente: no se manda nada.
- *   almacen_cliente   → almacen (vuelve al stock de usados de la empresa; solo
- *                       con `confirmaAlmacenCliente`, que exige la unidad 1)
- *   reciclaje_desecho → pendiente_reciclaje (no lo da de baja: lo decide TC)
- *   recauchutado, recogido_taller, entregado_cliente, pendiente → sin equivalente
+ * La equivalencia EXACTA de D1. Las mismas nueve combinaciones son las únicas
+ * que admite `tc_assist_validar_retirada` en TC: lo que no esté aquí, TC lo
+ * rechaza (`RETIRADA_NO_VALIDA`). `desmontado` es el único estado nuevo.
  */
-export const ESTADO_TC_DE_DESTINO: Record<DestinoRetiradoF2, "almacen" | "pendiente_reciclaje" | null> = {
-  almacen_cliente: "almacen",
-  reciclaje_desecho: "pendiente_reciclaje",
-  recauchutado: null,
-  recogido_taller: null,
-  entregado_cliente: null,
-  pendiente: null,
-};
+export function retiradaTc(r: Pick<DatosRetirada, "destinoRetirado" | "confirmaAlmacenCliente" | "confirmaDestino">): RetiradaTc | null {
+  const conf = r.confirmaDestino === true;
+  switch (r.destinoRetirado) {
+    case "almacen_cliente":
+      return r.confirmaAlmacenCliente === true
+        ? { estado: "almacen", ubicacion: "almacen_empresa", destinoPrevisto: null, tocaStock: true }
+        : { estado: "desmontado", ubicacion: "transito", destinoPrevisto: "almacen", tocaStock: false };
+    case "recauchutado":
+      return conf
+        ? { estado: "en_recauchutado", ubicacion: "recauchutador", destinoPrevisto: "recauchutado", tocaStock: false }
+        : { estado: "pendiente_recauchutado", ubicacion: "taller", destinoPrevisto: "recauchutado", tocaStock: false };
+    case "recogido_taller": return { estado: "desmontado", ubicacion: "taller", destinoPrevisto: null, tocaStock: false };
+    case "entregado_cliente": return { estado: "desmontado", ubicacion: "cliente", destinoPrevisto: null, tocaStock: false };
+    case "reciclaje_desecho":
+      return conf
+        ? { estado: "descartado", ubicacion: "gestor_residuos", destinoPrevisto: null, tocaStock: false }
+        : { estado: "pendiente_reciclaje", ubicacion: "taller", destinoPrevisto: "reciclaje", tocaStock: false };
+    case "pendiente": return { estado: "desmontado", ubicacion: "sin_determinar", destinoPrevisto: null, tocaStock: false };
+    default: return null;
+  }
+}
 
 /* ── La llamada ──────────────────────────────────────────────────────────── */
 
@@ -93,7 +116,7 @@ export type Envio =
 
 /** Lo de la operación que hace falta para construir el envío. */
 export type OpParaEnvio = {
-  id: number; assistanceId: number; tipo: TipoOperacion; tcVehiculoId: string; tcEmpresaId: string;
+  id: number; assistanceId: number; correlationId: string; tipo: TipoOperacion; tcVehiculoId: string; tcEmpresaId: string;
   posicionId: string | null; codigoPosicion: string; montajeEsperado: string | null; neumaticoEsperado: string | null;
   datos: unknown; observaciones: string | null; destinoPorConfirmar: boolean;
   km: { valor: number; origen: string; registradoAtMs: number | null } | null; createdAtMs: number;
@@ -146,18 +169,23 @@ export function construirEnvio(op: OpParaEnvio, lectura: LecturaParaEnvio = { km
 
   const r = (op.datos ?? {}) as DatosRetirada;
   if (!r.motivoDesmontaje || !r.destinoRetirado) return no("incompleta", "Faltan el motivo o el destino del neumático retirado.");
-  const estadoTc = ESTADO_TC_DE_DESTINO[r.destinoRetirado];
-  if (!estadoTc) {
-    return no("destino_sin_equivalente_tc", `El destino «${r.destinoRetirado}» no tiene equivalente en TyreControl: lo decide la oficina.`);
-  }
-  if (r.destinoRetirado === "almacen_cliente" && r.confirmaAlmacenCliente !== true) {
-    return no("confirmar_almacen", "Falta confirmar que el neumático entra en el almacén del cliente (D5).");
-  }
-  const desmontar: PasoTc = {
-    operacion: "TC_TYRE_REMOVE", rpc: "tc_desmontar_neumatico",
-    argumentos: { p_montaje: op.montajeEsperado, p_km: km.km, p_motivo: r.motivoDesmontaje, p_nuevo_estado: estadoTc, p_obs: obsDe(op) },
+  const ret = retiradaTc(r);
+  if (!ret) return no("destino_desconocido", `Destino «${r.destinoRetirado}» desconocido.`);
+  if (!op.posicionId) return no("sin_posicion", "La operación no tiene la posición de TC.");
+  if (!op.correlationId) return no("sin_correlacion", "La operación no tiene correlación.");
+  // Testigo completo: TC lo comprueba con el montaje bloqueado (D9) y la correlación hace la llamada idempotente.
+  const testigo = {
+    p_correlacion: op.correlationId, p_montaje: op.montajeEsperado, p_vehiculo: op.tcVehiculoId,
+    p_posicion: op.posicionId, p_neumatico: op.neumaticoEsperado,
   };
-  if (op.tipo === "DESMONTAJE") return { ok: true, via: "rpc", pasos: [desmontar], avisos };
+  if (op.tipo === "DESMONTAJE") {
+    return { ok: true, via: "rpc", avisos, pasos: [{
+      operacion: "TC_TYRE_REMOVE", rpc: "tc_assist_desmontar_neumatico",
+      argumentos: { ...testigo, p_km: km.km, p_motivo: r.motivoDesmontaje, p_estado: ret.estado, p_ubicacion: ret.ubicacion,
+        p_destino_previsto: ret.destinoPrevisto, p_obs: obsDe(op) },
+    }] };
+  }
+  const retirado = { p_estado_retirado: ret.estado, p_ubicacion_retirado: ret.ubicacion, p_destino_previsto_retirado: ret.destinoPrevisto };
 
   const e = (op.datos as DatosSustitucion).entrante;
   if (!e?.procedencia || !e.condicion) return no("incompleta", "Faltan la procedencia o la condición del neumático que entra.");
@@ -167,32 +195,32 @@ export function construirEnvio(op: OpParaEnvio, lectura: LecturaParaEnvio = { km
   };
   if (e.procedencia === "almacen_empresa_tc") {
     if (!e.productoAlmacenId) return no("incompleta", "Falta el producto del almacén.");
-    // Mismos argumentos que `prepararSustitucion` (sustitucionServicio.ts).
+    // Los argumentos de `prepararSustitucion` (sustitucionServicio.ts), más testigo, correlación y D1.
     return {
       ok: true, via: "rpc", avisos, pasos: [{
-        operacion: "TC_TYRE_REPLACE", rpc: "tc_sustituir_neumatico",
+        operacion: "TC_TYRE_REPLACE", rpc: "tc_assist_sustituir_desde_almacen",
         argumentos: {
-          p_montaje_actual: op.montajeEsperado, p_producto_almacen: e.productoAlmacenId,
+          ...testigo, p_producto_almacen: e.productoAlmacenId,
           p_control_individual: tieneIdentidad(identidad) ? true : null, p_datos: datosParaRpc(identidad),
-          p_motivo_desmontaje: r.motivoDesmontaje, p_destino_retirado: estadoTc, p_km: km.km, p_obs: obsDe(op),
+          p_motivo_desmontaje: r.motivoDesmontaje, ...retirado, p_km: km.km, p_obs: obsDe(op),
           p_forzar_medida: false, p_condicion: e.condicion,
         },
       }],
     };
   }
-  if (!op.posicionId) return no("sin_posicion", "La operación no tiene la posición de TC.");
-  // Fuera de almacén (D4): no toca el stock de TC. `p_fecha` no se manda: la pone TC.
+  // Fuera de almacén (D3/D4): UNA transacción en TC y sin tocar el stock. La
+  // identidad del entrante (D2) la resuelve TC dentro de esa transacción.
   const datos: Record<string, string> = { ...datosParaRpc(identidad) };
   for (const [k, v] of [["marca", e.marca], ["modelo", e.modelo], ["medida", e.medida]] as const) if (v) datos[k] = v;
   if (e.profundidadInicialMm != null) datos.profundidad_actual_mm = String(e.profundidadInicialMm);
   const motivo = [`Assist · ${PROCEDENCIA_TEXTO[e.procedencia]}`, e.proveedor ? `proveedor ${recorte(e.proveedor, 80)}` : null,
     e.documento ? `doc. ${recorte(e.documento, 60)}` : null, `condición ${e.condicion}`].filter(Boolean).join(" · ");
   return {
-    ok: true, via: "rpc", avisos, pasos: [desmontar, {
-      operacion: "TC_TYRE_MOUNT", rpc: "tc_montar_fuera_almacen",
+    ok: true, via: "rpc", avisos, pasos: [{
+      operacion: "TC_TYRE_REPLACE", rpc: "tc_sustituir_fuera_almacen_atomica",
       argumentos: {
-        p_vehiculo: op.tcVehiculoId, p_posicion: op.posicionId, p_control_individual: tieneIdentidad(identidad),
-        p_datos: datos, p_motivo: motivo, p_km: km.km, p_obs: obsDe(op),
+        ...testigo, p_entrante: datos, p_motivo: motivo, p_km: km.km, p_motivo_desmontaje: r.motivoDesmontaje,
+        ...retirado, p_control_individual: tieneIdentidad(identidad), p_obs: obsDe(op),
       },
     }],
   };
@@ -206,7 +234,15 @@ export function resumenRespuesta(r: { ok: boolean; codigo?: string; mensaje?: st
   Record<string, unknown> | null {
   if (!r) return null;
   if (r.ok) {
-    const id = typeof r.datos === "string" && /^[0-9a-f-]{36}$/i.test(r.datos) ? r.datos : null;
+    const uuid = (v: unknown) => (typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v) ? v : null);
+    // Las RPC de la unidad 7 devuelven la aplicación: solo ids y banderas, nunca la identidad del neumático.
+    if (r.datos && typeof r.datos === "object") {
+      const a = r.datos as Record<string, unknown>;
+      const id = uuid(a.neumatico_entrante_id) ?? uuid(a.neumatico_saliente_id);
+      return { ok: true, ...(id ? { idTc: id } : {}), yaAplicada: a.ya_aplicada === true,
+        ...(typeof a.entrante_reutilizado === "boolean" ? { entranteReutilizado: a.entrante_reutilizado } : {}) };
+    }
+    const id = uuid(r.datos);
     return { ok: true, ...(id ? { idTc: id } : {}) };
   }
   return { ok: false, codigo: r.codigo ?? "tc_error", mensaje: recorte(r.mensaje ?? null, 160) };

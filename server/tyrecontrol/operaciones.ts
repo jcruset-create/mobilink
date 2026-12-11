@@ -25,6 +25,8 @@ export const OPERACIONES_TC = [
   "TC_VEHICLE_RESOLVE",
   "TC_VEHICLE_STATE",
   "TC_WRITE_PROBE",
+  // Fase 2 · unidad 7: ¿está aplicada en TC esta correlación? (solo lectura)
+  "TC_TYRE_OP_LOOKUP",
   // Contrato de las escrituras futuras. NO implementadas.
   "TC_ASSISTANCE_RECORD",
   "TC_TYRE_MOUNT",

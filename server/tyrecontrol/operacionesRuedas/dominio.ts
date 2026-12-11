@@ -58,6 +58,8 @@ export const DETALLES_SYNC = [
   "EN_COLA", "ENVIANDO", "REINTENTO", "REVISION_MANUAL", "RECHAZADA_TC", "MONTAJE_CAMBIADO", "CANCELADA",
   // Unidad 6: la puerta del conector y la relectura (D10).
   "EMPRESA_NO_AUTORIZADA", "ENTORNO_NO_PERMITIDO", "NO_REGISTRADA", "PARCIAL",
+  // Unidad 7 (D2): la identidad del neumático que entra no cuadra en TC; nada escrito, lo revisa la oficina.
+  "REVISION_IDENTIDAD",
 ] as const;
 export type DetalleSync = (typeof DETALLES_SYNC)[number];
 
@@ -138,7 +140,15 @@ export type Entrante = {
   profundidadInicialMm?: number;
 };
 export type DatosReparacion = { tipoReparacion?: string; resultado?: string };
-export type DatosRetirada = { motivoDesmontaje?: string; destinoRetirado?: DestinoRetiradoF2; confirmaAlmacenCliente?: boolean };
+/**
+ * `confirmaDestino` (unidad 7, D1): el destino ya se ha CUMPLIDO, no solo
+ * decidido. Recauchutado: entregado al recauchutador (si no, pendiente de
+ * envío). Reciclaje/desecho: entregado al gestor y baja confirmada (si no,
+ * pendiente de reciclaje). En los demás destinos no cambia nada.
+ */
+export type DatosRetirada = {
+  motivoDesmontaje?: string; destinoRetirado?: DestinoRetiradoF2; confirmaAlmacenCliente?: boolean; confirmaDestino?: boolean;
+};
 export type DatosSustitucion = DatosRetirada & { entrante?: Entrante };
 export type Datos = DatosReparacion | DatosSustitucion | DatosRetirada;
 
@@ -205,6 +215,9 @@ function leerRetirada(l: Lector, d: Record<string, unknown>, completo: boolean):
     confirmaAlmacenCliente: d.confirmaAlmacenCliente == null ? undefined
       : d.confirmaAlmacenCliente === true ? true : d.confirmaAlmacenCliente === false ? false
       : (l.errores.push({ campo: "datos.confirmaAlmacenCliente", codigo: "tipo" }), undefined),
+    confirmaDestino: d.confirmaDestino == null ? undefined
+      : d.confirmaDestino === true ? true : d.confirmaDestino === false ? false
+      : (l.errores.push({ campo: "datos.confirmaDestino", codigo: "tipo" }), undefined),
   });
   if (completo) {
     falta(l, "datos.motivoDesmontaje", r.motivoDesmontaje);
@@ -263,8 +276,8 @@ function leerEntrante(l: Lector, v: unknown, completo: boolean): Entrante | unde
 export function validarDatos(tipo: TipoOperacion, datos: unknown, completo: boolean): Resultado<Datos> {
   const l: Lector = { errores: [] };
   const permitidas = tipo === "REPARACION" ? ["tipoReparacion", "resultado"]
-    : tipo === "SUSTITUCION" ? ["motivoDesmontaje", "destinoRetirado", "confirmaAlmacenCliente", "entrante"]
-    : ["motivoDesmontaje", "destinoRetirado", "confirmaAlmacenCliente"];
+    : tipo === "SUSTITUCION" ? ["motivoDesmontaje", "destinoRetirado", "confirmaAlmacenCliente", "confirmaDestino", "entrante"]
+    : ["motivoDesmontaje", "destinoRetirado", "confirmaAlmacenCliente", "confirmaDestino"];
   const d = objeto(l, "datos", datos ?? {}, permitidas) ?? {};
   let valor: Datos;
   if (tipo === "REPARACION") {
@@ -465,6 +478,13 @@ export const AVISO_VEHICULO_CAMBIADO = "vehiculo_cambiado";
 
 /** Códigos de la cola que significan «la rueda ya no es la que se validó» (D9). */
 const CODIGOS_CONFLICTO = ["tc_conflict", "tc_montaje_cambiado"];
+/**
+ * Unidad 7 (D2): TC rechazó la operación porque la identidad del neumático que
+ * entra no cuadra (otra empresa, montado en otro vehículo, serie/RFID de otra
+ * goma…). No se escribió nada. Es CONFLICTO: la oficina lo revisa y, si
+ * procede, vuelve a validar (la misma fila de la cola vuelve a empezar).
+ */
+export const CODIGO_REVISION_IDENTIDAD = "tc_identidad_revision";
 
 /**
  * `integration_operations.status` → estado de sincronización de la operación.
@@ -481,6 +501,7 @@ export function estadoSyncDeCola(status: string, retryCount: number, errorCode?:
     case "COMPLETED": return { estado: "ENVIADA", detalle: null };
     case "MANUAL_REVIEW": return { estado: "ERROR", detalle: "REVISION_MANUAL" };
     case "FAILED":
+      if (errorCode === CODIGO_REVISION_IDENTIDAD) return { estado: "CONFLICTO", detalle: "REVISION_IDENTIDAD" };
       if (CODIGOS_CONFLICTO.includes(String(errorCode ?? ""))) return { estado: "CONFLICTO", detalle: "MONTAJE_CAMBIADO" };
       if (errorCode === "empresa_no_autorizada") return { estado: "ERROR", detalle: "EMPRESA_NO_AUTORIZADA" };
       if (errorCode === "tc_entorno_produccion" || errorCode === "tc_entorno_desconocido") return { estado: "ERROR", detalle: "ENTORNO_NO_PERMITIDO" };

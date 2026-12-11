@@ -35,15 +35,22 @@ vi.mock("../../supabase.ts", async () => (await import("../supabaseSobreSql.ts")
 
 /* ── TC simulado para las ESCRITURAS ─────────────────────────────────────── */
 let rpcs: { rpc: string; args: Record<string, unknown> }[] = [];
+const aplicadas = new Map<string, Record<string, unknown>>();
 vi.mock("../sesion.ts", () => ({
   olvidarSesionTc: () => {},
   clienteTyreControl: async () => ({
     rpc: async (rpc: string, args: Record<string, unknown>) => {
-      rpcs.push({ rpc, args });
       const pg = (await import("../../db.ts")).default;
-      if (rpc === "tc_desmontar_neumatico") {
-        const m = (await pg.query(`DELETE FROM tc_montajes_actuales WHERE id = $1 RETURNING id`, [args.p_montaje ?? args.p_montaje_actual])).rows[0];
-        return m ? { data: randomUUID(), error: null } : { data: null, error: { message: "Montaje no encontrado" } };
+      // Lectura de la relectura (unidad 7): ¿está aplicada esta correlación?
+      if (rpc === "tc_assist_aplicacion") return { data: aplicadas.get(String(args.p_correlacion)) ?? null, error: null };
+      rpcs.push({ rpc, args });
+      if (rpc === "tc_assist_desmontar_neumatico") {
+        const corr = String(args.p_correlacion);
+        if (aplicadas.has(corr)) return { data: { ...aplicadas.get(corr), ya_aplicada: true }, error: null };
+        const m = (await pg.query(`DELETE FROM tc_montajes_actuales WHERE id = $1 RETURNING id`, [args.p_montaje])).rows[0];
+        if (!m) return { data: null, error: { message: "MONTAJE_CAMBIADO: el montaje esperado ya no existe (Montaje no encontrado)" } };
+        aplicadas.set(corr, { correlacion: corr, neumatico_saliente_id: args.p_neumatico });
+        return { data: { ...aplicadas.get(corr), ya_aplicada: false }, error: null };
       }
       return { data: null, error: { message: `rpc no simulado: ${rpc}` } };
     },
@@ -303,8 +310,8 @@ describe.skipIf(!RUN)("F2 · de extremo a extremo: hoja → fotos → validar �
     expect(rpcs).toEqual([]);   // validar no escribe en TC
 
     await enviarUna(op.id);
-    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_desmontar_neumatico"]);
-    expect(rpcs[0].args).toMatchObject({ p_nuevo_estado: "pendiente_reciclaje", p_motivo: "desgaste" });
+    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_assist_desmontar_neumatico"]);
+    expect(rpcs[0].args).toMatchObject({ p_estado: "pendiente_reciclaje", p_ubicacion: "taller", p_motivo: "desgaste" });
     expect((await fila(op.id)).estado_sync).toBe("ENVIADA");   // enviada ≠ registrada (D10)
 
     await K.releerEnviadas();
@@ -362,7 +369,7 @@ describe.skipIf(!RUN)("F2 · de extremo a extremo: hoja → fotos → validar �
     expect(filas[0]).toMatchObject({ id: q.id, status: "RECEIVED", retry_count: 0, error_code: null });
     expect(await fila(op.id)).toMatchObject({ estado_sync: "PENDIENTE", sync_detalle: "EN_COLA", integration_operation_id: q.id });
     await K.cicloRuedas();
-    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_desmontar_neumatico"]);
+    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_assist_desmontar_neumatico"]);
     expect((await fila(op.id)).estado_sync).toBe("CONFIRMADA");
     expect(await eventos(op.id)).toEqual(
       ["cola.encolada", "cola.conflicto_testigo", "cola.reencolada_revalidada", "cola.enviada", "relectura.confirmada"]);
