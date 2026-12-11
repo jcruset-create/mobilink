@@ -6,7 +6,7 @@ import { Route as IconoRuta } from "lucide-react";
 import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import {
   cargarMapaRegion, COLOR_TIPO, estadoMapaRegion, NOMBRE_TIPO, porDondeRuedanFlota, TIPOS_VIA, consumoVehiculo,
-  type EstadoCargaMapa, type PatronUso, type PorTipo, type TrabajoVias, type VehiculoFlotaVias, type ConsumoVehiculo, type ConsumoPeriodo,
+  type ColaRalenti, type RalentiConfig, type EstadoCargaMapa, type PatronUso, type PorTipo, type TrabajoVias, type VehiculoFlotaVias, type ConsumoVehiculo, type ConsumoPeriodo,
 } from "../services/porDondeRueda";
 import { BarraTipos, Leyenda } from "../components/PorDondeRueda";
 import { useOrdenColumnas } from "../hooks/useOrdenColumnas";
@@ -49,7 +49,12 @@ export default function PorDondeRuedan() {
   // cabecera. Antes, sin nada en la URL, esta pantalla cogía la primera de la
   // lista. El periodo sí sigue en la URL.
   const { empresaId } = useEmpresaActiva();
-  const [datos, setDatos] = useState<{ empresaId: string; clave: string; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias; litrosHoraRalenti?: number; patron?: PatronUso } | null>(null);
+  const [datos, setDatos] = useState<{
+    empresaId: string; clave: string; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias; litrosHoraRalenti?: number; patron?: PatronUso;
+    ralentiConfig?: RalentiConfig; colaRalenti?: ColaRalenti[];
+  } | null>(null);
+  /** Se sube al cambiar ajustes o tandas del ralentí, para volver a pedir los datos. */
+  const [recarga, setRecarga] = useState(0);
   const [error, setError] = useState("");
   /** El vehículo con el consumo día a día desplegado. */
   const [abierto, setAbierto] = useState<string | null>(null);
@@ -62,10 +67,10 @@ export default function PorDondeRuedan() {
     if (!empresaId) return;
     let vivo = true;
     porDondeRuedanFlota({ empresaId, ...periodo(clave) })
-      .then((r) => { if (vivo) { setDatos({ empresaId, clave, vehiculos: r.vehiculos, trabajo: r.trabajo, litrosHoraRalenti: r.litrosHoraRalenti, patron: r.patron }); setError(""); } })
+      .then((r) => { if (vivo) { setDatos({ empresaId, clave, vehiculos: r.vehiculos, trabajo: r.trabajo, litrosHoraRalenti: r.litrosHoraRalenti, patron: r.patron, ralentiConfig: r.ralentiConfig, colaRalenti: r.colaRalenti }); setError(""); } })
       .catch((e) => { if (vivo) setError(e?.message ?? "No se pudo cargar"); });
     return () => { vivo = false; };
-  }, [empresaId, clave]);
+  }, [empresaId, clave, recarga]);
   const cargando = !error && (datos?.empresaId !== empresaId || datos?.clave !== clave);
 
   // Por defecto, los que más ciudad hacen arriba.
@@ -108,7 +113,7 @@ export default function PorDondeRuedan() {
       {error && <div className="mb-3 rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{error}</div>}
       {cargando && <div className="text-sm text-slate-400">Cargando…</div>}
 
-      {!cargando && base.length === 0 && (
+      {!cargando && base.length === 0 && vista !== "ralenti" && (
         <div className="rounded-lg border border-slate-700 bg-slate-800/50 p-4 text-sm text-slate-400">
           Ningún vehículo de esta empresa está marcado. Se marca en la ficha del vehículo: «Analizar por dónde rueda».
         </div>
@@ -118,8 +123,10 @@ export default function PorDondeRuedan() {
         <ResumenFlota vehiculos={base} patron={datos?.patron} litrosHoraDefecto={datos?.litrosHoraRalenti ?? 2.5} />
       )}
 
-      {!cargando && base.length > 0 && vista === "ralenti" && (
-        <RalentiFlota vehiculos={base} litrosHoraDefecto={datos?.litrosHoraRalenti ?? 2.5} />
+      {/* El ralentí se enseña aunque no haya ninguno marcado: desde aquí se planifican las tandas que los marcan. */}
+      {!cargando && vista === "ralenti" && empresaId && (
+        <RalentiFlota vehiculos={base} config={datos?.ralentiConfig} cola={datos?.colaRalenti ?? []} empresaId={empresaId}
+          onCambiado={() => setRecarga((n) => n + 1)} />
       )}
 
       {!cargando && base.length > 0 && vista === "vias" && (

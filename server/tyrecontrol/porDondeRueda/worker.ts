@@ -1,23 +1,30 @@
 /**
  * Trabajo de cada mañana de «Por dónde rueda».
  *
- * Se despierta cada hora; entre las 6 y las 10 (hora de Madrid), cuando el
- * cierre de km mensuales (2-6) ya ha soltado el cupo de Movertis, analiza los
+ * Se despierta cada hora; entre las 5 y las 12 (hora de Madrid) analiza los
  * días que falten de los vehículos marcados: ayer y, si un día falló o el
  * vehículo se acaba de marcar, hasta 7 días atrás. Dos peticiones por día y
  * vehículo, al ritmo del mismo limitador que el resto: 30 vehículos son unos
  * 25 minutos.
+ *
+ * La ventana era de 6 a 10 y 45 días por vuelta. Se amplió (11/12/2026) para
+ * el gasto en ralentí de toda la flota, que marca los vehículos por tandas
+ * (tandasServicio.ts): con unos 200 marcados no cabían. El limitador es el
+ * mismo para todo, así que coincidir con el final del cierre de km (2-6) solo
+ * hace que vaya más despacio, no que se pase del cupo. Antes de cada vuelta
+ * se marcan las tandas que ya tocan.
  */
 
 import { supabase } from "../../supabase.ts";
 import { ErrorRitmo } from "../../integration-hub/infrastructure/ritmo.ts";
 import { ZONA_HORARIA_POR_DEFECTO } from "../../integration-hub/domain/meses.ts";
 import { analizarDia } from "./servicio.ts";
+import { aplicarTandas } from "./tandasServicio.ts";
 import type { UltimaVuelta } from "./resumen.ts";
 
 const LATIDO_MS = 60 * 60 * 1000;
-export const HORA_INICIO = Number(process.env.TC_VIAS_HORA_INICIO ?? 6);
-export const HORA_FIN = Number(process.env.TC_VIAS_HORA_FIN ?? 10);
+export const HORA_INICIO = Number(process.env.TC_VIAS_HORA_INICIO ?? 5);
+export const HORA_FIN = Number(process.env.TC_VIAS_HORA_FIN ?? 12);
 
 /**
  * Lo que hizo la última vuelta, para que la pantalla diga por qué un vehículo
@@ -30,7 +37,11 @@ export const DIAS_ATRAS = 7;
 /** Un día que falló no se reintenta hasta pasado esto. */
 const REINTENTO_ERROR_MS = 3 * 3600 * 1000;
 /** Días por vuelta: lo que cabe en menos de una hora de cupo. */
-const DIAS_POR_VUELTA = 45;
+const DIAS_POR_VUELTA = 60;
+
+/** La última vez que Movertis dijo «demasiadas peticiones»: las tandas esperan. */
+let frenado: Date | null = null;
+export const frenadoEn = (): Date | null => frenado;
 const ESPERA_CUPO_MS = 10 * 60 * 1000;
 
 function partes(ahora: Date, zona: string) {
@@ -78,6 +89,8 @@ export async function tickPorDondeRueda(ahora = new Date(), forzar = false): Pro
   if (!forzar && (hora < HORA_INICIO || hora >= HORA_FIN)) return "fuera de horario";
   ocupado = true;
   try {
+    const tandas = await aplicarTandas(ahora, frenado);
+    if (tandas) console.log(`[por-donde-rueda] ${tandas}`);
     const { data: marcados, error } = await supabase
       .from("tc_analisis_vias_vehiculo").select("vehiculo_id, empresa_id").eq("activo", true);
     if (error) throw new Error(error.message);
@@ -107,7 +120,7 @@ export async function tickPorDondeRueda(ahora = new Date(), forzar = false): Pro
         cuenta[r.estado] += 1;
         if (r.estado === "mapa_pendiente") errorMapa ??= r.error;
       } catch (e) {
-        if (e instanceof ErrorRitmo) break; // sin cupo: a la próxima hora
+        if (e instanceof ErrorRitmo) { frenado = new Date(); break; } // sin cupo: a la próxima hora
         cuenta.error += 1;
         console.error(`[por-donde-rueda] ${p.vehiculo_id} ${p.fecha}:`, (e as Error)?.message ?? e);
       }
