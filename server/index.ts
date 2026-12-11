@@ -6523,13 +6523,28 @@ app.patch("/api/assist-talleres/tech/:name", requireSupervisorRole, async (req, 
 
 // Usuarios del panel web (hub) → taller. Superadmins siempre ven todo; aquí se
 // asigna el taller fijo del resto y se marca quién es admin de asistencias.
-app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
+// Solo administradores del panel: superadmin o admin de asistencias (con
+// usuario identificado) o, con el token clásico, el rol admin. Un supervisor
+// con taller fijo no ve la lista de usuarios ni puede cambiar permisos (ni los
+// suyos): si no, podría hacerse admin a sí mismo.
+async function esAdminDeUsuariosPanel(req: express.Request): Promise<boolean> {
+  const u = await getAssistPanelUser(req).catch(() => null);
+  if (u) return u.esAdmin === true;
+  return (await getRoleFromRequestAsync(req)) === "admin";
+}
+const requireAdminUsuariosPanel: express.RequestHandler = (req, res, next) => {
+  esAdminDeUsuariosPanel(req)
+    .then((ok) => (ok ? next() : res.status(403).json({ error: "Solo administradores del panel" })))
+    .catch(next);
+};
+
+app.get("/api/assist-panel-users", requireSupervisorRole, requireAdminUsuariosPanel, async (_req, res) => {
   try {
     const r = await db.query(`
       SELECT u.id AS "userId", u.username, u.nombre, u.es_superadmin AS "esSuperadmin",
              p."tallerId", COALESCE(p."esAdmin", false) AS "esAdmin"
       FROM app_usuarios u
-      LEFT JOIN assist_panel_users p ON p."userId" = u.id
+      LEFT JOIN assist_panel_users p ON p."userId" = u.id::text
       WHERE u.activo = true
       ORDER BY u.nombre ASC NULLS LAST, u.username ASC
     `);
@@ -6550,7 +6565,7 @@ app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
 });
 
 // Asignar taller / marcar admin a un usuario del panel (upsert)
-app.patch("/api/assist-panel-users/:userId", requireSupervisorRole, async (req, res) => {
+app.patch("/api/assist-panel-users/:userId", requireSupervisorRole, requireAdminUsuariosPanel, async (req, res) => {
   try {
     const userId = String(req.params.userId);
     const tallerId = req.body?.tallerId != null ? Number(req.body.tallerId) : null;
