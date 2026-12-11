@@ -100,6 +100,8 @@ import TimelineAsistencia from "./TimelineAsistencia";
 import DatosConductor from "./driver/DatosConductor";
 import VinculosTyreControl from "./tyrecontrol/VinculosTyreControl";
 import { DRIVER_UI } from "../modules/driver/activo";
+import { AVISOS_PANEL } from "../modules/avisosWhatsapp/activo";
+import AvisosWhatsapp from "./avisos/AvisosWhatsapp";
 import MovimientosFurgonetaModal from "./MovimientosFurgonetaModal";
 import KilometrosDelRastro from "./KilometrosDelRastro";
 import ExpedienteAdministrativo from "./ExpedienteAdministrativo";
@@ -3027,17 +3029,22 @@ export default function RoadsideAssistanceView({
                         </div>
                       </div>
 
-                      <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-300">
-                        WhatsApp seguimiento:{" "}
-                        {assistance.trackingWhatsappSentAtMs
-                          ? `enviado ${formatTime(
-                              assistance.trackingWhatsappSentAtMs
-                            )}`
-                          : "pendiente"}
-                        {assistance.trackingWhatsappSentAtMs && (
-                          <span className="ml-2">{renderWaStatus(assistance.waStatus, assistance.waStatusAtMs)}</span>
-                        )}
-                      </div>
+                      {/* A3: el estado real de los avisos (con VITE_AVISOS_PANEL=1). */}
+                      {AVISOS_PANEL ? (
+                        <AvisosWhatsapp asistencia={assistance} onReenviar={() => onSendTrackingWhatsapp(assistance)} />
+                      ) : (
+                        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-300">
+                          WhatsApp seguimiento:{" "}
+                          {assistance.trackingWhatsappSentAtMs
+                            ? `enviado ${formatTime(
+                                assistance.trackingWhatsappSentAtMs
+                              )}`
+                            : "pendiente"}
+                          {assistance.trackingWhatsappSentAtMs && (
+                            <span className="ml-2">{renderWaStatus(assistance.waStatus, assistance.waStatusAtMs)}</span>
+                          )}
+                        </div>
+                      )}
 
                       {/*
                         Avería, trabajos y fotos: lo que hasta ahora solo se

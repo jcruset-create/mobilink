@@ -623,6 +623,8 @@ export async function sendRoadsideTrackingWhatsappInBackend(id: number) {
     sid: string;
     trackingUrl: string;
     assistance: RoadsideAssistance;
+    /** Con el outbox activo: el aviso encolado y su estado (no «enviado»). */
+    aviso?: { etiqueta: string; motivo: string | null };
   };
 }
 
