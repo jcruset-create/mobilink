@@ -171,6 +171,8 @@ import {
 import { createTyreControlRouter } from "./tyrecontrol/router.ts";
 import { createVinculosRouter } from "./tyrecontrol/routerVinculos.ts";
 import { apagarVinculos, arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
+import { initRuedas } from "./tyrecontrol/operacionesRuedas/esquema.ts";
+import { montarOperacionesRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
 import { montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
 import { createPresenciaRouter } from "./tyrecontrol/presencia/router.ts";
@@ -24431,6 +24433,8 @@ app.use("/api/tyrecontrol/parte-flotas", createParteFlotasRouter());
 // Solo con TC_VINCULO_EMPRESA=1; apagada, estas rutas no existen.
 if (vinculoEmpresaEncendido()) {
   app.use("/api/tyrecontrol", createVinculosRouter({ guarda: requireSupervisorRole, usuario: getAssistPanelUser }));
+  // Fase 2 · unidad 1: operaciones de ruedas. Exige además TC_RUEDAS_OPERACIONES=1.
+  montarOperacionesRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser });
 }
 // Fase 2 · F2-1: plano real de ruedas de los vehículos vinculados (solo lectura).
 // Solo con TC_VINCULO_EMPRESA=1 y TC_RUEDAS=1; apagadas, estas rutas no existen.
@@ -24732,7 +24736,7 @@ initDb()
   // llave. Apagada se quita el disparador para que la cola no crezca sin nadie
   // que la vacíe.
   .then(() => prepararEsquema("Vínculos TyreControl", async () => {
-    if (vinculoEmpresaEncendido()) { await initVinculos(); arrancarColaVinculos(); }
+    if (vinculoEmpresaEncendido()) { await initVinculos(); arrancarColaVinculos(); await initRuedas(); }
     else await apagarVinculos();
   }))
   // Después de documentos: los recordatorios miran qué documentación falta.
