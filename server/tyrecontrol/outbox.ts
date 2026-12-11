@@ -58,6 +58,27 @@ import { identidadAssist } from "./identidadIntervencion.ts";
 const TIPO = "TC_TYRE_REPAIR";
 const TENANT = "assist";
 
+/**
+ * Fase 2 · unidad 6: las operaciones de ruedas (`asistencia_tc_operaciones`)
+ * van a esta misma tabla y con los mismos tipos `TC_TYRE_*`, pero con su propio
+ * `source_system`. El worker de Fase 0 NO las toca (su payload es otro) y el de
+ * ruedas solo toca las suyas.
+ */
+export const FUENTE_RUEDAS = "assist-ruedas";
+
+/**
+ * Qué filas mira un worker: los tipos y, o bien SOLO una fuente, o bien todas
+ * MENOS una. Fase 0 = `{tipos:[TC_TYRE_REPAIR], excluirFuente: FUENTE_RUEDAS}`.
+ */
+export type FiltroCola = { tipos: string[]; fuente?: string; excluirFuente?: string };
+const FILTRO_FASE0: FiltroCola = { tipos: [TIPO], excluirFuente: FUENTE_RUEDAS };
+
+/** Condición SQL del filtro a partir del parámetro `$n` (tipos) y `$n+1` (fuente). */
+function condicionFiltro(f: FiltroCola, n: number): { sql: string; valores: unknown[] } {
+  if (f.fuente != null) return { sql: `operation_type = ANY($${n}::text[]) AND source_system = $${n + 1}`, valores: [f.tipos, f.fuente] };
+  return { sql: `operation_type = ANY($${n}::text[]) AND source_system IS DISTINCT FROM $${n + 1}`, valores: [f.tipos, f.excluirFuente ?? null] };
+}
+
 /** Intentos automáticos antes de rendirse. */
 export const MAX_INTENTOS = 10;
 /** Espera tras el primer fallo; se dobla en cada intento. */
@@ -203,21 +224,28 @@ export async function encolarReparacion(p: {
  * siendo ese.
  */
 export async function reclamarSiguiente(): Promise<any | null> {
+  return reclamarDeCola(FILTRO_FASE0);
+}
+
+/** `reclamarSiguiente` con el filtro de quien la llama (Fase 0 o ruedas). Mismo claim atómico. */
+export async function reclamarDeCola(filtro: FiltroCola): Promise<Record<string, unknown> | null> {
+  if (!filtro.tipos.length) return null;
   const ahora = Date.now();
+  const f = condicionFiltro(filtro, 4);
   const r = await db.query(
     `UPDATE integration_operations SET status = 'PROCESSING', updated_at_ms = $1
       WHERE id = (
         SELECT id FROM integration_operations
-         WHERE operation_type = $2
+         WHERE ${f.sql}
            AND (status = 'RECEIVED'
                 OR (status = 'RETRY_PENDING'
-                    AND updated_at_ms + LEAST($3::bigint * power(2, GREATEST(retry_count - 1, 0))::bigint, $4::bigint)
+                    AND updated_at_ms + LEAST($2::bigint * power(2, GREATEST(retry_count - 1, 0))::bigint, $3::bigint)
                         <= $1))
          ORDER BY updated_at_ms, id LIMIT 1
          FOR UPDATE SKIP LOCKED
       )
       RETURNING *`,
-    [ahora, TIPO, BACKOFF_BASE_MS, BACKOFF_MAX_MS],
+    [ahora, BACKOFF_BASE_MS, BACKOFF_MAX_MS, ...f.valores],
   );
   return r.rows[0] ?? null;
 }
@@ -230,15 +258,22 @@ export async function reclamarSiguiente(): Promise<any | null> {
  * pudo llegar a escribir y actúa con cuidado. Cuenta como un intento.
  */
 export async function recuperarHuerfanas(): Promise<number> {
+  return recuperarHuerfanasDeCola(FILTRO_FASE0);
+}
+
+/** `recuperarHuerfanas` con el filtro de quien la llama (Fase 0 o ruedas). */
+export async function recuperarHuerfanasDeCola(filtro: FiltroCola): Promise<number> {
+  if (!filtro.tipos.length) return 0;
   const ahora = Date.now();
+  const f = condicionFiltro(filtro, 3);
   const r = await db.query(
     `UPDATE integration_operations
         SET status = 'RETRY_PENDING', error_code = 'tc_recuperada',
             error_message = 'El intento anterior se interrumpió a mitad',
             retry_count = retry_count + 1, updated_at_ms = $1
-      WHERE operation_type = $2 AND status = 'PROCESSING' AND updated_at_ms < $3
+      WHERE ${f.sql} AND status = 'PROCESSING' AND updated_at_ms < $2
       RETURNING id, correlation_id`,
-    [ahora, TIPO, ahora - LEASE_MS],
+    [ahora, ahora - LEASE_MS, ...f.valores],
   );
   for (const op of r.rows) {
     await appendLog({

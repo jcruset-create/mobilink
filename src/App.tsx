@@ -22,6 +22,7 @@ import TalleresPage from "./pages/TalleresPage";
 import ProveedoresPage from "./pages/ProveedoresPage";
 import BandejaExcepcionesPage from "./pages/BandejaExcepcionesPage";
 import BandejaCalidadPage from "./pages/BandejaCalidadPage";
+import RuedasValidacionPage from "./pages/RuedasValidacionPage";
 import SatisfaccionPage from "./pages/SatisfaccionPage";
 import EstadisticasAsistenciasPage from "./pages/EstadisticasAsistenciasPage";
 import EstadisticasClientePage from "./pages/EstadisticasClientePage";
@@ -201,6 +202,8 @@ export default function App() {
       <Route path="/asistencias/talleres" element={<TalleresPage />} />
       <Route path="/asistencias/bandeja" element={<BandejaExcepcionesPage />} />
       <Route path="/asistencias/calidad" element={<BandejaCalidadPage />} />
+      {/* F2-5: bandeja de validación de ruedas. Sin la llave, la página lo dice y el menú no la enseña. */}
+      <Route path="/asistencias/ruedas-validar" element={<RuedasValidacionPage />} />
       <Route path="/asistencias/satisfaccion" element={<SatisfaccionPage />} />
       <Route path="/asistencias/estadisticas" element={<EstadisticasAsistenciasPage />} />
       <Route path="/asistencias/estadisticas/cliente" element={<EstadisticasClientePage />} />
