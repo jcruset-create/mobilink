@@ -14,6 +14,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { codificarPaqueteAvl } from "../protocolo/codificar.ts";
 import { codificarImei } from "../protocolo/imei.ts";
+import { codificarComando } from "../protocolo/codec12.ts";
+import { envolverPaquete as envolver } from "../protocolo/trama.ts";
 import { CODEC_8, CODEC_8_EXTENDIDO } from "../protocolo/tipos.ts";
 import * as V from "../protocolo/vectoresOficiales.ts";
 import { EquipoSimulado, generarRecorrido, MemoriaDeEquipo } from "../simulador/dispositivo.ts";
@@ -547,6 +549,112 @@ describe.skipIf(!RUN)("receptor: paquetes que no cuadran", () => {
       { codec: 12, resultado: "otro_codec", estado_proceso: "no_aplica", ack_registros: null },
       { codec: 13, resultado: "otro_codec", estado_proceso: "no_aplica", ack_registros: null },
     ]);
+  });
+});
+
+/** Respuesta Codec 12 (tipo 0x06) como la mandaría el equipo. */
+function respuestaCodec12(texto: string): Buffer {
+  const t = Buffer.from(texto, "latin1");
+  const d = Buffer.alloc(8 + t.length);
+  d[0] = 0x0c;
+  d[1] = 1;
+  d[2] = 0x06;
+  d.writeUInt32BE(t.length, 3);
+  t.copy(d, 7);
+  d[7 + t.length] = 1;
+  return envolver(d);
+}
+
+async function pedirComando(dispositivoId: string, comando: string): Promise<string> {
+  const { rows } = await admin.query(
+    "insert into tel_comandos (dispositivo_id, comando, solicitado_por) values ($1, $2, 'prueba automática') returning id",
+    [dispositivoId, comando],
+  );
+  return rows[0].id;
+}
+
+async function comando(id: string) {
+  const { rows } = await admin.query("select estado, respuesta, ultimo_error, conexion_id, enviado_en from tel_comandos where id = $1", [id]);
+  return rows[0];
+}
+
+describe.skipIf(!RUN)("receptor: comandos de solo lectura (Codec 12)", () => {
+  const conComandos = { TEL_COMANDOS: "1", TEL_COMANDOS_INTERVALO_MS: "100", TEL_COMANDOS_ESPERA_MS: "1500" };
+
+  it("sin TEL_COMANDOS=1 no manda nada aunque haya comandos pendientes", async () => {
+    const imei = imeiDePrueba();
+    const id = await altaDeEquipo(admin, imei);
+    const c = await pedirComando(id, "getver");
+    const e = equipo(imei);
+    await e.conectar();
+    expect(await e.enviarPaquete(hex(V.CODEC8_UN_REGISTRO))).toBe(1);
+    expect(await e.leer(1, 500)).toBeNull();
+    expect((await comando(c)).estado).toBe("pendiente");
+  });
+
+  it("manda el comando tras el primer ACK y guarda la respuesta del equipo", async () => {
+    const { puerto: p } = await arrancar(conComandos);
+    const imei = imeiDePrueba();
+    const id = await altaDeEquipo(admin, imei);
+    const c = await pedirComando(id, "getver");
+    const e = equipo(imei, p);
+    await e.conectar();
+    // Antes de mandar datos AVL no se le manda nada.
+    expect(await e.leer(1, 400)).toBeNull();
+    expect(await e.enviarPaquete(hex(V.CODEC8_UN_REGISTRO))).toBe(1);
+    const esperado = codificarComando("getver");
+    expect(await e.leer(esperado.length)).toEqual(esperado);
+    expect((await comando(c)).estado).toBe("enviado");
+
+    e.escribir(respuestaCodec12("Code Ver:03.00.15 Rev:13 Device IMEI:" + imei));
+    await esperar(async () => (await comando(c)).estado === "respondido");
+    expect((await comando(c)).respuesta).toBe("Code Ver:03.00.15 Rev:13 Device IMEI:" + imei);
+    // La respuesta queda además en bruto, sin ACK.
+    const { rows } = await admin.query("select resultado, ack_registros from tel_paquetes where dispositivo_id = $1 and codec = 12", [id]);
+    expect(rows).toEqual([{ resultado: "otro_codec", ack_registros: null }]);
+  });
+
+  it("de uno en uno y en orden; sin respuesta queda 'sin_respuesta' y no se reenvía", async () => {
+    const { puerto: p } = await arrancar(conComandos);
+    const imei = imeiDePrueba();
+    const id = await altaDeEquipo(admin, imei);
+    const c1 = await pedirComando(id, "getinfo");
+    const c2 = await pedirComando(id, "readio 66");
+    const e = equipo(imei, p);
+    await e.conectar();
+    expect(await e.enviarPaquete(hex(V.CODEC8_UN_REGISTRO))).toBe(1);
+    const primero = codificarComando("getinfo");
+    expect(await e.leer(primero.length)).toEqual(primero);
+    // Mientras el primero espera respuesta, el segundo no sale.
+    expect(await e.leer(1, 600)).toBeNull();
+    await esperar(async () => (await comando(c1)).estado === "sin_respuesta", 4_000);
+    expect((await comando(c1)).ultimo_error).toBe("sin_respuesta");
+    const segundo = codificarComando("readio 66");
+    expect(await e.leer(segundo.length)).toEqual(segundo);
+    e.cerrar();
+    await esperar(async () => (await comando(c2)).estado === "sin_respuesta");
+    expect((await comando(c2)).ultimo_error).toMatch(/^conexion_cerrada/);
+  });
+
+  it("los comandos caducados no se mandan", async () => {
+    const { puerto: p } = await arrancar(conComandos);
+    const imei = imeiDePrueba();
+    const id = await altaDeEquipo(admin, imei);
+    const c = await pedirComando(id, "getver");
+    await admin.query("update tel_comandos set caduca_en = now() - interval '1 second' where id = $1", [c]);
+    const e = equipo(imei, p);
+    await e.conectar();
+    expect(await e.enviarPaquete(hex(V.CODEC8_UN_REGISTRO))).toBe(1);
+    expect(await e.leer(1, 500)).toBeNull();
+    expect((await comando(c)).estado).toBe("caducado");
+  });
+
+  it("la base no admite comandos que cambien el equipo o toquen el CAN", async () => {
+    const imei = imeiDePrueba();
+    const id = await altaDeEquipo(admin, imei);
+    for (const malo of ["setparam 2004:x", "cpureset", "setdigout 1??? 0 0 0 0", "can_info", "scanfms", "getver;cpureset", "readio 1234567"]) {
+      await expect(pedirComando(id, malo), malo).rejects.toThrow(/tel_comandos_lectura_chk/);
+    }
   });
 });
 

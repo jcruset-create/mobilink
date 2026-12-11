@@ -120,6 +120,40 @@ operador y muchos equipos comparten IP.
 
 ## 7. Lo que no está implementado
 
-- Codec 12 de salida (comandos): excluido de la Fase 1.
+- Codec 12 de salida (comandos): **solo de lectura** y apagado por defecto. Ver «Codec 12» más abajo.
 - Codec 16, UDP: no se usan.
 - Decodificación de Codec 12–15 entrantes (datos serie): fase posterior.
+
+## Codec 12: comandos de solo lectura
+
+Fuente: <https://wiki.teltonika-gps.com/view/Codec#Codec_12>. El campo de
+datos, que cubren la longitud y el CRC, es:
+
+```
+códec 0x0C (1) · cantidad 1 (1) · tipo (1) · tamaño (4) · texto (tamaño) · cantidad 2 (1)
+```
+
+Tipo `0x05`: comando del servidor. Tipo `0x06`: respuesta del equipo. No
+llevan ACK. El codificador reproduce byte a byte los ejemplos oficiales de
+`getinfo` y `getio`; el decodificador lee sus respuestas
+(`server/telematica/protocolo/codec12.ts`, `vectoresOficiales.ts`).
+
+Cómo lo usa el receptor, solo con `TEL_COMANDOS=1`:
+
+1. Alguien con permiso deja un comando en `tel_comandos` (migración 0005)
+   desde el panel. La base solo admite los de la lista blanca.
+2. Cuando el equipo está conectado **y ya se le ha confirmado algún paquete
+   AVL** en esa conexión, el receptor toma el más antiguo pendiente, lo marca
+   `enviado` y lo escribe en el socket. Uno a la vez por conexión.
+3. La siguiente trama Codec 12 de tipo `0x06` es su respuesta: se guarda en
+   bruto en `tel_paquetes` (`otro_codec`) y su texto en `tel_comandos`
+   (`respondido`).
+4. Sin respuesta en `TEL_COMANDOS_ESPERA_MS` (60 s), o si se corta la
+   conexión, queda `sin_respuesta` y **no se reenvía**. Los pendientes que
+   pasan de `caduca_en` (1 día) quedan `caducado` y no se mandan.
+
+Lista blanca: `getver`, `getinfo`, `getstatus`, `getgps`, `getgnss`, `getio`,
+`getimeiccid`, `getcfgtime`, `getlimits`, `odoget`, `readio <id>`,
+`getparam <id>`. Nada que cambie el equipo y nada del CAN, del tacógrafo ni de
+la K-Line, aunque la tabla oficial de comandos diga que solo leen.
+

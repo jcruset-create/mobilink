@@ -1,6 +1,10 @@
 # Pendientes de Telemática
 
-Actualizado el 6 de diciembre de 2026, al cerrar la entrega de las Fases 0.1 y 1.
+Actualizado el 11 de diciembre de 2026, al preparar la primera conexión real
+(`PRIMERA_CONEXION_REAL.md`).
+
+**Lo que bloquea ahora la primera conexión real**: las autorizaciones A a D de
+`PRIMERA_CONEXION_REAL.md` §4 y el IMEI del FMC650.
 
 ## 1. Decisiones que necesito de vosotros
 
@@ -9,19 +13,22 @@ Actualizado el 6 de diciembre de 2026, al cerrar la entrega de las Fases 0.1 y 1
 | D1 | Paquete con CRC correcto pero ilegible | No confirmarlo (hoy) o confirmarlo tras guardar el bruto | Mantener «no confirmar» en el piloto: un atasco se ve enseguida | `DECISIONES_TECNICAS.md` §6 |
 | D2 | Retención de datos | Propuesta por tipo de dato | Bruto 30–90 días, registros 3–12 meses, kilometraje permanente | `FASE_0_1_REVISION_TECNICA.md` §8 |
 | D3 | ¿Staging y producción comparten base? | Misma o distinta | Distinta | `SEGURIDAD.md` §4 |
-| D4 | Subdominio y puerto definitivos del receptor | — | — | `DESPLIEGUE.md` |
-| D5 | Dónde se ejecuta el receptor del piloto | Fly.io (aprobado, provisional) o VPS | Fly para el piloto; VPS si se va a APN privado | `DESPLIEGUE.md` §6 |
-| D6 | Autorizar la aplicación de las 4 migraciones en producción | — | Cuando haya receptor para el piloto | `DESPLIEGUE.md` §4 |
+| D4 | Subdominio y puerto definitivos del receptor | IP del VPS o subdominio | Para la primera prueba, `139.99.44.60:5027`; subdominio después (cambio de DNS, con autorización) | `PRIMERA_CONEXION_REAL.md` §5 |
+| D5 | Dónde se ejecuta el receptor | VPS existente, Fly.io, otro VPS | **VPS de OVH existente** (0 € más); Fly.io o un segundo VPS al crecer | `PRIMERA_CONEXION_REAL.md` §3 |
+| D6 | Autorizar las 5 migraciones en producción, el usuario del receptor, la instalación en el VPS con el 5027 abierto y el merge a `main` | Bloques A a D | Ya: es lo que falta para la primera conexión | `PRIMERA_CONEXION_REAL.md` §4 |
+| D10 | Encender los comandos de lectura (`TEL_COMANDOS=1`) para leer `getver` del equipo | Sí o no | Sí, tras validar la recepción | `PROTOCOLO_TCP.md`, «Codec 12» |
+| D11 | Actualizar el firmware a ≥ 03.01.00.Rev.09 para tener TLS | Antes o después de la primera prueba | Después: primero validar la recepción con el firmware actual | `PRIMERA_CONEXION_REAL.md` §8 |
 | D7 | Proveedor de TPMS para la etapa D | Continental o ARVOV | Continental primero (documentación completa); ARVOV cuando lleguen sus documentos | `INTEGRACION_TPMS.md` |
 | D8 | Enviar las consultas a fabricantes | — | Teltonika, cuanto antes: condiciona el odómetro y la seguridad CAN | `CONSULTAS_FABRICANTES.md` |
-| D9 | Rol de lectura para el diagnóstico (migración 0005) | Crearlo o usar `consulta-prod.sh` | Crearlo antes del piloto | `DESPLIEGUE.md` §4.4 |
+| D9 | Rol de lectura para el diagnóstico (migración 0006) | Crearlo o usar `consulta-prod.sh` | `consulta-prod.sh` basta para la primera prueba | `DESPLIEGUE.md` §4.4 |
 
 ## 2. Información que necesito
 
 - Los **tres documentos de ARVOV** (protocolo BLE de camión, especificación del
   sensor de válvula y del de banda). Según el buscador hay dos protocolos
   públicos en <https://arvov.com/support/>; desde aquí no se pudieron bajar.
-- El **FMC650 físico** y una SIM con datos (operador y APN).
+- El **IMEI** del FMC650 (el equipo y la SIM Orange ya están: firmware 03.00.15 Rev:13).
+- Los recursos del VPS (`nproc; free -h; df -h /`), antes de instalar el receptor.
 - Qué autobús de la flota, con telemática de referencia y toma FMS, se usará en
   la etapa B.
 - Marca y generación del EBS (y si llevan termógrafo) de los 87 semirremolques.
@@ -46,12 +53,14 @@ paquete real** (etapa A).
 
 | # | Qué | Fase |
 |---|---|---|
-| T1 | Procesador de la cola (`tel_paquetes`) y `tel_asignaciones` | 2 |
-| T2 | Conector `teltonika` del Integration Hub, leyendo de las tablas propias | 2 |
-| T3 | Políticas RLS por empresa y endpoints de lectura para el panel | 2 |
+| T1 | Procesador de la cola (`tel_paquetes`). `tel_asignaciones` ya no hace falta: el enlace equipo ↔ vehículo va por `integration_mappings` | 2 |
+| T2 | ~~Conector `teltonika` del Integration Hub~~ **Hecho** (sin odómetro, a propósito) | — |
+| T3 | ~~Endpoints de lectura para el panel~~ **Hecho** (solo super-admin, filtrado por empresa). Las políticas RLS por empresa solo harán falta si se lee desde el navegador | 2 |
 | T4 | Métrica de filas en las particiones `_resto` | 2 |
 | T5 | Con varias instancias del receptor, una conexión nueva de un IMEI solo cierra la anterior si está en la misma instancia. Con una instancia (piloto) no aplica | Antes de escalar |
-| T6 | Decodificar Codec 12–15 (datos serie), con su tratamiento de mejor esfuerzo | Cuando haya un caso |
+| T6 | Codec 12 de lectura **hecho**. Decodificar Codec 13–15 (datos serie) | Cuando haya un caso |
+| T13 | Ver la pestaña «📡 Teltonika» en un navegador con datos reales | Tras el bloque D |
+| T14 | Volver los periodos de adquisición de prueba (5 min parado, envío 60 s) a la propuesta del manual | Tras validar |
 | T7 | Comparación de kilometraje en paralelo (`tel_km_observaciones`) | 3 |
 | T8 | Borrado de particiones vencidas, cuando se decida la retención | Tras D2 |
 | T9 | Huella distinta para el mismo registro en Codec 8 y 8E (limitación conocida, solo si se cambia de códec con registros pendientes) | Revisar si pasa |
@@ -69,3 +78,5 @@ paquete real** (etapa A).
   construido y probado solo en la CI.
 - Todo lo de Fly.io sale de extractos de buscador: hay que confirmarlo antes de
   contratar.
+- No tengo acceso SSH al VPS: la instalación la haces tú con los scripts, y yo
+  verifico la llegada de datos con la consulta de solo lectura.

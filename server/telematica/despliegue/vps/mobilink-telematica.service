@@ -1,0 +1,62 @@
+# /etc/systemd/system/mobilink-telematica.service
+#
+# Receptor TCP de Telemática (Teltonika FMC650). Un solo fichero JavaScript
+# (receptor.mjs) que solo necesita Node; no lleva dependencias que instalar.
+#
+# - Usuario propio, sin shell ni sudo, distinto del de la pasarela de Accesos.
+# - Escucha en el 5027 (no necesita privilegios: es mayor que 1024).
+# - La sonda de salud y las métricas, solo en 127.0.0.1:9090.
+# - Sin permiso de escritura en disco: guarda en la base de datos y escribe
+#   sus registros en el journal.
+# - Se instala habilitada y SIN arrancar (instalar.sh). Arrancarla, y abrir
+#   el 5027 en el cortafuegos, son pasos aparte que necesitan autorización.
+
+[Unit]
+Description=Mobilink Telemática (receptor TCP Teltonika)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=mobilink-tel
+Group=mobilink-tel
+WorkingDirectory=/opt/mobilink-telematica/actual
+EnvironmentFile=/etc/mobilink-telematica/receptor.env
+ExecStart=/opt/nodejs/actual/bin/node /opt/mobilink-telematica/actual/receptor.mjs
+Restart=always
+RestartSec=5
+# 78 = configuración no válida: reintentar no lo arregla.
+RestartPreventExitStatus=78
+# Le da tiempo a terminar de guardar lo que esté a medias (TEL_ESPERA_CIERRE_MS).
+TimeoutStopSec=30
+KillSignal=SIGTERM
+MemoryMax=512M
+TasksMax=256
+LimitNOFILE=65536
+
+# Endurecimiento (el mismo que la pasarela de Accesos)
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

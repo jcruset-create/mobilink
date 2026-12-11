@@ -20,15 +20,25 @@
  *    de lo que se guarda no llena la memoria.
  *  - Nada de lo que envíe el otro lado puede tumbar el proceso: todo lo que no
  *    cuadra acaba en un cierre de esa conexión.
+ *
+ * Comandos (Codec 12), solo con TEL_COMANDOS=1:
+ *  - Solo los de lectura de `codec12.ts`; se vuelve a comprobar aquí aunque
+ *    la base ya lo impida.
+ *  - Uno a la vez por conexión, y solo después de haber confirmado al menos
+ *    un paquete AVL en ella: así consta que la sesión de datos está viva.
+ *  - La respuesta (Codec 12, tipo 0x06) se casa con el comando en curso. Sin
+ *    respuesta en `esperaRespuestaComandoMs`, o si se corta la conexión, el
+ *    comando queda 'sin_respuesta' y NO se reenvía solo.
  */
 
 import net from "node:net";
 import tls from "node:tls";
 import { randomUUID } from "node:crypto";
 import { decodificarPaqueteAvl, esCodecAvl } from "../protocolo/codec8.ts";
+import { codificarComando, comandoPermitido, decodificarCodec12 } from "../protocolo/codec12.ts";
 import { leerImei, RESPUESTA_IMEI_ACEPTADO, RESPUESTA_IMEI_RECHAZADO } from "../protocolo/imei.ts";
 import { codificarAck, Tramador, type Trama } from "../protocolo/trama.ts";
-import { ErrorDeProtocolo, type PaqueteAvl } from "../protocolo/tipos.ts";
+import { CODEC_12, ErrorDeProtocolo, type PaqueteAvl } from "../protocolo/tipos.ts";
 import type { Almacen, Dispositivo } from "./almacen.ts";
 import type { Configuracion } from "./config.ts";
 import { CacheConCaducidad, ConexionesPorIp, VentanaPorMinuto } from "./limites.ts";
@@ -71,6 +81,7 @@ export function crearReceptor({ config, almacen, registro, metricas }: Dependenc
   metricas.describir("tel_bytes_total", "Bytes recibidos");
   metricas.describir("tel_errores_bd_total", "Operaciones de base de datos fallidas");
   metricas.describir("tel_guardado_ms_total", "Milisegundos acumulados guardando paquetes");
+  metricas.describir("tel_comandos_total", "Comandos Codec 12 de lectura, por resultado");
   metricas.medidor("tel_conexiones_abiertas", () => conexiones.size);
 
   const enSegundoPlano = (p: Promise<unknown>, que: string) => {
@@ -110,6 +121,9 @@ export function crearReceptor({ config, almacen, registro, metricas }: Dependenc
     private ventanaDeBytes = { minuto: 0, bytes: 0 };
     private frenada: NodeJS.Timeout | null = null;
     private readonly temporizadorSaludo: NodeJS.Timeout;
+    private comandoEnCurso: { id: string; texto: string; temporizador: NodeJS.Timeout } | null = null;
+    private buscandoComando = false;
+    private temporizadorComandos: NodeJS.Timeout | null = null;
 
     constructor(private readonly socket: net.Socket) {
       this.ip = socket.remoteAddress ?? null;
@@ -327,9 +341,11 @@ export function crearReceptor({ config, almacen, registro, metricas }: Dependenc
 
       if (!esCodecAvl(trama.codec)) {
         // Codec 12, 13, 14…: respuestas a comandos o datos de un puerto serie.
-        // En la Fase 1 se guardan tal cual, sin interpretar y sin confirmar.
+        // Se guardan tal cual y no se confirman (no llevan ACK). Si es la
+        // respuesta al comando en curso, además se anota en tel_comandos.
         metricas.sumar("tel_paquetes_total", { resultado: "otro_codec" });
         this.rechazosSeguidos = 0;
+        if (trama.codec === CODEC_12) this.alResponderComando(trama.datos);
         try {
           await almacen.guardarPaqueteSuelto({
             dispositivoId: dispositivo.id,
@@ -398,7 +414,81 @@ export function crearReceptor({ config, almacen, registro, metricas }: Dependenc
       registro.debug("Paquete guardado", { imei: dispositivo.imei, registros: total, nuevos });
 
       // Ya está confirmado en la base: ahora sí.
-      if (this.fase === "datos") this.socket.write(codificarAck(total));
+      if (this.fase === "datos") {
+        this.socket.write(codificarAck(total));
+        this.activarComandos();
+      }
+    }
+
+    // ── Comandos de solo lectura ────────────────────────────────────────────
+
+    private activarComandos(): void {
+      if (!config.comandosActivos || !almacen.tomarComando || this.temporizadorComandos) return;
+      this.temporizadorComandos = setInterval(() => void this.enviarSiguienteComando(), config.intervaloComandosMs);
+      this.temporizadorComandos.unref();
+      void this.enviarSiguienteComando();
+    }
+
+    private async enviarSiguienteComando(): Promise<void> {
+      if (this.fase !== "datos" || this.comandoEnCurso || this.buscandoComando || cerrando) return;
+      const dispositivo = this.dispositivo!;
+      this.buscandoComando = true;
+      let tomado: { id: string; comando: string } | null = null;
+      try {
+        tomado = await almacen.tomarComando!(dispositivo.id, this.id);
+      } catch (e) {
+        metricas.sumar("tel_errores_bd_total", { operacion: "tomar_comando" });
+        registro.aviso("No se pudo consultar la cola de comandos", describirError(e));
+      } finally {
+        this.buscandoComando = false;
+      }
+      if (!tomado) return;
+      if (!comandoPermitido(tomado.comando)) {
+        // La base ya lo impide; si llega aquí, algo se ha saltado el CHECK.
+        metricas.sumar("tel_comandos_total", { resultado: "rechazado" });
+        registro.error("Comando fuera de la lista de lectura: no se envía", { imei: dispositivo.imei, comando: tomado.id });
+        enSegundoPlano(almacen.anotarSinRespuesta?.(tomado.id, "rechazado_por_el_receptor") ?? Promise.resolve(), "anotar_comando");
+        return;
+      }
+      if (this.fase !== "datos") {
+        enSegundoPlano(almacen.anotarSinRespuesta?.(tomado.id, "conexion_cerrada_antes_de_enviar") ?? Promise.resolve(), "anotar_comando");
+        return;
+      }
+      const temporizador = setTimeout(() => {
+        const c = this.comandoEnCurso;
+        if (!c || c.id !== tomado!.id) return;
+        this.comandoEnCurso = null;
+        metricas.sumar("tel_comandos_total", { resultado: "sin_respuesta" });
+        enSegundoPlano(almacen.anotarSinRespuesta?.(c.id, "sin_respuesta") ?? Promise.resolve(), "anotar_comando");
+      }, config.esperaRespuestaComandoMs);
+      temporizador.unref();
+      this.comandoEnCurso = { id: tomado.id, texto: tomado.comando, temporizador };
+      metricas.sumar("tel_comandos_total", { resultado: "enviado" });
+      registro.info("Comando de lectura enviado", { imei: dispositivo.imei, comando: tomado.comando });
+      this.socket.write(codificarComando(tomado.comando));
+    }
+
+    private alResponderComando(datos: Buffer): void {
+      let texto: string;
+      try {
+        const m = decodificarCodec12(datos);
+        if (m.tipo !== "respuesta") return;
+        texto = m.texto;
+      } catch {
+        // El paquete se guarda igual, con su hex, para estudiarlo.
+        return;
+      }
+      const c = this.comandoEnCurso;
+      if (!c) {
+        metricas.sumar("tel_comandos_total", { resultado: "respuesta_sin_comando" });
+        return;
+      }
+      clearTimeout(c.temporizador);
+      this.comandoEnCurso = null;
+      metricas.sumar("tel_comandos_total", { resultado: "respondido" });
+      enSegundoPlano(almacen.anotarRespuesta?.(c.id, texto) ?? Promise.resolve(), "anotar_comando");
+      // El siguiente, si lo hay, sin esperar al temporizador.
+      void this.enviarSiguienteComando();
     }
 
     private guardarMuestra(trama: Extract<Trama, { tipo: "paquete" }>, resultado: "crc_invalido" | "malformado", ack: number | null): void {
@@ -438,6 +528,15 @@ export function crearReceptor({ config, almacen, registro, metricas }: Dependenc
       clearTimeout(this.temporizadorSaludo);
       if (this.frenada) clearTimeout(this.frenada);
       this.frenada = null;
+      if (this.temporizadorComandos) clearInterval(this.temporizadorComandos);
+      this.temporizadorComandos = null;
+      if (this.comandoEnCurso) {
+        const c = this.comandoEnCurso;
+        clearTimeout(c.temporizador);
+        this.comandoEnCurso = null;
+        metricas.sumar("tel_comandos_total", { resultado: "sin_respuesta" });
+        enSegundoPlano(almacen.anotarSinRespuesta?.(c.id, `conexion_cerrada:${motivo}`.slice(0, 80)) ?? Promise.resolve(), "anotar_comando");
+      }
       conexiones.delete(this);
       if (this.ipContada) porIp.salir(this.ipContada);
       if (this.dispositivo && porDispositivo.get(this.dispositivo.id) === this) porDispositivo.delete(this.dispositivo.id);

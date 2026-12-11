@@ -28,6 +28,8 @@ ella.
 | Tiempos de espera | Conexiones que no saludan o se quedan colgadas | `TEL_ESPERA_*` |
 | CRC y decodificación estricta | Datos corruptos o manipulados sin cuidado; tres CRC malos seguidos cierran | `protocolo/` |
 | Rechazos guardados con límite | Que un atacante llene la base con basura | `TEL_MAX_RECHAZOS_GUARDADOS_POR_MINUTO` |
+| Comandos solo de lectura, apagados por defecto | Que Mobilink cambie el equipo o toque el CAN: la lista blanca está en la API, en el receptor y en un `CHECK` de la base, y sin `TEL_COMANDOS=1` no sale nada | `protocolo/codec12.ts`, migración 0005 |
+| Panel solo para super-admin y filtrado por empresa | Que una empresa vea los equipos de otra; los equipos sin empresa y los IMEI rechazados solo con «Todas» | `integration-hub/api/teltonika.ts` |
 | Protocolo PROXY | Conocer la IP real detrás del balanceador para limitar por IP | `TEL_PROTOCOLO_PROXY` |
 | Registro sin secretos | La cadena de conexión no se escribe nunca; los mensajes de error de protocolo no incluyen datos del paquete | `registro.ts`, `config.ts` (`resumenSinSecretos`) |
 | Métricas | Ver ataques o fallos: saludos rechazados, CRC, cierres por motivo | `/metricas` |

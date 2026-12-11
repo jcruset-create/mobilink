@@ -60,6 +60,9 @@ export type PaqueteSueltoParaGuardar = {
   ackRegistros: number | null;
 };
 
+/** Un comando de solo lectura que el receptor ha sacado de la cola para enviarlo. */
+export type ComandoTomado = { id: string; comando: string };
+
 export type EstadoDelAlmacen = { versionEsquema: number; mesesConParticion: number };
 
 export interface Almacen {
@@ -76,6 +79,17 @@ export interface Almacen {
   cerrarHuerfanas(instancia: string): Promise<number>;
   salud(): Promise<EstadoDelAlmacen>;
   terminar(): Promise<void>;
+  /**
+   * Cola de comandos (migración 0005). Opcionales: solo se usan con
+   * TEL_COMANDOS=1, y un almacén sin ellos no manda nada.
+   *
+   * `tomarComando` saca el más antiguo pendiente del equipo y lo deja ya
+   * marcado como 'enviado' en la misma sentencia, para que dos receptores no
+   * puedan mandar el mismo.
+   */
+  tomarComando?(dispositivoId: string, conexionId: string): Promise<ComandoTomado | null>;
+  anotarRespuesta?(comandoId: string, texto: string): Promise<void>;
+  anotarSinRespuesta?(comandoId: string, motivo: string): Promise<void>;
 }
 
 /** Horas por encima de esta no pueden ser reales y no caben en la base. */
@@ -319,6 +333,41 @@ export class AlmacenPostgres implements Almacen {
       [instancia],
     );
     return r.rowCount ?? 0;
+  }
+
+  async tomarComando(dispositivoId: string, conexionId: string): Promise<ComandoTomado | null> {
+    // Los que nadie recogió a tiempo se dan por caducados, no se mandan tarde.
+    await this.pool.query(
+      `update tel_comandos set estado = 'caducado'
+        where dispositivo_id = $1 and estado = 'pendiente' and caduca_en <= now()`,
+      [dispositivoId],
+    );
+    const { rows } = await this.pool.query(
+      `update tel_comandos set estado = 'enviado', enviado_en = now(), conexion_id = $2
+        where id = (select id from tel_comandos
+                     where dispositivo_id = $1 and estado = 'pendiente' and caduca_en > now()
+                     order by solicitado_en limit 1
+                     for update skip locked)
+        returning id, comando`,
+      [dispositivoId, conexionId],
+    );
+    return rows[0] ? { id: rows[0].id, comando: rows[0].comando } : null;
+  }
+
+  async anotarRespuesta(comandoId: string, texto: string): Promise<void> {
+    await this.pool.query(
+      `update tel_comandos set estado = 'respondido', respuesta = $2, respondido_en = now()
+        where id = $1 and estado = 'enviado'`,
+      [comandoId, texto],
+    );
+  }
+
+  async anotarSinRespuesta(comandoId: string, motivo: string): Promise<void> {
+    await this.pool.query(
+      `update tel_comandos set estado = 'sin_respuesta', ultimo_error = $2
+        where id = $1 and estado = 'enviado'`,
+      [comandoId, motivo.slice(0, 200)],
+    );
   }
 
   async terminar(): Promise<void> {

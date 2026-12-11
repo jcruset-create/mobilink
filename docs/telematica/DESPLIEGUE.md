@@ -62,6 +62,13 @@ Red:
 | `TEL_TLS_CERTIFICADO` / `TEL_TLS_CLAVE` | — | PEM, los dos o ninguno. Incompatible con `TEL_PROTOCOLO_PROXY` |
 | `TEL_INSTANCIA` | `FLY_MACHINE_ID` o el nombre del host | Se anota en cada conexión |
 
+Comandos Codec 12 de lectura (`PROTOCOLO_TCP.md`, «Codec 12»):
+`TEL_COMANDOS` (0: apagado; el receptor no manda nada), `TEL_COMANDOS_ESPERA_MS`
+(60000) y `TEL_COMANDOS_INTERVALO_MS` (15000).
+
+La CA de la base puede ir en `TEL_BD_CA` (el PEM entero) o en
+`TEL_BD_CA_FICHERO` (una ruta), que es lo cómodo con systemd. Una u otra.
+
 Límites (ver `PROTOCOLO_TCP.md` §6): `TEL_MAX_CONEXIONES` (2000),
 `TEL_MAX_CONEXIONES_POR_IP` (500), `TEL_MAX_SALUDOS_POR_IP_Y_MINUTO` (600),
 `TEL_MAX_DATOS_PAQUETE` (8192), `TEL_ESPERA_SALUDO_MS` (15000),
@@ -96,6 +103,7 @@ Los ficheros de `supabase/migrations/telematica/`, **en orden y uno a uno**:
 0002_fase1_tablas.sql
 0003_fase1_particiones.sql
 0004_fase1_permisos.sql
+0005_comandos_de_lectura.sql
 ```
 
 Igual que el resto de migraciones de Mobilink: se pegan en el editor SQL de
@@ -106,7 +114,7 @@ terminar. Después:
 
 ```sql
 select version, nombre, aplicada_en, veces from tel_migraciones order by version;
--- 4 filas. Y la comprobación de RLS de la 0004 no ha lanzado ningún error.
+-- 5 filas. Y las comprobaciones de RLS de la 0004 y la 0005 no han lanzado ningún error.
 ```
 
 ### 4.3 Usuario del receptor **[requiere autorización]**
@@ -147,7 +155,8 @@ grant select on tel_dispositivos, tel_conexiones, tel_paquetes, tel_registros,
 -- RLS: hace falta una política de lectura por tabla para este rol.
 ```
 
-Se dejará como migración 0005 si lo queréis.
+Se dejará como migración 0006 si lo queréis. Mientras tanto, en producción
+basta `scripts/consulta-prod.sh`: su rol se salta RLS y es de solo lectura.
 
 ### 4.5 Particiones
 
@@ -186,7 +195,14 @@ El simulador prueba el receptor, no un vehículo: ver `PRUEBAS_ACEPTACION.md`.
 
 ## 6. Dónde se ejecuta
 
-### Opción aprobada para el piloto: Fly.io, provisional **[requiere autorización]**
+### Opción recomendada para la primera conexión: el VPS existente **[requiere autorización]**
+
+El VPS de OVHcloud de la pasarela de Accesos, sin contratar nada. Servicio
+systemd propio, sin Docker, con el paquete probado por la CI. Todo en
+`server/telematica/despliegue/vps/` y el procedimiento en
+`PRIMERA_CONEXION_REAL.md` §4.
+
+### Opción aprobada antes para el piloto: Fly.io, provisional **[requiere autorización]**
 
 Sujeta a verificar precios, conectividad y condiciones. Lo que se sabe, todo
 de extractos de buscador (las páginas de Fly no se pudieron abrir):
@@ -206,7 +222,7 @@ de extractos de buscador (las páginas de Fly no se pudieron abrir):
 Plantilla, no usada: `server/telematica/fly.ejemplo.toml`. Los secretos van
 con `fly secrets set TEL_DATABASE_URL=…`, nunca en el fichero.
 
-### Alternativa: un VPS
+### Alternativa: un VPS con Docker
 
 `docker run` con las mismas variables (`--env-file` fuera del repositorio) y
 `--restart unless-stopped`. Es la opción natural si se adopta un APN privado,

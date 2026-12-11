@@ -9,6 +9,7 @@
  * La lista completa, con su explicación, está en docs/telematica/DESPLIEGUE.md.
  */
 
+import fs from "node:fs";
 import os from "node:os";
 
 export type Entorno = "desarrollo" | "pruebas" | "staging" | "produccion";
@@ -47,6 +48,14 @@ export type Configuracion = {
   cacheImeiMs: number;
   mesesDeParticiones: number;
   esperaCierreMs: number;
+  /**
+   * Comandos Codec 12 de solo lectura (`tel_comandos`). Apagado por defecto:
+   * sin TEL_COMANDOS=1 el receptor no escribe en el socket nada más que las
+   * respuestas al saludo y los ACK.
+   */
+  comandosActivos: boolean;
+  esperaRespuestaComandoMs: number;
+  intervaloComandosMs: number;
 };
 
 export class ErrorDeConfiguracion extends Error {
@@ -98,7 +107,24 @@ export function leerConfiguracion(env: Entrada = process.env): Configuracion {
   if (!["desactivado", "sin_verificar", "verificar"].includes(sslBaseDeDatos)) {
     throw new ErrorDeConfiguracion("TEL_BD_SSL debe ser desactivado, sin_verificar o verificar");
   }
-  const caBaseDeDatos = env.TEL_BD_CA?.trim() || null;
+  // La CA puede venir en la variable (PEM entero) o en un fichero. El fichero
+  // es lo cómodo con systemd, cuyo EnvironmentFile no lleva bien un PEM de
+  // varias líneas.
+  if (env.TEL_BD_CA?.trim() && env.TEL_BD_CA_FICHERO?.trim()) {
+    throw new ErrorDeConfiguracion("TEL_BD_CA y TEL_BD_CA_FICHERO no van juntas: una u otra");
+  }
+  let caBaseDeDatos = env.TEL_BD_CA?.trim() || null;
+  const ficheroCa = env.TEL_BD_CA_FICHERO?.trim();
+  if (ficheroCa) {
+    try {
+      caBaseDeDatos = fs.readFileSync(ficheroCa, "utf8").trim() || null;
+    } catch {
+      throw new ErrorDeConfiguracion(`No se puede leer TEL_BD_CA_FICHERO (${ficheroCa})`);
+    }
+    if (!caBaseDeDatos?.includes("BEGIN CERTIFICATE")) {
+      throw new ErrorDeConfiguracion("TEL_BD_CA_FICHERO no contiene un certificado PEM");
+    }
+  }
   if (sslBaseDeDatos === "verificar" && !caBaseDeDatos) {
     throw new ErrorDeConfiguracion("TEL_BD_SSL=verificar necesita el certificado raíz en TEL_BD_CA");
   }
@@ -154,6 +180,9 @@ export function leerConfiguracion(env: Entrada = process.env): Configuracion {
     cacheImeiMs: entero(env, "TEL_CACHE_IMEI_MS", 30_000, 0, 3_600_000),
     mesesDeParticiones: entero(env, "TEL_MESES_DE_PARTICIONES", 3, 1, 12),
     esperaCierreMs: entero(env, "TEL_ESPERA_CIERRE_MS", 10_000, 0, 120_000),
+    comandosActivos: booleano(env, "TEL_COMANDOS", false),
+    esperaRespuestaComandoMs: entero(env, "TEL_COMANDOS_ESPERA_MS", 60_000, 100, 600_000),
+    intervaloComandosMs: entero(env, "TEL_COMANDOS_INTERVALO_MS", 15_000, 50, 3_600_000),
   };
 }
 
@@ -174,5 +203,6 @@ export function resumenSinSecretos(c: Configuracion): Record<string, unknown> {
     maximoDatosPaquete: c.maximoDatosPaquete,
     esperaSaludoMs: c.esperaSaludoMs,
     esperaInactividadMs: c.esperaInactividadMs,
+    comandosActivos: c.comandosActivos,
   };
 }

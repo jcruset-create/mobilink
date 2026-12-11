@@ -22,7 +22,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Última migración que este código necesita aplicada. */
-export const ESQUEMA_REQUERIDO = 4;
+export const ESQUEMA_REQUERIDO = 5;
+
 
 /**
  * Carpeta de las migraciones. Es una función, y no una constante, para que el

@@ -3,6 +3,9 @@
  * configuración, límites, cabecera PROXY, métricas, registro y huella.
  */
 
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { decodificarPaqueteAvl } from "../protocolo/codec8.ts";
 import { codificarDatosAvl } from "../protocolo/codificar.ts";
@@ -33,6 +36,28 @@ describe("configuración del receptor", () => {
     expect(leerConfiguracion({ TEL_DATABASE_URL: "postgresql://u:p@localhost:5432/x" }).sslBaseDeDatos).toBe("desactivado");
     expect(() => leerConfiguracion({ ...BASE, TEL_ENTORNO: "produccion", TEL_BD_SSL: "desactivado" })).toThrow(/cifrada/);
     expect(() => leerConfiguracion({ ...BASE, TEL_BD_SSL: "verificar" })).toThrow(/TEL_BD_CA/);
+  });
+
+  it("lee la CA de un fichero, y solo si es un PEM", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tel-ca-"));
+    const buena = path.join(dir, "ca.pem");
+    const mala = path.join(dir, "otra.txt");
+    fs.writeFileSync(buena, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+    fs.writeFileSync(mala, "no es un certificado");
+    try {
+      const c = leerConfiguracion({ ...BASE, TEL_BD_SSL: "verificar", TEL_BD_CA_FICHERO: buena });
+      expect(c.caBaseDeDatos).toMatch(/^-----BEGIN CERTIFICATE-----/);
+      expect(() => leerConfiguracion({ ...BASE, TEL_BD_CA_FICHERO: mala })).toThrow(/PEM/);
+      expect(() => leerConfiguracion({ ...BASE, TEL_BD_CA_FICHERO: path.join(dir, "no-existe") })).toThrow(/No se puede leer/);
+      expect(() => leerConfiguracion({ ...BASE, TEL_BD_CA: "x", TEL_BD_CA_FICHERO: buena })).toThrow(/una u otra/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("los comandos Codec 12 vienen apagados", () => {
+    expect(leerConfiguracion(BASE).comandosActivos).toBe(false);
+    expect(leerConfiguracion({ ...BASE, TEL_COMANDOS: "1" }).comandosActivos).toBe(true);
   });
 
   it("en staging y producción no admite el atajo del rol administrador", () => {
