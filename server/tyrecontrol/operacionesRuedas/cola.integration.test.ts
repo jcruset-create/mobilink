@@ -23,32 +23,46 @@ import { DDL_TC_SINTETICO } from "../supabaseSobreSql.ts";
 vi.mock("../../supabase.ts", async () => (await import("../supabaseSobreSql.ts")).moduloSupabaseSobreSql());
 
 /* ── TC simulado para las ESCRITURAS ─────────────────────────────────────── */
-type Modo = "tc" | "ok_sin_cambios" | "fallo_red" | "solo_desmonta";
+// Imita las RPC de la unidad 7 (atómicas e idempotentes por correlación) sobre
+// las tablas sintéticas. Las RPC reales se prueban contra SQL de verdad en
+// escriturasSeguras.integration.test.ts.
+type Modo = "tc" | "ok_sin_cambios" | "fallo_red" | "rechaza_montaje";
 let modo: Modo = "tc";
 let rpcs: { rpc: string; args: Record<string, unknown> }[] = [];
+let lecturas: string[] = [];
+const aplicadas = new Map<string, Record<string, unknown>>();
 vi.mock("../sesion.ts", () => ({
   olvidarSesionTc: () => {},
   clienteTyreControl: async () => ({
     rpc: async (rpc: string, args: Record<string, unknown>) => {
-      rpcs.push({ rpc, args });
       const pg = (await import("../../db.ts")).default;
+      if (rpc === "tc_assist_aplicacion") {
+        lecturas.push(String(args.p_correlacion));
+        if (modo === "fallo_red") return { data: null, error: { message: "fetch failed" } };
+        return { data: modo === "ok_sin_cambios" ? null : aplicadas.get(String(args.p_correlacion)) ?? null, error: null };
+      }
+      rpcs.push({ rpc, args });
       if (modo === "fallo_red") return { data: null, error: { message: "fetch failed" } };
       if (modo === "ok_sin_cambios") return { data: null, error: null };
-      if (rpc === "tc_desmontar_neumatico" || rpc === "tc_sustituir_neumatico") {
-        const id = args.p_montaje ?? args.p_montaje_actual;
-        const m = (await pg.query(`DELETE FROM tc_montajes_actuales WHERE id = $1 RETURNING vehiculo_id, posicion_id`, [id])).rows[0];
-        if (!m) return { data: null, error: { message: "Montaje no encontrado" } };
-        if (rpc === "tc_sustituir_neumatico" && modo === "tc") {
-          const n = (await pg.query(`INSERT INTO tc_neumaticos (marca, estado) VALUES ('Nuevo', 'montado') RETURNING id`)).rows[0].id;
-          await pg.query(`INSERT INTO tc_montajes_actuales (vehiculo_id, posicion_id, neumatico_id) VALUES ($1, $2, $3)`, [m.vehiculo_id, m.posicion_id, n]);
+      if (["tc_assist_desmontar_neumatico", "tc_assist_sustituir_desde_almacen", "tc_sustituir_fuera_almacen_atomica"].includes(rpc)) {
+        const corr = String(args.p_correlacion);
+        if (aplicadas.has(corr)) return { data: { ...aplicadas.get(corr), ya_aplicada: true }, error: null };
+        // Atómica: si TC la rechaza, no queda NADA aplicado.
+        if (rpc === "tc_sustituir_fuera_almacen_atomica" && modo === "rechaza_montaje") {
+          return { data: null, error: { message: "No tienes permiso para montar fuera de almacén" } };
         }
-        return { data: randomUUID(), error: null };
-      }
-      if (rpc === "tc_montar_fuera_almacen") {
-        if (modo === "solo_desmonta") return { data: null, error: { message: "No tienes permiso para montar fuera de almacén" } };
-        const n = (await pg.query(`INSERT INTO tc_neumaticos (marca, estado) VALUES ($1, 'montado') RETURNING id`, [(args.p_datos as { marca?: string })?.marca ?? "?"])).rows[0].id;
-        await pg.query(`INSERT INTO tc_montajes_actuales (vehiculo_id, posicion_id, neumatico_id) VALUES ($1, $2, $3)`, [args.p_vehiculo, args.p_posicion, n]);
-        return { data: randomUUID(), error: null };
+        const m = (await pg.query(`DELETE FROM tc_montajes_actuales WHERE id = $1 AND neumatico_id = $2 RETURNING vehiculo_id, posicion_id`,
+          [args.p_montaje, args.p_neumatico])).rows[0];
+        if (!m) return { data: null, error: { message: "MONTAJE_CAMBIADO: el montaje esperado ya no existe (Montaje no encontrado)" } };
+        let entrante: string | null = null;
+        if (rpc !== "tc_assist_desmontar_neumatico") {
+          entrante = (await pg.query(`INSERT INTO tc_neumaticos (marca, estado) VALUES ($1, 'montado') RETURNING id`,
+            [(args.p_entrante as { marca?: string })?.marca ?? "Nuevo"])).rows[0].id;
+          await pg.query(`INSERT INTO tc_montajes_actuales (vehiculo_id, posicion_id, neumatico_id) VALUES ($1, $2, $3)`, [m.vehiculo_id, m.posicion_id, entrante]);
+        }
+        const a = { correlacion: corr, neumatico_saliente_id: args.p_neumatico, neumatico_entrante_id: entrante };
+        aplicadas.set(corr, a);
+        return { data: { ...a, ya_aplicada: false }, error: null };
       }
       return { data: null, error: { message: `rpc no simulado: ${rpc}` } };
     },
@@ -201,7 +215,7 @@ describe.skipIf(!RUN)("F2 · unidad 6 · cola, estados y trazabilidad", () => {
   beforeEach(async () => {
     Object.assign(process.env, LLAVES, { SUPABASE_URL: URL_PRUEBAS, TYRE_CONTROL_SYNC_COMPANIES: E1 });
     delete process.env.TC_ESCRITURA_EMPRESAS;
-    modo = "tc"; rpcs = [];
+    modo = "tc"; rpcs = []; lecturas = [];
     await limpiar();
     await montarTodas();
   });
@@ -274,8 +288,9 @@ describe.skipIf(!RUN)("F2 · unidad 6 · cola, estados y trazabilidad", () => {
   it("doble worker a la vez: UN solo envío; ENVIADA y, tras la relectura, CONFIRMADA", async () => {
     const id = await validada("E1_IZQ", "DESMONTAJE", DESMONTAJE);
     await Promise.all([K.cicloRuedas(), K.cicloRuedas(), K.cicloRuedas()]);
-    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_desmontar_neumatico"]);
-    expect(rpcs[0].args).toMatchObject({ p_nuevo_estado: "pendiente_reciclaje", p_motivo: "desgaste" });
+    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_assist_desmontar_neumatico"]);
+    expect(rpcs[0].args).toMatchObject({ p_estado: "pendiente_reciclaje", p_ubicacion: "taller", p_destino_previsto: "reciclaje", p_motivo: "desgaste" });
+    expect(rpcs[0].args.p_correlacion).toBe((await op(id)).correlation_id);
     const o = await op(id);
     expect(o.estado_sync).toBe("CONFIRMADA");
     expect((await colaDe(id))[0].status).toBe("COMPLETED");
@@ -369,24 +384,32 @@ describe.skipIf(!RUN)("F2 · unidad 6 · cola, estados y trazabilidad", () => {
     expect((await colaDe(id))[0].status).toBe("COMPLETED");
   });
 
-  it("sustitución fuera de almacén a medias (desmonta y no monta): revisión manual, no se reintenta sola", async () => {
-    modo = "solo_desmonta";
+  it("sustitución fuera de almacén: UNA RPC atómica; si TC la rechaza no queda nada a medias ni se confirma", async () => {
+    modo = "rechaza_montaje";
+    const antes = (await db.query(`SELECT id, neumatico_id FROM tc_montajes_actuales WHERE vehiculo_id = $1 AND posicion_id = $2`, [VT, idPos.E1_IZQ])).rows[0];
     const id = await validada("E1_IZQ", "SUSTITUCION", { ...DESMONTAJE,
       entrante: { procedencia: "stock_taller", marca: "Michelin", medida: "315/70R22.5", condicion: "nuevo" } });
     await K.cicloRuedas();
-    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_desmontar_neumatico", "tc_montar_fuera_almacen"]);
-    expect(await op(id)).toMatchObject({ estado_sync: "ERROR", sync_detalle: "PARCIAL" });
-    expect((await colaDe(id))[0]).toMatchObject({ status: "MANUAL_REVIEW" });
+    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_sustituir_fuera_almacen_atomica"]);
+    expect(await op(id)).toMatchObject({ estado_sync: "ERROR", sync_detalle: "RECHAZADA_TC" });
+    expect((await colaDe(id))[0]).toMatchObject({ status: "FAILED" });
+    expect((await db.query(`SELECT id, neumatico_id FROM tc_montajes_actuales WHERE vehiculo_id = $1 AND posicion_id = $2`, [VT, idPos.E1_IZQ])).rows[0]).toEqual(antes);
     rpcs = [];
     await vencer(); await K.cicloRuedas();
     expect(rpcs).toEqual([]);
+    // Con TC bien, la misma operación (reintento manual) se aplica entera y se confirma.
+    modo = "tc";
+    await K.reintentarOperacion({ opId: id, assistanceId: A, autor: AUTOR });
+    await K.cicloRuedas();
+    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_sustituir_fuera_almacen_atomica"]);
+    expect((await op(id)).estado_sync).toBe("CONFIRMADA");
   });
 
   it("sustitución desde almacén: un RPC; la relectura ve el neumático nuevo y la CONFIRMA", async () => {
     const id = await validada("E1_DER", "SUSTITUCION", { ...DESMONTAJE,
       entrante: { procedencia: "almacen_empresa_tc", productoAlmacenId: "prod-1", condicion: "nuevo" } });
     await K.cicloRuedas();
-    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_sustituir_neumatico"]);
+    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_assist_sustituir_desde_almacen"]);
     expect((await op(id)).estado_sync).toBe("CONFIRMADA");
   });
 
@@ -487,12 +510,29 @@ describe.skipIf(!RUN)("F2 · unidad 6 · cola, estados y trazabilidad", () => {
     expect((await api(`/api/tyrecontrol/asistencias/999999999/ruedas/operaciones/${id}/historial`, ADMIN)).status).toBe(404);
   });
 
-  it("el destino sin equivalente en TC no se encola: lo decide la oficina", async () => {
+  it("D1: «recogido por el taller» ya se envía, como desmontado y bajo custodia del taller", async () => {
     const id = await validada("E1_IZQ", "DESMONTAJE", { motivoDesmontaje: "desgaste", destinoRetirado: "recogido_taller" });
-    expect(await K.encolarOperacion({ opId: id })).toMatchObject({ encolada: false, motivo: "destino_sin_equivalente_tc" });
-    expect((await op(id)).sync_detalle).toBe("BLOQUEADA:destino_sin_equivalente_tc");
+    expect(await K.encolarOperacion({ opId: id })).toMatchObject({ encolada: true });
     await K.cicloRuedas();
-    expect(await colaDe(id)).toHaveLength(0);
+    expect(rpcs.map((x) => x.rpc)).toEqual(["tc_assist_desmontar_neumatico"]);
+    expect(rpcs[0].args).toMatchObject({ p_estado: "desmontado", p_ubicacion: "taller", p_destino_previsto: null });
+    expect((await op(id)).estado_sync).toBe("CONFIRMADA");
+  });
+
+  it("respuesta perdida tras aplicar: el reintento ve la aplicación en TC y NO vuelve a escribir", async () => {
+    const id = await validada("E1_DER", "DESMONTAJE", DESMONTAJE);
+    await K.encolarOperacion({ opId: id });
+    // TC lo aplica… y la respuesta no llega (red caída a la vuelta).
+    const o = await op(id);
+    aplicadas.set(o.correlation_id, { correlacion: o.correlation_id, neumatico_saliente_id: o.neumatico_esperado });
+    await db.query(`DELETE FROM tc_montajes_actuales WHERE id = $1`, [o.montaje_esperado]);
+    await db.query(`UPDATE integration_operations SET status = 'RETRY_PENDING', retry_count = 1, error_code = 'tc_network', updated_at_ms = 0 WHERE id = $1`,
+      [(await colaDe(id))[0].id]);
+    await K.cicloRuedas();
     expect(rpcs).toEqual([]);
+    expect(lecturas).toContain(o.correlation_id);
+    expect((await colaDe(id))[0]).toMatchObject({ status: "COMPLETED" });
+    expect((await op(id)).estado_sync).toBe("CONFIRMADA");
+    expect((await K.historialOperacion(id)).some((x) => x.evento === "cola.ya_aplicada")).toBe(true);
   });
 });
