@@ -99,6 +99,7 @@ import TimelineAsistencia from "./TimelineAsistencia";
 import DatosConductor from "./driver/DatosConductor";
 import VinculosTyreControl from "./tyrecontrol/VinculosTyreControl";
 import RuedasTyreControl from "./tyrecontrol/RuedasTyreControl";
+import EnlaceRuedasValidar from "./tyrecontrol/EnlaceRuedasValidar";
 import { DRIVER_UI } from "../modules/driver/activo";
 import MovimientosFurgonetaModal from "./MovimientosFurgonetaModal";
 import KilometrosDelRastro from "./KilometrosDelRastro";
@@ -1718,6 +1719,8 @@ export default function RoadsideAssistanceView({
           >
             <AlertTriangle className="h-4 w-4 shrink-0" /> Bandeja
           </a>
+          {/* F2-5: solo con la llave de validación y para validadores de neumáticos. */}
+          <EnlaceRuedasValidar className="flex items-center gap-2.5 rounded-lg px-3 py-2 font-medium text-slate-300 hover:bg-slate-800" />
           <a
             href="/asistencias/calidad"
             className="flex items-center gap-2.5 rounded-lg px-3 py-2 font-medium text-slate-300 hover:bg-slate-800"
