@@ -71,6 +71,13 @@ describe("qué vehículo es", () => {
     expect("motivo" in r && r.motivo).toContain("854");
   });
 
+  it("un vehículo sin tipo se aparta con su motivo, no revienta", () => {
+    // Caso real (2009JJR): sin tipo, la consulta de posiciones pedía el uuid
+    // "null" y el aviso fallaba en cada pasada sin que nadie viera por qué.
+    const r = casarVehiculo([veh({ tipo_vehiculo_id: null })], { matricula: "1467HJS", idFlota: "854" });
+    expect("motivo" in r && r.motivo).toContain("no tiene tipo de vehículo");
+  });
+
   it("sin ID de flota en el correo, la matrícula basta", () => {
     const r = casarVehiculo([veh()], { matricula: "1467HJS", idFlota: null });
     expect("motivo" in r ? r.motivo : r.id).toBe("v1");
