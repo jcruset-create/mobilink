@@ -1,7 +1,7 @@
 {
   "name": "mobilink",
   "private": true,
-  "version": "1.110.16",
+  "version": "1.110.17",
   "type": "module",
   "scripts": {
     "dev": "vite",

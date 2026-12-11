@@ -5,6 +5,10 @@
  *   · POST /vehiculo/:id/analizar un día a mano, con los tramos para el mapa
  *                                 (administradores; gasta 2 peticiones de Movertis).
  *   · GET  /flota                 informe por vehículo (quien pueda ver la empresa).
+ *   · GET  /ralenti/tandas        tandas del gasto en ralentí y sus ajustes.
+ *   · POST /ralenti/tandas/planificar  pone en cola los que faltan (administradores).
+ *   · POST /ralenti/config        precio del gasóleo, L/h por tipo, pausa (administradores).
+ *   · GET  /vehiculo/:id/ralenti  el ralentí y su gasto de un vehículo, para su ficha.
  *
  * La casilla de la ficha no pasa por aquí: el navegador llama a la función
  * `tc_analisis_vias_activar`, que comprueba el permiso en la base.
@@ -25,6 +29,8 @@ import { consumoPeriodoPorVehiculo, consumoPorDias, type FilaLectura } from "./c
 import { armarInformeConsumos, type VehiculoMeta } from "./informeConsumos.ts";
 import { LITROS_HORA_RALENTI, ralentiPeriodo, type DiaGps } from "./ralenti.ts";
 import { patronUso } from "./patronUso.ts";
+import { guardarConfig, leerConfig, leerTandas, planificarTandas, type ConfigRalenti } from "./tandasServicio.ts";
+import { gastoRalenti, litrosHoraDe } from "./tandas.ts";
 import { analizarPresionConsumo, DIAS_VALIDEZ_PRESION, type ObjetivoConfig, type RevisionPresion, type VehiculoPresion } from "./presionConsumo.ts";
 
 const PAGINA = 1000;
@@ -285,6 +291,137 @@ export function createPorDondeRuedaRouter(): Router {
     }
   });
 
+  /** La empresa sobre la que actúa un administrador: la suya, o la pedida si es super-admin. */
+  const empresaAdmin = (s: { esSuperadmin: boolean; empresaPropia: string }, pedida: unknown) =>
+    s.esSuperadmin && typeof pedida === "string" && pedida ? pedida : s.empresaPropia;
+
+  /** Las tandas, agrupadas, con los tipos de vehículo y cuántos hay de cada uno. */
+  async function estadoTandas(empresaId: string) {
+    const [config, filas] = await Promise.all([leerConfig(empresaId), leerTandas(empresaId)]);
+    const porTanda = new Map<number, { tanda: number; entraEl: string; vehiculos: number; marcados: number }>();
+    for (const f of filas) {
+      const t = porTanda.get(f.tanda) ?? { tanda: f.tanda, entraEl: f.entra_el, vehiculos: 0, marcados: 0 };
+      t.vehiculos++;
+      if (f.marcado_at) t.marcados++;
+      if (f.entra_el < t.entraEl) t.entraEl = f.entra_el;
+      porTanda.set(f.tanda, t);
+    }
+    const { count: marcadosAntes } = await supabase.from("tc_analisis_vias_vehiculo")
+      .select("vehiculo_id", { count: "exact", head: true }).eq("empresa_id", empresaId).eq("activo", true);
+    // Los tipos de los vehículos activos, para los litros por hora.
+    const { data: veh } = await supabase.from("tc_vehiculos").select("tipo_vehiculo_id").eq("empresa_id", empresaId).eq("activo", true).limit(5000);
+    const n = new Map<string, number>();
+    for (const v of (veh ?? []) as { tipo_vehiculo_id: string | null }[]) if (v.tipo_vehiculo_id) n.set(v.tipo_vehiculo_id, (n.get(v.tipo_vehiculo_id) ?? 0) + 1);
+    const { data: tiposCat } = n.size
+      ? await supabase.from("tc_tipos_vehiculo").select("id, nombre, descripcion").in("id", [...n.keys()])
+      : { data: [] };
+    const tipos = ((tiposCat ?? []) as { id: string; nombre: string | null; descripcion: string | null }[])
+      .map((t) => ({ id: t.id, nombre: t.descripcion || t.nombre || "—", vehiculos: n.get(t.id) ?? 0 }))
+      .sort((a, b) => b.vehiculos - a.vehiculos);
+    return {
+      config, tipos,
+      marcadosEnPorDonde: marcadosAntes ?? 0,
+      tandas: [...porTanda.values()].sort((a, b) => a.tanda - b.tanda),
+    };
+  }
+
+  router.get("/ralenti/tandas", async (req, res) => {
+    try {
+      const s = await resolverSolicitante(req, { exigirAdmin: false });
+      if (!s) return res.status(401).json({ error: "Sin sesión" });
+      const empresaId = s.esSuperadmin ? String(req.query.empresaId ?? s.empresaPropia) : s.empresaPropia;
+      if (!(await puedeVerEmpresa({ userId: s.usuarioId, esSuperadmin: s.esSuperadmin }, empresaId))) {
+        return res.status(404).json({ error: "Empresa no encontrada" });
+      }
+      res.json({ empresaId, puedeAdministrar: s.esAdmin, ...(await estadoTandas(empresaId)) });
+    } catch (e) {
+      fallo(res, e);
+    }
+  });
+
+  router.post("/ralenti/tandas/planificar", async (req, res) => {
+    try {
+      const s = await resolverSolicitante(req);
+      if (!s) return res.status(401).json({ error: "Solo un administrador puede planificar las tandas" });
+      const empresaId = empresaAdmin(s, req.body?.empresaId);
+      const r = await planificarTandas(empresaId);
+      res.json({ ...r, ...(await estadoTandas(empresaId)) });
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  router.post("/ralenti/config", async (req, res) => {
+    try {
+      const s = await resolverSolicitante(req);
+      if (!s) return res.status(401).json({ error: "Solo un administrador puede cambiar los ajustes del ralentí" });
+      const empresaId = empresaAdmin(s, req.body?.empresaId);
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const cambios: Partial<ConfigRalenti> = {};
+      const positivo = (v: unknown, max: number) => {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n <= 0 || n > max) throw new Error(`Valor no válido: ${String(v)}`);
+        return Math.round(n * 1000) / 1000;
+      };
+      if (b.precioLitro != null) cambios.precioLitro = positivo(b.precioLitro, 10);
+      if (b.litrosHoraDefecto != null) cambios.litrosHoraDefecto = positivo(b.litrosHoraDefecto, 20);
+      if (b.tamanoTanda != null) cambios.tamanoTanda = Math.round(positivo(b.tamanoTanda, 500));
+      if (typeof b.tandasPausadas === "boolean") cambios.tandasPausadas = b.tandasPausadas;
+      if (b.litrosHoraTipo != null && typeof b.litrosHoraTipo === "object") {
+        const t: Record<string, number> = {};
+        for (const [k, v] of Object.entries(b.litrosHoraTipo as Record<string, unknown>)) {
+          if (v == null || v === "") continue; // vacío = el de por defecto
+          t[k] = positivo(v, 20);
+        }
+        cambios.litrosHoraTipo = t;
+      }
+      await guardarConfig(empresaId, cambios);
+      res.json(await estadoTandas(empresaId));
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  // El ralentí de un vehículo en un periodo, con su gasto: la línea de su ficha.
+  router.get("/vehiculo/:id/ralenti", async (req, res) => {
+    try {
+      const s = await resolverSolicitante(req, { exigirAdmin: false });
+      if (!s) return res.status(401).json({ error: "Sin sesión" });
+      const vehiculoId = String(req.params.id ?? "").trim();
+      const { data: v } = await supabase.from("tc_vehiculos").select("id, empresa_id, tipo_vehiculo_id").eq("id", vehiculoId).maybeSingle();
+      const vv = v as { empresa_id?: string; tipo_vehiculo_id?: string | null } | null;
+      const empresaId = String(vv?.empresa_id ?? "");
+      if (!v || !(await puedeVerEmpresa({ userId: s.usuarioId, esSuperadmin: s.esSuperadmin }, empresaId))) {
+        return res.status(404).json({ error: "Vehículo no encontrado" });
+      }
+      const desde = FECHA.test(String(req.query.desde)) ? String(req.query.desde) : hoyMenos(30);
+      const hasta = FECHA.test(String(req.query.hasta)) ? String(req.query.hasta) : hoyMenos(0);
+      const cierre = new Date(Date.parse(`${hasta}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+      const { data: marca } = await supabase.from("tc_analisis_vias_vehiculo").select("activo").eq("vehiculo_id", vehiculoId).maybeSingle();
+      const { data: tanda } = await supabase.from("tc_ralenti_tandas").select("tanda, entra_el, marcado_at").eq("vehiculo_id", vehiculoId).maybeSingle();
+      const config = await leerConfig(empresaId);
+      const litrosHora = litrosHoraDe(vv?.tipo_vehiculo_id, config.litrosHoraTipo, config.litrosHoraDefecto);
+      let ralenti = null;
+      if ((marca as { activo?: boolean } | null)?.activo) {
+        const { data: lect } = await supabase.from("tc_lecturas_aparato")
+          .select("vehiculo_id, fecha, leido_en, horas_motor, consumido_l, odometro_km")
+          .eq("vehiculo_id", vehiculoId).gte("fecha", desde).lte("fecha", cierre).order("fecha");
+        const { data: gps } = await supabase.from("tc_recorrido_dia")
+          .select("fecha, estado, mov_por_hora").eq("vehiculo_id", vehiculoId).gte("fecha", desde).lte("fecha", cierre);
+        const r = ralentiPeriodo((lect ?? []) as FilaLectura[], (gps ?? []) as DiaGps[], desde, cierre);
+        ralenti = { ...r, tramos: undefined, ...gastoRalenti(r.horasRalenti, litrosHora, config.precioLitro) };
+      }
+      res.json({
+        vehiculoId, desde, hasta, litrosHora, precioLitro: config.precioLitro,
+        marcado: (marca as { activo?: boolean } | null)?.activo === true,
+        tanda: tanda ? { tanda: (tanda as any).tanda, entraEl: (tanda as any).entra_el, marcado: !!(tanda as any).marcado_at } : null,
+        ralenti,
+      });
+    } catch (e) {
+      fallo(res, e);
+    }
+  });
+
   router.get("/flota", async (req, res) => {
     try {
       const s = await resolverSolicitante(req, { exigirAdmin: false });
@@ -300,11 +437,11 @@ export function createPorDondeRuedaRouter(): Router {
         .select("vehiculo_id").eq("empresa_id", empresaId).eq("activo", true);
       const marcadosIds = ((marcados ?? []) as { vehiculo_id: string }[]).map((m) => String(m.vehiculo_id));
       const ids = [...new Set([...filas.map((f) => f.vehiculo_id), ...marcadosIds])];
-      const nombres = new Map<string, { matricula: string | null; numero_unidad: string | null }>();
+      const nombres = new Map<string, { matricula: string | null; numero_unidad: string | null; tipoVehiculoId: string | null }>();
       for (let i = 0; i < ids.length; i += 150) {
-        const { data } = await supabase.from("tc_vehiculos").select("id, matricula, numero_unidad").in("id", ids.slice(i, i + 150));
-        for (const v of (data ?? []) as { id: string; matricula: string | null; numero_unidad: string | null }[]) {
-          nombres.set(String(v.id), { matricula: v.matricula ?? null, numero_unidad: v.numero_unidad ?? null });
+        const { data } = await supabase.from("tc_vehiculos").select("id, matricula, numero_unidad, tipo_vehiculo_id").in("id", ids.slice(i, i + 150));
+        for (const v of (data ?? []) as { id: string; matricula: string | null; numero_unidad: string | null; tipo_vehiculo_id: string | null }[]) {
+          nombres.set(String(v.id), { matricula: v.matricula ?? null, numero_unidad: v.numero_unidad ?? null, tipoVehiculoId: v.tipo_vehiculo_id ?? null });
         }
       }
       const marcadosSet = new Set(marcadosIds);
@@ -364,6 +501,17 @@ export function createPorDondeRuedaRouter(): Router {
       }
       const ralenti = new Map(marcadosIds.map((id) => [id, ralentiPeriodo(lecturasPor.get(id) ?? [], gpsPor.get(id) ?? [], desde, cierre)]));
 
+      // El gasto del ralentí: litros por hora (del tipo o por defecto) y precio,
+      // de los ajustes de la empresa. Y los que esperan su tanda.
+      const ralentiConfig = await leerConfig(empresaId);
+      const tandas = await leerTandas(empresaId);
+      const enCola = tandas.filter((t) => !t.marcado_at);
+      const nombresCola = new Map<string, { matricula: string | null; numero_unidad: string | null }>();
+      for (let i = 0; i < enCola.length; i += 150) {
+        const { data } = await supabase.from("tc_vehiculos").select("id, matricula, numero_unidad").in("id", enCola.slice(i, i + 150).map((t) => t.vehiculo_id));
+        for (const v of (data ?? []) as { id: string; matricula: string | null; numero_unidad: string | null }[]) nombresCola.set(String(v.id), v);
+      }
+
       const vuelta = ultimaVuelta();
       const { count: teselas } = await supabase.from("tc_vias_osm_teselas").select("tesela", { count: "exact", head: true });
       const { data: ultimaTesela } = await supabase.from("tc_vias_osm_teselas")
@@ -371,7 +519,12 @@ export function createPorDondeRuedaRouter(): Router {
       const ventana = { desde: HORA_INICIO, hasta: HORA_FIN };
 
       res.json({
-        empresaId, desde, hasta, litrosHoraRalenti: LITROS_HORA_RALENTI,
+        empresaId, desde, hasta, litrosHoraRalenti: ralentiConfig.litrosHoraDefecto ?? LITROS_HORA_RALENTI,
+        ralentiConfig,
+        colaRalenti: enCola.map((t) => ({
+          vehiculoId: t.vehiculo_id, tanda: t.tanda, entraEl: t.entra_el,
+          matricula: nombresCola.get(t.vehiculo_id)?.matricula ?? null, numero_unidad: nombresCola.get(t.vehiculo_id)?.numero_unidad ?? null,
+        })),
         // Pestaña «Resumen»: a qué horas y qué días rueda la flota marcada, y
         // por qué carreteras (patronUso.ts). Los días del periodo, sin el de cierre.
         patron: patronUso([...gpsPor.values()].flat().filter((d) => d.fecha <= hasta), filas),
