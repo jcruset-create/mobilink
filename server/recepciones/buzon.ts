@@ -50,7 +50,7 @@
  *   RECEPCIONES_IMAP_EMPRESA_ID  a qué empresa del SaaS van los pedidos
  */
 
-import { ImapFlow } from "imapflow";
+import { nuevoClienteImap } from "../imapCliente";
 import { simpleParser, type ParsedMail } from "mailparser";
 import { fechaDeActivacion, guardarProgresoBuzon, leerProgresoBuzon, type ProgresoBuzon } from "./config.ts";
 import { procesarCorreo, remitenteCasa, type AdjuntoPdf, type ResultadoIngesta } from "./ingesta.ts";
@@ -165,7 +165,7 @@ export type DetalleCorreo = {
 export type PasadaBuzon = { correos: number; procesados: number; ignorados: number; errores: number; detalle: DetalleCorreo[] };
 
 function clienteReal(cfg: ConfigBuzon): ClienteBuzon {
-  return new ImapFlow({ host: cfg.host, port: cfg.port, secure: true, auth: { user: cfg.user, pass: cfg.pass }, logger: false }) as unknown as ClienteBuzon;
+  return nuevoClienteImap({ host: cfg.host, port: cfg.port, secure: true, auth: { user: cfg.user, pass: cfg.pass }, logger: false }, "recepciones") as unknown as ClienteBuzon;
 }
 
 function direccion(v: ParsedMail["from"]): string {
