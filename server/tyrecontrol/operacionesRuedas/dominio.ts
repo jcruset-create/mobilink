@@ -56,6 +56,8 @@ export type EstadoSync = (typeof ESTADOS_SYNC)[number];
 /** Detalle del estado de sincronización, para los chips (§7.6 del diseño). */
 export const DETALLES_SYNC = [
   "EN_COLA", "ENVIANDO", "REINTENTO", "REVISION_MANUAL", "RECHAZADA_TC", "MONTAJE_CAMBIADO", "CANCELADA",
+  // Unidad 6: la puerta del conector y la relectura (D10).
+  "EMPRESA_NO_AUTORIZADA", "ENTORNO_NO_PERMITIDO", "NO_REGISTRADA", "PARCIAL",
 ] as const;
 export type DetalleSync = (typeof DETALLES_SYNC)[number];
 
@@ -397,7 +399,8 @@ const SYNC_PERMITIDAS: Record<string, (EstadoSync)[]> = {
   SIMULADA: ["SIMULADA", "PENDIENTE", "CONFLICTO"],
   PENDIENTE: ["PENDIENTE", "ENVIADA", "ERROR", "CONFLICTO"],
   ERROR: ["ERROR", "PENDIENTE", "ENVIADA", "CONFLICTO"],
-  ENVIADA: ["CONFIRMADA", "CONFLICTO"],
+  // ERROR: la relectura no encuentra en TC lo que se envió (D10: enviada ≠ registrada).
+  ENVIADA: ["CONFIRMADA", "CONFLICTO", "ERROR"],
   CONFIRMADA: [],
   CONFLICTO: [],
 };
@@ -477,8 +480,11 @@ export function estadoSyncDeCola(status: string, retryCount: number, errorCode?:
     case "RETRY_PENDING": return retryCount > 0 ? { estado: "ERROR", detalle: "REINTENTO" } : { estado: "PENDIENTE", detalle: "EN_COLA" };
     case "COMPLETED": return { estado: "ENVIADA", detalle: null };
     case "MANUAL_REVIEW": return { estado: "ERROR", detalle: "REVISION_MANUAL" };
-    case "FAILED": return CODIGOS_CONFLICTO.includes(String(errorCode ?? ""))
-      ? { estado: "CONFLICTO", detalle: "MONTAJE_CAMBIADO" } : { estado: "ERROR", detalle: "RECHAZADA_TC" };
+    case "FAILED":
+      if (CODIGOS_CONFLICTO.includes(String(errorCode ?? ""))) return { estado: "CONFLICTO", detalle: "MONTAJE_CAMBIADO" };
+      if (errorCode === "empresa_no_autorizada") return { estado: "ERROR", detalle: "EMPRESA_NO_AUTORIZADA" };
+      if (errorCode === "tc_entorno_produccion" || errorCode === "tc_entorno_desconocido") return { estado: "ERROR", detalle: "ENTORNO_NO_PERMITIDO" };
+      return { estado: "ERROR", detalle: "RECHAZADA_TC" };
     case "CANCELLED": return { estado: null, detalle: "CANCELADA" };
     default: return { estado: "ERROR", detalle: "REVISION_MANUAL" };
   }

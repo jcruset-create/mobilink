@@ -25,15 +25,24 @@
  *
  * Con las llaves encendidas, montar el router apunta además el oyente de D4
  * (`revisarPorCambioDeVehiculo`) en los cambios de vehículo de los vínculos.
+ *
+ * Unidad 6 (`TC_RUEDAS_COLA=1`): historial, resumen de sincronización,
+ * encolar, reintentar y rectificaciones (ver `montarRutasCola`).
  */
 
-import { json, Router, type Express, type Request, type Response } from "express";
+import { json, Router, type Express, type Request, type RequestHandler, type Response } from "express";
 
 import db from "../../db.ts";
 import { accesoAsistencia, rolRestringido, type AsistenciaVisible, type DepsAcceso } from "../accesoAsistencia.ts";
 import { alcanceDePanel, contextoDeAsistencia, puedeVerAsistencia } from "../contextoVehiculo.ts";
 import { alCambiarVehiculo, ambitoDeClientes, dentroDelPiloto } from "../vinculoEmpresa.ts";
+import { puedeAutorizarEscrituras, puedeValidarIntervenciones } from "../permisosVinculo.ts";
+import {
+  encolarOperacion, historialOperacion, listarRectificaciones, rectificarPorCambioDeVehiculo, reintentarOperacion,
+  resolverRectificacion, resumenSincronizacion,
+} from "./cola.ts";
 import { convertirMarcasFase0, type AccesoConversion } from "./conversionFase0.ts";
+import { colaRuedasEncendida } from "./envio.ts";
 import { ruedasOperacionesEncendido } from "./esquema.ts";
 import { puedeConvertirMarcas } from "./permisoConversion.ts";
 import {
@@ -190,7 +199,89 @@ export function createOperacionesRuedasRouter(deps: DepsAcceso): Router {
     } catch (e) { fallo(res, e); }
   });
 
+  if (colaRuedasEncendida()) montarRutasCola(r, g, { visible, filtroDe, autorDe, rechazarFuera, opIdDe });
+
   return r;
+}
+
+/**
+ * Unidad 6 · cola, sincronización y trazabilidad. Solo con `TC_RUEDAS_COLA=1`
+ * (apagada, no existen). Mismas guardas de asistencia y empresa que el resto.
+ *
+ *   GET  /asistencias/:id/ruedas/operaciones/:opId/historial   eventos de la sincronización + auditoría humana
+ *   GET  /asistencias/:id/ruedas/sincronizacion                resumen por asistencia y rectificaciones
+ *   POST /asistencias/:id/ruedas/operaciones/:opId/encolar     superadmin de TC; con las llaves de escritura
+ *   POST /asistencias/:id/ruedas/operaciones/:opId/reintentar  superadmin de TC; solo en ERROR
+ *   POST /asistencias/:id/ruedas/rectificaciones/:rid/resolver {decision: RESUELTA|DESCARTADA, nota}: solo anota
+ */
+function montarRutasCola(r: Router, g: RequestHandler[], h: {
+  visible: (req: Request, res: Response) => Promise<AsistenciaVisible | null>;
+  filtroDe: (v: AsistenciaVisible) => Promise<(x: { tc_empresa_id?: string | null; tcEmpresaId?: string | null }) => boolean>;
+  autorDe: (v: AsistenciaVisible) => Autor;
+  rechazarFuera: (v: AsistenciaVisible, res: Response) => boolean;
+  opIdDe: (req: Request) => number;
+}) {
+  /** La asistencia y la operación, si quien pregunta ve las dos. Si no, responde 404 y devuelve null. */
+  async function opVisible(req: Request, res: Response) {
+    const v = await h.visible(req, res); if (!v) return null;
+    if (v.fueraDePiloto) { res.status(404).json({ error: "operacion_no_encontrada" }); return null; }
+    const ve = await h.filtroDe(v);
+    const op = await leerOperacion(v.id, h.opIdDe(req));
+    if (!op || !ve(op)) { res.status(404).json({ error: "operacion_no_encontrada" }); return null; }
+    return { v, op };
+  }
+
+  r.get("/asistencias/:id/ruedas/operaciones/:opId/historial", ...g, async (req, res) => {
+    try {
+      const x = await opVisible(req, res); if (!x) return;
+      res.json({ operacionId: x.op.id, historial: await historialOperacion(x.op.id) });
+    } catch (e) { fallo(res, e); }
+  });
+
+  r.get("/asistencias/:id/ruedas/sincronizacion", ...g, async (req, res) => {
+    try {
+      const v = await h.visible(req, res); if (!v) return;
+      if (v.fueraDePiloto) return res.json({ fueraDePiloto: true, porEstadoSync: {}, operaciones: [], rectificacionesPendientes: 0, rectificaciones: [] });
+      const ve = await h.filtroDe(v);
+      const resumen = await resumenSincronizacion(v.id, (o) => ve(o));
+      const ids = new Set(resumen.operaciones.map((o) => o.id));
+      res.json({ ...resumen, rectificaciones: (await listarRectificaciones(v.id)).filter((x) => ids.has(x.operacionId)) });
+    } catch (e) { fallo(res, e); }
+  });
+
+  r.post("/asistencias/:id/ruedas/operaciones/:opId/encolar", ...g, async (req, res) => {
+    try {
+      const x = await opVisible(req, res); if (!x) return;
+      if (!puedeAutorizarEscrituras(x.v.perfil)) return res.status(403).json({ error: "sin_permiso" });
+      const resultado = await encolarOperacion({ opId: x.op.id, autor: h.autorDe(x.v) });
+      res.status(resultado.encolada ? 201 : 409).json(resultado);
+    } catch (e) { fallo(res, e); }
+  });
+
+  r.post("/asistencias/:id/ruedas/operaciones/:opId/reintentar", ...g, async (req, res) => {
+    try {
+      const x = await opVisible(req, res); if (!x) return;
+      if (!puedeAutorizarEscrituras(x.v.perfil)) return res.status(403).json({ error: "sin_permiso" });
+      const r2 = await reintentarOperacion({ opId: x.op.id, assistanceId: x.v.id, autor: h.autorDe(x.v) });
+      res.status(r2.ok ? 200 : 409).json(r2);
+    } catch (e) { fallo(res, e); }
+  });
+
+  r.post("/asistencias/:id/ruedas/rectificaciones/:rid/resolver", ...g, async (req, res) => {
+    try {
+      const v = await h.visible(req, res); if (!v) return;
+      if (h.rechazarFuera(v, res)) return;
+      if (!puedeValidarIntervenciones(v.quien)) return res.status(403).json({ error: "sin_permiso" });
+      const ve = await h.filtroDe(v);
+      const rid = Number(req.params.rid);
+      const rect = (await listarRectificaciones(v.id)).find((x) => x.id === rid);
+      const op = rect ? await leerOperacion(v.id, rect.operacionId) : null;
+      if (!rect || !op || !ve(op)) return res.status(404).json({ error: "rectificacion_no_encontrada" });
+      const hecha = await resolverRectificacion({ assistanceId: v.id, id: rid, decision: req.body?.decision, nota: req.body?.nota, autor: h.autorDe(v) });
+      if (!hecha) return res.status(422).json({ error: "decision_o_nota_invalida_o_ya_resuelta" });
+      res.json({ rectificacion: hecha });
+    } catch (e) { fallo(res, e); }
+  });
 }
 
 /**
@@ -202,5 +293,7 @@ export function montarOperacionesRuedas(app: Pick<Express, "use">, deps: DepsAcc
   app.use("/api/tyrecontrol", createOperacionesRuedasRouter(deps));
   // D4: los cambios de vehículo de un vínculo devuelven a revisión sus operaciones abiertas.
   alCambiarVehiculo(revisarPorCambioDeVehiculo);
+  // Unidad 6: DESPUÉS del anterior (que marca requiere_rectificacion), su rectificación pendiente.
+  if (colaRuedasEncendida(env)) alCambiarVehiculo(rectificarPorCambioDeVehiculo);
   return true;
 }

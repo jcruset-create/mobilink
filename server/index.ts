@@ -180,6 +180,8 @@ import { initRuedas } from "./tyrecontrol/operacionesRuedas/esquema.ts";
 import { montarOperacionesRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
 import { montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
 import { montarHojaRuedas } from "./tyrecontrol/operacionesRuedas/hoja.ts";
+import { initColaRuedas } from "./tyrecontrol/operacionesRuedas/esquemaCola.ts";
+import { arrancarColaRuedas } from "./tyrecontrol/operacionesRuedas/cola.ts";
 import { montarValidacionRuedas, validacionEncendida } from "./tyrecontrol/operacionesRuedas/routerValidacion.ts";
 import { initPoliticaFacturacion } from "./tyrecontrol/operacionesRuedas/facturacionTc.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
@@ -24807,6 +24809,8 @@ initDb()
   .then(() => prepararEsquema("Vínculos TyreControl", async () => {
     if (vinculoEmpresaEncendido()) {
       await initVinculos(); arrancarColaVinculos(); await initRuedas();
+      // Fase 2 · unidad 6: cola de operaciones de ruedas. Solo con TC_RUEDAS_COLA=1 (y las de la unidad 1).
+      await initColaRuedas(); arrancarColaRuedas();
       if (historialAsistenciasEncendido()) await initHistorialAsistencias();
     }
     else await apagarVinculos();
