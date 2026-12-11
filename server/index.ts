@@ -179,6 +179,7 @@ import { createEvidenciasRouter } from "./tyrecontrol/routerEvidencias.ts";
 import { initRuedas } from "./tyrecontrol/operacionesRuedas/esquema.ts";
 import { montarOperacionesRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
 import { montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
+import { montarHojaRuedas } from "./tyrecontrol/operacionesRuedas/hoja.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
 import { createPresenciaRouter } from "./tyrecontrol/presencia/router.ts";
 import { createSateliteRouter } from "./tyrecontrol/satelite/router.ts";
@@ -24490,6 +24491,11 @@ if (evidenciasEncendidas()) {
 // Fase 2 · F2-1: plano real de ruedas de los vehículos vinculados (solo lectura).
 // Solo con TC_VINCULO_EMPRESA=1 y TC_RUEDAS=1; apagadas, estas rutas no existen.
 montarPlanoRuedas(app, { guardaPanel: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
+// Fase 2 · F2-4: hoja de reparación / sustitución / desmontaje (fotos obligatorias
+// al enviar a validar, stock de la empresa del vehículo y rutas del técnico).
+// Solo con TC_RUEDAS_HOJA=1 además de TC_VINCULO_EMPRESA, TC_RUEDAS,
+// TC_RUEDAS_OPERACIONES y TC_RUEDAS_EVIDENCIAS; apagada, las rutas no existen.
+montarHojaRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
 app.use("/api/tyrecontrol", createTyreControlRouter(requireSupervisorRole, getAssistPanelUser));
 mountCorreo(app, requireSupervisorRole);
 app.use("/api/excepciones", createExcepcionesRouter(requireSupervisorRole));
