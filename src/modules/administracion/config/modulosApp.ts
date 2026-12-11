@@ -6,6 +6,9 @@
 // cada módulo. En esta fase el gating por pantallas solo se APLICA en
 // Administración; en el resto se guarda para fases futuras.
 
+/** Ruedas de TyreControl (Fase 2) en el panel: solo en los entornos que la encienden. */
+const TC_RUEDAS_UI = import.meta.env.VITE_TC_RUEDAS === "1";
+
 export type RolApp = { value: string; label: string };
 export type PantallaApp = { key: string; label: string };
 
@@ -56,8 +59,11 @@ export const MODULOS_APP: ModuloApp[] = [
     // «Validador de neumáticos» (TyreControl F2-2, server/tyrecontrol/
     // permisosRuedas.ts) es un perfil y no una pantalla a propósito: en
     // pantallas `null` quiere decir «todas», y eso haría validador a todo el
-    // que ya tiene Assist.
-    roles: [...ROL_ACCESO, { value: "validador_neumaticos", label: "Usuario + validador de neumáticos" }],
+    // que ya tiene Assist. Solo se ofrece con VITE_TC_RUEDAS=1 (staging): en
+    // producción, con las ruedas apagadas, no aparece.
+    roles: TC_RUEDAS_UI
+      ? [...ROL_ACCESO, { value: "validador_neumaticos", label: "Usuario + validador de neumáticos" }]
+      : ROL_ACCESO,
     pantallas: [],
   },
   {

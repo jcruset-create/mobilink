@@ -44,7 +44,7 @@
  * abriría expedientes en la empresa equivocada sin que nada fallara.
  */
 
-import { ImapFlow } from "imapflow";
+import { nuevoClienteImap } from "../imapCliente";
 import { simpleParser, type ParsedMail } from "mailparser";
 import pool from "../db.ts";
 import { fechaDeActivacion, leerRemitentes } from "./config.ts";
@@ -144,13 +144,13 @@ export type PasadaBuzon = {
 };
 
 function clienteReal(cfg: ConfigBuzon): ClienteBuzon {
-  return new ImapFlow({
+  return nuevoClienteImap({
     host: cfg.host,
     port: cfg.port,
     secure: true,
     auth: { user: cfg.user, pass: cfg.pass },
     logger: false,
-  }) as unknown as ClienteBuzon;
+  }, "therefore") as unknown as ClienteBuzon;
 }
 
 function direccion(v: ParsedMail["from"]): string {
