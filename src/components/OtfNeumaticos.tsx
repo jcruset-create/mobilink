@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { API_BASE, fetchWithTimeout, getAdminHeaders } from "../modules/workshopApi";
-import { MARGEN_PLANO_X, MARGEN_PLANO_Y, aspectoPlano, coordAVista } from "../../shared/planoMargen";
+import { PlanoTc } from "./tyrecontrol/PlanoTc";
 
 /**
  * Cambio de neumáticos en un trabajo de OTF: el plano del vehículo tal como
@@ -52,69 +52,34 @@ const corto = (p: PosicionPlano) => {
   return `E${p.eje} ${lado}${ie}`;
 };
 
-/** El plano: imagen de TyreControl y una caja por rueda. Sin coordenadas, por ejes. */
+/**
+ * El plano: imagen de TyreControl y una caja por rueda. Sin coordenadas, por ejes.
+ * El dibujo es el de `PlanoTc` (compartido con el bloque «Ruedas» de la
+ * asistencia); aquí solo se decide qué lleva cada caja y su aspecto en la OTF.
+ */
 export function PlanoRuedas({
   plano, seleccion, onToggle, compacto = false,
 }: { plano: Pick<Plano, "imagenUrl" | "posiciones">; seleccion: string[]; onToggle?: (codigo: string) => void; compacto?: boolean }) {
-  const [aspecto, setAspecto] = useState(0.6);
-  const calibrado = plano.posiciones.length > 0 && plano.posiciones.every((p) => p.x != null && p.y != null);
-  const caja = (p: PosicionPlano, estilo?: React.CSSProperties) => {
-    const on = seleccion.includes(p.codigo);
-    return (
-      <button
-        key={p.codigo}
-        type="button"
-        disabled={!onToggle}
-        onClick={() => onToggle?.(p.codigo)}
-        aria-pressed={on}
-        title={p.nombre}
-        style={estilo}
-        className={`flex flex-col items-center justify-center overflow-hidden rounded-md border-2 px-0.5 text-center leading-tight ${
-          on ? "border-orange-300 bg-orange-600 text-white" : "border-slate-500 bg-slate-900/85 text-slate-300"
-        } ${onToggle ? "cursor-pointer hover:border-orange-400" : "cursor-default"}`}
-      >
-        <span className={`font-black ${compacto ? "text-[8px]" : "text-[10px]"}`}>{on ? "✓ " : ""}{corto(p)}</span>
-        {!compacto && <span className="w-full truncate text-[9px] font-medium opacity-80">{p.montado ?? "vacía"}</span>}
-      </button>
-    );
-  };
-
-  if (!calibrado) {
-    const ejes = [...new Set(plano.posiciones.map((p) => p.eje ?? 0))].sort((a, b) => a - b);
-    return (
-      <div className="flex flex-col items-center gap-2 rounded-lg bg-slate-950 p-3">
-        <span className="text-[10px] tracking-widest text-slate-500">DELANTE</span>
-        {ejes.map((e) => (
-          <div key={e} className="flex items-center gap-1">
-            {plano.posiciones.filter((p) => (p.eje ?? 0) === e).map((p) => caja(p, { width: compacto ? 34 : 76, height: compacto ? 22 : 52 }))}
-          </div>
-        ))}
-      </div>
-    );
-  }
   return (
-    <div className="relative mx-auto w-full select-none overflow-hidden rounded-lg bg-slate-950" style={{ aspectRatio: String(aspecto), maxWidth: compacto ? 140 : 420 }}>
-      {plano.imagenUrl && (
-        <img
-          src={plano.imagenUrl}
-          alt="Plano del vehículo"
-          draggable={false}
-          className="absolute object-contain"
-          style={{
-            left: `${MARGEN_PLANO_X * 100}%`, top: `${MARGEN_PLANO_Y * 100}%`,
-            width: `${(1 - 2 * MARGEN_PLANO_X) * 100}%`, height: `${(1 - 2 * MARGEN_PLANO_Y) * 100}%`,
-          }}
-          onLoad={(e) => {
-            const { naturalWidth, naturalHeight } = e.currentTarget;
-            if (naturalWidth && naturalHeight) setAspecto(aspectoPlano(naturalWidth / naturalHeight));
-          }}
-        />
-      )}
-      {plano.posiciones.map((p) => {
-        const c = coordAVista({ x: p.x!, y: p.y!, w: p.w ?? 14, h: p.h ?? 14 });
-        return caja(p, { position: "absolute", left: `${c.x}%`, top: `${c.y}%`, width: `${c.w}%`, height: `${c.h}%` });
+    <PlanoTc
+      posiciones={plano.posiciones}
+      imagenUrl={plano.imagenUrl}
+      seleccion={seleccion}
+      onToggle={onToggle}
+      maxWidth={compacto ? 140 : 420}
+      cajaRejilla={{ width: compacto ? 34 : 76, height: compacto ? 22 : 52 }}
+      decorar={(p, on) => ({
+        className: `flex flex-col items-center justify-center overflow-hidden rounded-md border-2 px-0.5 text-center leading-tight ${
+          on ? "border-orange-300 bg-orange-600 text-white" : "border-slate-500 bg-slate-900/85 text-slate-300"
+        } ${onToggle ? "cursor-pointer hover:border-orange-400" : "cursor-default"}`,
+        contenido: (
+          <>
+            <span className={`font-black ${compacto ? "text-[8px]" : "text-[10px]"}`}>{on ? "✓ " : ""}{corto(p)}</span>
+            {!compacto && <span className="w-full truncate text-[9px] font-medium opacity-80">{p.montado ?? "vacía"}</span>}
+          </>
+        ),
       })}
-    </div>
+    />
   );
 }
 
