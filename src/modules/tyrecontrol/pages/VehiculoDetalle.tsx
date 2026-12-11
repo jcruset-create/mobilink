@@ -32,6 +32,7 @@ import PorDondeRueda from "../components/PorDondeRueda";
 import { BloqueRendimientoVehiculo, DialogoSeguirRendimiento } from "../components/RendimientoNeumaticos";
 import { estadoSeguimientoRendimiento } from "../services/rendimiento";
 import PlanMantenimientoVehiculo from "../components/PlanMantenimiento";
+import AsistenciasCarretera from "../components/AsistenciasCarretera";
 import EditorVehiculo from "../components/EditorVehiculo";
 import { faltaEnLlanta, pasosDeLlanta } from "../utils/llanta";
 import { useTyreAuth } from "../contexts/TyreAuthContext";
@@ -556,6 +557,10 @@ export default function VehiculoDetalle() {
 
       {/* Plan de mantenimiento (revisiones periódicas) + historial */}
       <PlanMantenimientoVehiculo vehiculo={v} puedeEditar={!esCliente} />
+
+      {/* Asistencias en carretera de Assist en las que estuvo este vehículo.
+          Solo aparece si el servidor la sirve (llave encendida y permiso). */}
+      <AsistenciasCarretera key={v.id} vehiculoId={v.id} />
 
       {/* Configuración de neumáticos */}
       <div className="mt-3 rounded-lg bg-slate-800 p-3">

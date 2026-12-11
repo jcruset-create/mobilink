@@ -82,3 +82,20 @@ describe("orden de las rutas de /api/tyrecontrol", () => {
     }
   });
 });
+
+describe("historial de asistencias de un vehículo de TC", () => {
+  it("se monta antes de los routers con la guarda del panel de Assist", () => {
+    const donde = enCodigo(/^app\.use\("\/api\/tyrecontrol\/vehiculos", createHistorialAsistenciasRouter\(/m);
+    const vinculos = fuente.search(/app\.use\("\/api\/tyrecontrol", createVinculosRouter\(/);
+    expect(donde).toBeGreaterThan(-1);
+    expect(vinculos).toBeGreaterThan(-1);
+    expect(donde).toBeLessThan(vinculos);
+    expect(donde).toBeLessThan(routerPanel);
+  });
+
+  it("lleva su propia sesión y licencia del módulo", () => {
+    const bloque = fuente.slice(enCodigo(/^app\.use\("\/api\/tyrecontrol\/vehiculos", createHistorialAsistenciasRouter\(/m)).split("}));")[0];
+    expect(bloque).toContain("authenticate");
+    expect(bloque).toContain('requireModule("tyrecontrol")');
+  });
+});

@@ -170,6 +170,8 @@ import {
 } from "./tyrecontrol/webfleetCredenciales.ts";
 import { createTyreControlRouter } from "./tyrecontrol/router.ts";
 import { createVinculosRouter } from "./tyrecontrol/routerVinculos.ts";
+import { createHistorialAsistenciasRouter } from "./tyrecontrol/routerHistorialAsistencias.ts";
+import { historialAsistenciasEncendido, initHistorialAsistencias, usuarioConPanelTc } from "./tyrecontrol/historialAsistencias.ts";
 import { apagarVinculos, arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
 import { almacenSupabase as almacenEvidenciasTc, asegurarBucketUnaVez, evidenciasEncendidas, initEvidencias } from "./tyrecontrol/evidenciasTc.ts";
 import { asignarValidadorNeumaticos, initPermisosRuedas } from "./tyrecontrol/permisosRuedas.ts";
@@ -24454,6 +24456,19 @@ app.use("/api/tyrecontrol/km-ficha", createKmFichaRouter());
 app.use("/api/tyrecontrol/parte-proveedor", createParteProveedorRouter());
 app.use("/api/tyrecontrol/parte-flotas", createParteFlotasRouter());
 // El usuario del panel decide el alcance en TC (taller fijo o admin): ver contextoVehiculo.ts.
+// Historial de asistencias en la ficha de un vehículo de TC (tyrecontrol/historialAsistencias.ts).
+// Va ANTES de los routers con la guarda del panel: es para usuarios de TC. Con
+// TC_HISTORIAL_ASISTENCIAS y TC_VINCULO_EMPRESA apagadas responde 404 sin tocar la base.
+app.use("/api/tyrecontrol/vehiculos", createHistorialAsistenciasRouter({
+  guardas: [authenticate, requireModule("tyrecontrol")],
+  usuarioTc: async (req) => usuarioConPanelTc(req.authCtx?.userId),
+  alcanceAssist: async (req) => {
+    const usuario = await getAssistPanelUser(req);
+    if (!usuario) return null;
+    const rol = await getRoleFromRequestAsync(req);
+    return rol === "admin" || rol === "supervisor" ? alcanceDePanel(usuario) : null;
+  },
+}));
 // Fase 1 · F1-1: vínculo de cada vehículo con su empresa de TC (tyrecontrol/vinculoEmpresa.ts).
 // Solo con TC_VINCULO_EMPRESA=1; apagada, estas rutas no existen.
 if (vinculoEmpresaEncendido()) {
@@ -24772,7 +24787,10 @@ initDb()
   // llave. Apagada se quita el disparador para que la cola no crezca sin nadie
   // que la vacíe.
   .then(() => prepararEsquema("Vínculos TyreControl", async () => {
-    if (vinculoEmpresaEncendido()) { await initVinculos(); arrancarColaVinculos(); await initRuedas(); }
+    if (vinculoEmpresaEncendido()) {
+      await initVinculos(); arrancarColaVinculos(); await initRuedas();
+      if (historialAsistenciasEncendido()) await initHistorialAsistencias();
+    }
     else await apagarVinculos();
   }))
   // F2-2: permiso «validador de neumáticos» por usuario (columna en
