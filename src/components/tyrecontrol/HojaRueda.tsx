@@ -10,6 +10,10 @@
  * otra viva incompatible; sus 409/422 se enseñan en claro (`errorEnClaro`).
  *
  * Panel: panel lateral de 420 px; en el móvil, a pantalla completa.
+ *
+ * F2-8: las llamadas salen del contexto (`useHojaApi`): en la web del técnico
+ * van a `/api/roadside-operator/…` y la hoja se ajusta a lo que él puede hacer
+ * (solo su BORRADOR; sin recomprobar ni almacén de la empresa).
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
@@ -20,7 +24,7 @@ import {
   formDeOperacion, formVacio, kmParaEnvio, leerKm, textoErrorCampo,
   type ErrorClaro, type FormHoja, type KindFoto, type OperacionHoja, type Procedencia, type TipoOperacion,
 } from "../../../shared/hojaRuedas";
-import { hojaApi, nuevoUuid, type Evidencia, type ProductoStock } from "./hojaApi";
+import { nuevoUuid, useHojaApi, type Evidencia, type ProductoStock } from "./hojaApi";
 import { formatoMm, nombreCorto, type RuedaPanel } from "./ruedasLogica";
 
 type Rol = "tractora" | "remolque";
@@ -75,12 +79,16 @@ const nuevaHoja = (rueda: RuedaPanel, tipo: TipoOperacion): Hoja => ({
 });
 
 export default function HojaRueda(p: PropsHoja) {
+  const hojaApi = useHojaApi();
+  const cap = hojaApi.capacidades;
   const tipo = p.existente?.op.tipo ?? p.tipo;
   const [hojas, setHojas] = useState<Hoja[]>(() => p.existente
     ? [{ ...nuevaHoja(p.existente.rueda, tipo), clientOpId: p.existente.op.clientOpId, op: p.existente.op, form: formDeOperacion(p.existente.op) }]
     : p.ruedas.map((r) => nuevaHoja(r, tipo)));
   const [activa, setActiva] = useState(0);
-  const [stock, setStock] = useState<{ cargando: boolean; productos: ProductoStock[]; error: string | null }>({ cargando: tipo === "SUSTITUCION", productos: [], error: null });
+  const [stock, setStock] = useState<{ cargando: boolean; productos: ProductoStock[]; error: string | null }>(() => cap.stock
+    ? { cargando: tipo === "SUSTITUCION", productos: [], error: null }
+    : { cargando: false, productos: [], error: "El almacén de la empresa solo se consulta desde la oficina. Guarda el borrador: la oficina elegirá el neumático y lo enviará a validar." });
   const h = hojas[Math.min(activa, hojas.length - 1)];
 
   const cambiar = (i: number, f: (x: Hoja) => Hoja) => setHojas((xs) => xs.map((x, j) => (j === i ? f(x) : x)));
@@ -98,18 +106,18 @@ export default function HojaRueda(p: PropsHoja) {
       if (vivo && r.ok) setHojas((xs) => xs.map((x) => ({ ...x, fotos: r.body.evidencias ?? [] })));
     });
     return () => { vivo = false; };
-  }, [p.assistanceId, clientOpIdExistente]);
+  }, [hojaApi, p.assistanceId, clientOpIdExistente]);
 
   // El almacén de la empresa del vehículo, solo si se va a sustituir.
   useEffect(() => {
-    if (tipo !== "SUSTITUCION") return;
+    if (tipo !== "SUSTITUCION" || !cap.stock) return;
     let vivo = true;
     void hojaApi.stock(p.assistanceId, p.rol).then((r) => {
       if (!vivo) return;
       setStock({ cargando: false, productos: r.ok ? r.body.productos ?? [] : [], error: r.ok ? null : errorEnClaro(r.status, r.body).texto });
     });
     return () => { vivo = false; };
-  }, [tipo, p.assistanceId, p.rol]);
+  }, [hojaApi, cap.stock, tipo, p.assistanceId, p.rol]);
 
   // Escape cierra.
   const { onCerrar } = p;
@@ -155,7 +163,8 @@ export default function HojaRueda(p: PropsHoja) {
   }
 
   async function enLote(accion: "guardar" | "enviar") {
-    const indices = hojas.map((_, i) => i).filter((i) => hojas[i].op?.estado == null || hojas[i].op?.estado === "BORRADOR" || (accion === "guardar" && hojas[i].op?.estado === "PENDIENTE_VALIDAR"));
+    const indices = hojas.map((_, i) => i).filter((i) => hojas[i].op?.estado == null || hojas[i].op?.estado === "BORRADOR"
+      || (accion === "guardar" && cap.editarPendiente && hojas[i].op?.estado === "PENDIENTE_VALIDAR"));
     let algo = false;
     for (const i of indices) {
       const actual = hojas[i];
@@ -226,11 +235,13 @@ export default function HojaRueda(p: PropsHoja) {
 
   /* ── Pintado ───────────────────────────────────────────────────────────── */
 
-  const editable = !h.op || h.op.estado === "BORRADOR" || h.op.estado === "PENDIENTE_VALIDAR";
+  const editable = !h.op || h.op.estado === "BORRADOR" || (cap.editarPendiente && h.op.estado === "PENDIENTE_VALIDAR");
   const camposMal = new Set((h.error?.campos ?? []).map((c) => c.campo));
   const ocupada = hojas.some((x) => x.ocupada);
   const pendientes = hojas.filter((x) => !x.op || x.op.estado === "BORRADOR").length;
-  const guardables = hojas.filter((x) => !x.op || x.op.estado === "BORRADOR" || x.op.estado === "PENDIENTE_VALIDAR").length;
+  const guardables = hojas.filter((x) => !x.op || x.op.estado === "BORRADOR" || (cap.editarPendiente && x.op.estado === "PENDIENTE_VALIDAR")).length;
+  // F2-8: aviso de las fotos obligatorias que faltan en la rueda activa (antes de pulsar «Enviar a validar»).
+  const fotosQueFaltan = FOTOS_OBLIGATORIAS[tipo].filter((k) => !h.fotos.some((f) => f.kind === k));
   const titulo = `${ROTULO_TIPO[tipo]} · ${hojas.length === 1 ? nombreCorto(h.rueda) : `${hojas.length} ruedas`}`;
 
   return (
@@ -265,7 +276,7 @@ export default function HojaRueda(p: PropsHoja) {
             </div>
           )}
 
-          <Montado rueda={h.rueda} />
+          <Montado rueda={h.rueda} tecnico={!cap.testigo} />
 
           {h.op?.destinoPorConfirmar && (
             <div className="rounded-lg border border-amber-500/70 bg-amber-950/50 p-3 text-xs text-amber-100">
@@ -290,6 +301,11 @@ export default function HojaRueda(p: PropsHoja) {
 
           <Seccion titulo="Evidencias">
             <p className="mb-2 text-[11px] text-slate-400">En rojo, las obligatorias para enviar a validar. Se guardan en un almacén privado.</p>
+            {editable && fotosQueFaltan.length > 0 && (
+              <p data-fotos-faltan className="mb-2 rounded-md border border-rose-500/70 bg-rose-950/50 px-2 py-1.5 text-[11px] font-bold text-rose-100">
+                Faltan {fotosQueFaltan.length} {fotosQueFaltan.length === 1 ? "foto obligatoria" : "fotos obligatorias"}: {fotosQueFaltan.map((k) => ROTULO_FOTO[k]).join(", ")}.
+              </p>
+            )}
             <div className="grid grid-cols-2 gap-2">
               {[...FOTOS_OBLIGATORIAS[tipo], ...FOTOS_OPCIONALES[tipo]].map((k) => {
                 const obligatoria = FOTOS_OBLIGATORIAS[tipo].includes(k);
@@ -310,7 +326,7 @@ export default function HojaRueda(p: PropsHoja) {
               {(h.error.recargar || h.error.recomprobar) && h.op && (
                 <div className="mt-2 flex gap-2">
                   {h.error.recargar && <button type="button" onClick={() => void recargar()} className="min-h-[36px] rounded-md border border-rose-300/60 px-3 font-bold">Recargar</button>}
-                  {h.error.recomprobar && h.op.estado === "BORRADOR" && (
+                  {h.error.recomprobar && cap.recomprobar && h.op.estado === "BORRADOR" && (
                     <button type="button" onClick={() => void recomprobar()} className="min-h-[36px] rounded-md border border-rose-300/60 px-3 font-bold">Recomprobar</button>
                   )}
                 </div>
@@ -384,7 +400,7 @@ function Chips<T extends string>({ opciones, valor, rotulo, onElegir, mal }: {
 
 type PropsSeccion = { f: FormHoja; mal: Set<string>; on: (fn: (f: FormHoja) => FormHoja) => void };
 
-function Montado({ rueda }: { rueda: RuedaPanel }) {
+function Montado({ rueda, tecnico = false }: { rueda: RuedaPanel; tecnico?: boolean }) {
   const n = rueda.neumatico, r = rueda.revision;
   return (
     <Seccion titulo="Montado según TyreControl">
@@ -398,7 +414,9 @@ function Montado({ rueda }: { rueda: RuedaPanel }) {
           <dt className="text-slate-400">Últ. revisión</dt>
           <dd>{r && r.profMm != null ? `${formatoMm(r.profMm)}${r.fecha ? ` · ${new Date(r.fecha).toLocaleDateString("es-ES")}` : ""}` : "—"}</dd>
         </dl>
-      ) : <p className="text-xs text-amber-200">TyreControl no tiene neumático montado en esta rueda: el servidor no dejará guardar la operación.</p>}
+      ) : tecnico
+        ? <p className="text-xs text-amber-200">No tienes datos del neumático de esta rueda. Al guardar, el servidor comprueba en TyreControl lo que hay montado.</p>
+        : <p className="text-xs text-amber-200">TyreControl no tiene neumático montado en esta rueda: el servidor no dejará guardar la operación.</p>}
     </Seccion>
   );
 }
