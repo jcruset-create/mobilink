@@ -170,14 +170,16 @@ import {
 } from "./tyrecontrol/webfleetCredenciales.ts";
 import { createTyreControlRouter } from "./tyrecontrol/router.ts";
 import { createVinculosRouter } from "./tyrecontrol/routerVinculos.ts";
+import { createHistorialAsistenciasRouter } from "./tyrecontrol/routerHistorialAsistencias.ts";
+import { historialAsistenciasEncendido, initHistorialAsistencias, usuarioConPanelTc } from "./tyrecontrol/historialAsistencias.ts";
 import { apagarVinculos, arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
+import { almacenSupabase as almacenEvidenciasTc, asegurarBucketUnaVez, evidenciasEncendidas, initEvidencias } from "./tyrecontrol/evidenciasTc.ts";
+import { asignarValidadorNeumaticos, initPermisosRuedas } from "./tyrecontrol/permisosRuedas.ts";
+import { createEvidenciasRouter } from "./tyrecontrol/routerEvidencias.ts";
 import { initRuedas } from "./tyrecontrol/operacionesRuedas/esquema.ts";
 import { montarOperacionesRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
 import { montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
 import { montarHojaRuedas } from "./tyrecontrol/operacionesRuedas/hoja.ts";
-import { almacenSupabase as almacenEvidenciasTc, asegurarBucketUnaVez, evidenciasEncendidas, initEvidencias } from "./tyrecontrol/evidenciasTc.ts";
-import { asignarValidadorNeumaticos, initPermisosRuedas } from "./tyrecontrol/permisosRuedas.ts";
-import { createEvidenciasRouter } from "./tyrecontrol/routerEvidencias.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
 import { createPresenciaRouter } from "./tyrecontrol/presencia/router.ts";
 import { createSateliteRouter } from "./tyrecontrol/satelite/router.ts";
@@ -6530,7 +6532,22 @@ app.patch("/api/assist-talleres/tech/:name", requireSupervisorRole, async (req, 
 
 // Usuarios del panel web (hub) → taller. Superadmins siempre ven todo; aquí se
 // asigna el taller fijo del resto y se marca quién es admin de asistencias.
-app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
+// Solo administradores del panel: superadmin o admin de asistencias (con
+// usuario identificado) o, con el token clásico, el rol admin. Un supervisor
+// con taller fijo no ve la lista de usuarios ni puede cambiar permisos (ni los
+// suyos): si no, podría hacerse admin a sí mismo.
+async function esAdminDeUsuariosPanel(req: express.Request): Promise<boolean> {
+  const u = await getAssistPanelUser(req).catch(() => null);
+  if (u) return u.esAdmin === true;
+  return (await getRoleFromRequestAsync(req)) === "admin";
+}
+const requireAdminUsuariosPanel: express.RequestHandler = (req, res, next) => {
+  esAdminDeUsuariosPanel(req)
+    .then((ok) => (ok ? next() : res.status(403).json({ error: "Solo administradores del panel" })))
+    .catch(next);
+};
+
+app.get("/api/assist-panel-users", requireSupervisorRole, requireAdminUsuariosPanel, async (_req, res) => {
   try {
     const r = await db.query(`
       SELECT u.id AS "userId", u.username, u.nombre, u.es_superadmin AS "esSuperadmin",
@@ -6538,7 +6555,7 @@ app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
              -- F2-2: por JSON para no fallar en bases sin la columna todavía.
              COALESCE((to_jsonb(p)->>'validadorNeumaticos')::boolean, false) AS "validadorNeumaticos"
       FROM app_usuarios u
-      LEFT JOIN assist_panel_users p ON p."userId" = u.id
+      LEFT JOIN assist_panel_users p ON p."userId" = u.id::text
       WHERE u.activo = true
       ORDER BY u.nombre ASC NULLS LAST, u.username ASC
     `);
@@ -6560,7 +6577,7 @@ app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
 });
 
 // Asignar taller / marcar admin a un usuario del panel (upsert)
-app.patch("/api/assist-panel-users/:userId", requireSupervisorRole, async (req, res) => {
+app.patch("/api/assist-panel-users/:userId", requireSupervisorRole, requireAdminUsuariosPanel, async (req, res) => {
   try {
     const userId = String(req.params.userId);
     const tallerId = req.body?.tallerId != null ? Number(req.body.tallerId) : null;
@@ -24440,6 +24457,19 @@ app.use("/api/tyrecontrol/km-ficha", createKmFichaRouter());
 app.use("/api/tyrecontrol/parte-proveedor", createParteProveedorRouter());
 app.use("/api/tyrecontrol/parte-flotas", createParteFlotasRouter());
 // El usuario del panel decide el alcance en TC (taller fijo o admin): ver contextoVehiculo.ts.
+// Historial de asistencias en la ficha de un vehículo de TC (tyrecontrol/historialAsistencias.ts).
+// Va ANTES de los routers con la guarda del panel: es para usuarios de TC. Con
+// TC_HISTORIAL_ASISTENCIAS y TC_VINCULO_EMPRESA apagadas responde 404 sin tocar la base.
+app.use("/api/tyrecontrol/vehiculos", createHistorialAsistenciasRouter({
+  guardas: [authenticate, requireModule("tyrecontrol")],
+  usuarioTc: async (req) => usuarioConPanelTc(req.authCtx?.userId),
+  alcanceAssist: async (req) => {
+    const usuario = await getAssistPanelUser(req);
+    if (!usuario) return null;
+    const rol = await getRoleFromRequestAsync(req);
+    return rol === "admin" || rol === "supervisor" ? alcanceDePanel(usuario) : null;
+  },
+}));
 // Fase 1 · F1-1: vínculo de cada vehículo con su empresa de TC (tyrecontrol/vinculoEmpresa.ts).
 // Solo con TC_VINCULO_EMPRESA=1; apagada, estas rutas no existen.
 if (vinculoEmpresaEncendido()) {
@@ -24447,14 +24477,6 @@ if (vinculoEmpresaEncendido()) {
   // Fase 2 · unidad 1: operaciones de ruedas. Exige además TC_RUEDAS_OPERACIONES=1.
   montarOperacionesRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser });
 }
-// Fase 2 · F2-1: plano real de ruedas de los vehículos vinculados (solo lectura).
-// Solo con TC_VINCULO_EMPRESA=1 y TC_RUEDAS=1; apagadas, estas rutas no existen.
-montarPlanoRuedas(app, { guardaPanel: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
-// Fase 2 · F2-4: hoja de reparación / sustitución / desmontaje (fotos obligatorias
-// al enviar a validar, stock de la empresa del vehículo y rutas del técnico).
-// Solo con TC_RUEDAS_HOJA=1 además de TC_VINCULO_EMPRESA, TC_RUEDAS,
-// TC_RUEDAS_OPERACIONES y TC_RUEDAS_EVIDENCIAS; apagada, las rutas no existen.
-montarHojaRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
 // Fase 2 · F2-2: evidencias de neumáticos en un bucket PRIVADO con URL firmada
 // tras comprobar permisos (tyrecontrol/routerEvidencias.ts). Solo con
 // TC_RUEDAS_EVIDENCIAS=1 y TC_VINCULO_EMPRESA=1; apagadas, las rutas no existen.
@@ -24466,6 +24488,14 @@ if (evidenciasEncendidas()) {
     almacen: almacenEvidenciasTc,
   }));
 }
+// Fase 2 · F2-1: plano real de ruedas de los vehículos vinculados (solo lectura).
+// Solo con TC_VINCULO_EMPRESA=1 y TC_RUEDAS=1; apagadas, estas rutas no existen.
+montarPlanoRuedas(app, { guardaPanel: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
+// Fase 2 · F2-4: hoja de reparación / sustitución / desmontaje (fotos obligatorias
+// al enviar a validar, stock de la empresa del vehículo y rutas del técnico).
+// Solo con TC_RUEDAS_HOJA=1 además de TC_VINCULO_EMPRESA, TC_RUEDAS,
+// TC_RUEDAS_OPERACIONES y TC_RUEDAS_EVIDENCIAS; apagada, las rutas no existen.
+montarHojaRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
 app.use("/api/tyrecontrol", createTyreControlRouter(requireSupervisorRole, getAssistPanelUser));
 mountCorreo(app, requireSupervisorRole);
 app.use("/api/excepciones", createExcepcionesRouter(requireSupervisorRole));
@@ -24763,7 +24793,10 @@ initDb()
   // llave. Apagada se quita el disparador para que la cola no crezca sin nadie
   // que la vacíe.
   .then(() => prepararEsquema("Vínculos TyreControl", async () => {
-    if (vinculoEmpresaEncendido()) { await initVinculos(); arrancarColaVinculos(); await initRuedas(); }
+    if (vinculoEmpresaEncendido()) {
+      await initVinculos(); arrancarColaVinculos(); await initRuedas();
+      if (historialAsistenciasEncendido()) await initHistorialAsistencias();
+    }
     else await apagarVinculos();
   }))
   // F2-2: permiso «validador de neumáticos» por usuario (columna en
