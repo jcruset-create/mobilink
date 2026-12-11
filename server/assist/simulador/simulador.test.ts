@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import sharp from "sharp";
 import twilio from "twilio";
 import { describe, expect, it } from "vitest";
 
-import { firmaTwilio, MAX_FICHERO_PROPIO, medioSimulado, simuladorPermitido, tipoDeContenido, validarMensajes } from "./index.ts";
+import { esHeic, firmaTwilio, MAX_FICHERO_PROPIO, medioSimulado, simuladorPermitido, sinMetadatos, tipoDeContenido, validarMensajes } from "./index.ts";
 
 const STAGING = {
   MOBILINK_ENTORNO: "staging",
@@ -156,3 +157,61 @@ describe("simulador: foto o PDF propios del iPhone", () => {
     expect(medioSimulado(u.replace(".png", ".gif"), env)).toBeNull();
   });
 });
+
+describe("simulador: HEIC, metadatos y mensajes claros", () => {
+  const caja = (marca: string) => Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftyp" + marca, "latin1"), Buffer.alloc(16)]);
+
+  it("reconoce HEIC/HEIF del iPhone y lo rechaza con un mensaje que dice cómo enviarla", () => {
+    for (const m of ["heic", "heix", "mif1", "hevc", "avif"]) expect(esHeic(caja(m)), m).toBe(true);
+    expect(esHeic(caja("isom"))).toBe(false); // un MP4 no es una foto HEIC
+    expect(esHeic(Buffer.from([0xff, 0xd8, 0xff]))).toBe(false);
+    expect(() => validarMensajes([{ tipo: "propio", datos: caja("heic").toString("base64") }])).toThrow(/HEIC.*Fototeca.*Más compatible/s);
+  });
+
+  it("mensajes distintos para vacío, demasiado grande y tipo no admitido", () => {
+    expect(() => validarMensajes([{ tipo: "propio", datos: "" }])).toThrow("El fichero está vacío.");
+    const grande = Buffer.alloc(MAX_FICHERO_PROPIO + 10, 1).toString("base64");
+    expect(() => validarMensajes([{ tipo: "propio", datos: grande }])).toThrow(/pasa de 7 MB\. Elige una foto más pequeña/);
+    expect(() => validarMensajes([{ tipo: "propio", datos: Buffer.from("GIF89a....").toString("base64") }])).toThrow(/no se admite: solo fotos JPEG o PNG, o documentos PDF/);
+  });
+
+  it("quita la ubicación GPS y el resto del EXIF de las fotos, y respeta la orientación", async () => {
+    const original = await sharp({ create: { width: 40, height: 20, channels: 3, background: "#808080" } })
+      .jpeg()
+      .withExif({ IFD0: { Make: "Apple", Model: "iPhone 13" }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "40/1 25/1 0/1", GPSLongitudeRef: "W", GPSLongitude: "3/1 42/1 0/1" } })
+      .withMetadata({ orientation: 6 })
+      .toBuffer();
+    const antes = await sharp(original).metadata();
+    expect(antes.orientation).toBe(6);
+    expect(antes.exif).toBeDefined();
+    expect(antes.exif!.toString("latin1")).toContain("iPhone 13");
+    // Etiqueta 0x8825 (puntero al bloque GPS), en cualquier orden de bytes.
+    const tieneGps = (b: Buffer) => b.includes(Buffer.from([0x88, 0x25])) || b.includes(Buffer.from([0x25, 0x88]));
+    expect(tieneGps(antes.exif!)).toBe(true);
+
+    const limpia = await sinMetadatos(original, "jpg");
+    const despues = await sharp(limpia).metadata();
+    expect(despues.exif).toBeUndefined();
+    expect(despues.xmp).toBeUndefined();
+    expect(despues.iptc).toBeUndefined();
+    expect(limpia.toString("latin1")).not.toContain("iPhone 13");
+    expect(limpia.includes(Buffer.from("Exif\0\0", "latin1"))).toBe(false);
+    // Orientación 6 = girada 90°: se aplica antes de quitar el EXIF.
+    expect([despues.width, despues.height]).toEqual([20, 40]);
+    expect(tipoDeContenido(limpia)?.ext).toBe("jpg");
+  });
+
+  it("los PNG también salen sin metadatos y los PDF no se tocan", async () => {
+    const png = await sharp({ create: { width: 8, height: 8, channels: 4, background: "#ff0000" } }).png().withExif({ IFD0: { Model: "iPhone 13" } }).toBuffer();
+    const limpio = await sinMetadatos(png, "png");
+    expect((await sharp(limpio).metadata()).exif).toBeUndefined();
+    expect(tipoDeContenido(limpio)?.ext).toBe("png");
+    const pdf = Buffer.from("%PDF-1.7\n%prueba");
+    expect(await sinMetadatos(pdf, "pdf")).toBe(pdf);
+  });
+
+  it("una foto dañada da un mensaje claro, no un error interno", async () => {
+    await expect(sinMetadatos(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]), "jpg")).rejects.toThrow(/dañada/);
+  });
+});
+
