@@ -12,6 +12,7 @@ import RoadsideReportPage from "./pages/RoadsideReportPage";
 import SatisfactionPublicPage from "./pages/SatisfactionPublicPage";
 import AltaOperarioPage from "./pages/AltaOperarioPage";
 import FlotaMapPage from "./pages/FlotaMapPage";
+import RecorridoFurgonetaPage from "./pages/RecorridoFurgonetaPage";
 import OtfPage from "./pages/OtfPage";
 import OtfTvPage from "./pages/OtfTvPage";
 import VehiculoHistorialPage from "./pages/VehiculoHistorialPage";
@@ -193,6 +194,7 @@ export default function App() {
       {/* Alta de un operario: el enlace que recibe por SMS. Sin sesión. */}
       <Route path="/alta/:token" element={<AltaOperarioPage />} />
       <Route path="/flota" element={<FlotaMapPage />} />
+      <Route path="/flota/recorrido/:objectno" element={<RecorridoFurgonetaPage />} />
       <Route path="/otf" element={<OtfPage />} />
       <Route path="/otf-tv" element={<OtfTvPage />} />
       <Route path="/vehiculo" element={<VehiculoHistorialPage />} />
