@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import AlmacenLayoutOscuro from "../components/AlmacenLayoutOscuro";
 import { supabase } from "../services/supabase";
+import { bucketDelDocumento } from "../services/documentoMovimiento";
 import {
   exportarCsv,
   exportarExcel,
@@ -169,7 +170,7 @@ async function abrirPdfDocumento(ruta: string) {
     }
 
     const { data, error } = await supabase.storage
-      .from("almacen-documentos")
+      .from(bucketDelDocumento(rutaLimpia))
       .createSignedUrl(rutaLimpia, 600);
 
     if (error) {
