@@ -233,10 +233,20 @@ export async function resumenCaptura(cap: FilaCaptura, desdeMs = 0): Promise<Rec
   const cuenta = await db.query(
     `SELECT count(*)::int AS mensajes,
             count(*) FILTER (WHERE m.message_type IN ('image','video','audio','document'))::int AS archivos,
+            count(*) FILTER (WHERE m.message_type IN ('image','video'))::int AS fotos,
+            count(*) FILTER (WHERE m.message_type = 'document')::int AS documentos,
+            count(*) FILTER (WHERE m.message_type = 'audio')::int AS audios,
+            count(*) FILTER (WHERE m.message_type = 'location' OR m.latitude IS NOT NULL)::int AS ubicaciones,
             max(m.received_at) AS ultimo
        FROM whatsapp_capture_messages m WHERE m.session_id = $1`,
     [cap.sesionId],
   );
+  // El último mensaje, para enseñarlo en el bloque de captura (un extracto, no el texto entero).
+  const ultimo = (await db.query<{ message_type: string; text_content: string | null; address: string | null }>(
+    `SELECT m.message_type, m.text_content, m.address FROM whatsapp_capture_messages m
+      WHERE m.session_id = $1 ORDER BY m.received_at DESC, m.id DESC LIMIT 1`,
+    [cap.sesionId],
+  )).rows[0];
   const autorizaciones = await db.query(
     `SELECT telefono, "desdeMs", "hastaMs", "motivoFin" FROM assist_captura_autorizaciones WHERE "sesionId" = $1 ORDER BY id`,
     [cap.sesionId],
@@ -250,6 +260,11 @@ export async function resumenCaptura(cap: FilaCaptura, desdeMs = 0): Promise<Rec
     archivadoError: cap.archivadoError ?? null,
     mensajes: cuenta.rows[0].mensajes,
     archivos: cuenta.rows[0].archivos,
+    fotos: cuenta.rows[0].fotos,
+    documentos: cuenta.rows[0].documentos,
+    audios: cuenta.rows[0].audios,
+    ubicaciones: cuenta.rows[0].ubicaciones,
+    ultimo: ultimo ? { tipo: ultimo.message_type, extracto: String(ultimo.text_content ?? ultimo.address ?? "").replace(/\s+/g, " ").trim().slice(0, 120) || null } : null,
     ultimoMensajeAtMs: cuenta.rows[0].ultimo != null ? Number(cuenta.rows[0].ultimo) : null,
     telefonos: autorizaciones.rows.map((a) => ({
       telefono: enmascararTelefono(a.telefono), desdeMs: Number(a.desdeMs), hastaMs: a.hastaMs != null ? Number(a.hastaMs) : null, motivoFin: a.motivoFin,
@@ -352,6 +367,10 @@ export async function sinAsignarDe(op: Operador): Promise<Record<string, unknown
       candidatas: (s.candidatas ?? []).map(Number),
       tipo: f.message_type,
       texto: f.text_content,
+      latitud: f.latitude,
+      longitud: f.longitude,
+      direccion: f.address,
+      contacto: f.contact_name,
       media_stored_url: s.mediaStoredUrl,
       mediaError: s.mediaError,
     };

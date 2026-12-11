@@ -2,6 +2,7 @@
  * Avisos de WhatsApp de Assist · rutas del panel.
  *
  *   GET  /api/assist/avisos-whatsapp?asistenciaId=N   avisos de una asistencia
+ *   GET  /api/assist/avisos-whatsapp?asistenciaIds=1,2 avisos de varias (lista del panel, máx. 200)
  *   GET  /api/assist/avisos-whatsapp/:id/eventos      su historia completa
  *   POST /api/assist/avisos-whatsapp/:id/resolver     decidir sobre un incierto
  *
@@ -15,12 +16,39 @@ import db from "../../db.ts";
 import { modoNotificaciones, outboxActivo } from "./config.ts";
 import { resumen } from "./avisos.ts";
 import { enmascarar } from "./plantillas.ts";
-import { avisosDe, esDecisionIncierta, resolverIncierta } from "./repositorio.ts";
+import { avisosDe, avisosDeVarias, esDecisionIncierta, resolverIncierta, type FilaAviso } from "./repositorio.ts";
 
 export function createAvisosAssistRouter(proteger: RequestHandler, actorDe: (req: any) => string | null): Router {
   const r = Router();
 
+  /** Lo que ve el panel de un aviso: sin el teléfono completo ni las variables. */
+  const paraPanel = (a: FilaAviso) => ({
+    ...resumen(a, false),
+    asistenciaId: a.asistenciaId,
+    telefono: enmascarar(a.telefonoE164),
+    plantilla: a.plantillaVar,
+    errorCode: a.errorCode,
+    contradictorio: a.contradictorio,
+    creadaAtMs: a.creadaAtMs,
+    enviadaAtMs: a.enviadaAtMs,
+    estadoAtMs: a.estadoAtMs,
+  });
+
   r.get("/", proteger, async (req, res) => {
+    if (req.query.asistenciaIds != null) {
+      const ids = [...new Set(String(req.query.asistenciaIds).split(",").map(Number))]
+        .filter((n) => Number.isInteger(n) && n > 0);
+      if (!ids.length || ids.length > 200) return res.status(400).json({ error: "asistenciaIds no válido (1-200)" });
+      if (!outboxActivo()) return res.json({ modo: modoNotificaciones(), porAsistencia: {} });
+      try {
+        const porAsistencia: Record<string, ReturnType<typeof paraPanel>[]> = {};
+        for (const a of await avisosDeVarias(db, ids)) (porAsistencia[a.asistenciaId] ??= []).push(paraPanel(a));
+        return res.json({ modo: modoNotificaciones(), porAsistencia });
+      } catch (e: any) {
+        console.error("GET avisos-whatsapp (varias):", e?.message);
+        return res.status(500).json({ error: "Error leyendo los avisos" });
+      }
+    }
     const id = Number(req.query.asistenciaId);
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "asistenciaId no válido" });
     if (!outboxActivo()) return res.json({ modo: modoNotificaciones(), avisos: [] });
@@ -28,16 +56,7 @@ export function createAvisosAssistRouter(proteger: RequestHandler, actorDe: (req
       const avisos = await avisosDe(db, id);
       res.json({
         modo: modoNotificaciones(),
-        avisos: avisos.map((a) => ({
-          ...resumen(a, false),
-          telefono: enmascarar(a.telefonoE164),
-          plantilla: a.plantillaVar,
-          errorCode: a.errorCode,
-          contradictorio: a.contradictorio,
-          creadaAtMs: a.creadaAtMs,
-          enviadaAtMs: a.enviadaAtMs,
-          estadoAtMs: a.estadoAtMs,
-        })),
+        avisos: avisos.map(paraPanel),
       });
     } catch (e: any) {
       console.error("GET avisos-whatsapp:", e?.message);

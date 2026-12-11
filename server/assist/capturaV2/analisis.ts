@@ -34,11 +34,12 @@ import { INSTRUCCION_PAIS, paisLeidoValido } from "../../matriculaPais.ts";
 import { numeroDeCita } from "../../whatsapp/cita.ts";
 import { borradorPropio, enTransaccion, ErrorBorrador, publicoBorrador } from "./borradores.ts";
 import { CAMPOS, fusionarPropuestas, normalizarMatricula, normalizarTelefonoSuave, type Propuesta } from "./campos.ts";
+import { coordenadasDeUrl, leerUbicacionPegada } from "../../../src/modules/ubicacionPegada.ts";
 import { dependencias } from "./dependencias.ts";
-import type { FilaMensaje } from "./filas.ts";
+import { motivo, type FilaMensaje } from "./filas.ts";
+import { coordenadasEnTexto } from "./mensaje.ts";
 import type { Operador } from "./identidad.ts";
 import { apuntar } from "./registro.ts";
-import { motivo } from "./filas.ts";
 
 const DELIM_INI = "<<<MENSAJES_NO_CONFIABLES>>>";
 const DELIM_FIN = "<<<FIN_MENSAJES>>>";
@@ -231,21 +232,69 @@ export function validarExtraccion(
   return { propuestas, descartados };
 }
 
-/** Lo que se saca sin IA: la última ubicación GPS y el número de cita. */
-export function propuestasDeterministas(mensajes: FilaMensaje[]): Record<string, Propuesta> {
+/**
+ * Lo que se saca sin IA: la ubicación y el número de cita.
+ *
+ * Ubicación: la última ubicación nativa de WhatsApp; si no hay ninguna, la
+ * última leída de un texto con el lector único (C1) o de un enlace corto ya
+ * expandido (`enlaces`). Siempre con su fuente, para enseñarla.
+ */
+export function propuestasDeterministas(mensajes: FilaMensaje[], enlaces: Map<string, EnlaceExpandido> = new Map()): Record<string, Propuesta> {
   const p: Record<string, Propuesta> = {};
   const gps = [...mensajes].reverse().find((m) => m.message_type === "location" && m.latitude != null);
   if (gps) {
     p.ubicacion = {
-      valor: { lat: Number(gps.latitude), lng: Number(gps.longitude), direccion: gps.address ?? null },
+      valor: { lat: Number(gps.latitude), lng: Number(gps.longitude), direccion: gps.address ?? null, fuente: "whatsapp_gps" },
       estado: "recibido", origen: "sistema", evidencia: [gps.message_sid],
     };
+  } else {
+    for (const m of [...mensajes].reverse()) {
+      if (m.message_type !== "text" || !m.text_content) continue;
+      const e = enlaces.get(m.message_sid);
+      const leida = e ? { lat: e.lat, lng: e.lng, origen: "enlace_maps" as const } : coordenadasEnTexto(m.text_content);
+      if (!leida) continue;
+      p.ubicacion = {
+        valor: { lat: leida.lat, lng: leida.lng, direccion: null, enlace: e?.enlace ?? null, fuente: leida.origen },
+        estado: "recibido", origen: "sistema", evidencia: [m.message_sid],
+      };
+      break;
+    }
   }
   for (const m of mensajes) {
     const cita = numeroDeCita([m.text_content, m.transcript].filter(Boolean).join("\n"));
     if (cita) { p.referencia = { valor: cita, estado: "recibido", origen: "sistema", evidencia: [m.message_sid] }; break; }
   }
   return p;
+}
+
+export type EnlaceExpandido = { lat: number; lng: number; enlace: string };
+
+/**
+ * Los enlaces cortos de Google Maps (`maps.app.goo.gl/…`) de los textos, ya
+ * expandidos con la lista blanca de C1. Si se expande, las coordenadas se
+ * apuntan también en el mensaje EN MEMORIA: así respaldan las que proponga la
+ * IA. Si no se puede (sin red, enlace roto), se sigue sin ellas: nunca se
+ * inventan. Como mucho 5 por análisis.
+ */
+export async function expandirEnlacesCortos(mensajes: FilaMensaje[]): Promise<Map<string, EnlaceExpandido>> {
+  const salida = new Map<string, EnlaceExpandido>();
+  const conEnlace = mensajes
+    .filter((m) => m.message_type === "text" && m.text_content && m.latitude == null)
+    .map((m) => ({ m, leida: leerUbicacionPegada(m.text_content) }))
+    .filter((x): x is { m: FilaMensaje; leida: { tipo: "enlace"; url: string } } => x.leida.tipo === "enlace")
+    .slice(-5);
+  for (const { m, leida } of conEnlace) {
+    try {
+      const c = coordenadasDeUrl(await dependencias().expandirEnlace(leida.url));
+      if (!c) continue;
+      salida.set(m.message_sid, { lat: c.lat, lng: c.lng, enlace: leida.url });
+      m.latitude = c.lat;
+      m.longitude = c.lng;
+    } catch {
+      /* sin coordenadas de ese enlace: el operador puede pegarlo en el alta */
+    }
+  }
+  return salida;
 }
 
 export type EstadoAnalisis = { id: number; estado: "pendiente" | "hecho" | "error"; huella: string; error: string | null; repetido: boolean };
@@ -284,10 +333,20 @@ export async function ejecutarAnalisis(op: Operador, analisisId: number): Promis
   )).rows.map((x) => x.telefono);
   try {
     const mensajes = await mensajesDelBorrador(a.borradorId);
+    const enlaces = await expandirEnlacesCortos(mensajes);
     const ctx = contextoDeMensajes(mensajes);
-    const salida = await dependencias().extraer({ system: promptSistema(telefonos), text: ctx.texto, images: ctx.imagenes });
-    const { propuestas, descartados } = validarExtraccion(salida, ctx.ids, telefonos, analisisId);
-    const deterministas = propuestasDeterministas(mensajes);
+    // Si la IA falla (caída, cupo, staging sin salida), lo que no la necesita
+    // —ubicación por GPS o coordenadas escritas, número de cita— se aplica
+    // igual; el análisis queda como «error» para poder repetirlo.
+    let salida: Awaited<ReturnType<ReturnType<typeof dependencias>["extraer"]>> | null = null;
+    let errorIA: string | null = null;
+    try {
+      salida = await dependencias().extraer({ system: promptSistema(telefonos), text: ctx.texto, images: ctx.imagenes });
+    } catch (e) {
+      errorIA = motivo(e).slice(0, 300);
+    }
+    const { propuestas, descartados } = salida ? validarExtraccion(salida, ctx.ids, telefonos, analisisId) : { propuestas: {}, descartados: [] };
+    const deterministas = propuestasDeterministas(mensajes, enlaces);
     await enTransaccion(async (c) => {
       const b = (await c.query(`SELECT * FROM assist_borradores_alta WHERE id = $1 FOR UPDATE`, [a.borradorId])).rows[0];
       if (!b || b.estado !== "abierto") throw new Error("el borrador ya no está abierto");
@@ -300,8 +359,14 @@ export async function ejecutarAnalisis(op: Operador, analisisId: number): Promis
         await c.query(`UPDATE assist_borradores_alta SET datos = $2, revision = revision + 1, "actualizadoAtMs" = $3 WHERE id = $1`, [b.id, JSON.stringify(datos), ahoraMs]);
       }
       await c.query(
-        `UPDATE assist_captura_analisis SET estado = 'hecho', resultado = $2, "terminadoAtMs" = $3 WHERE id = $1`,
-        [analisisId, JSON.stringify({ resumen: typeof salida?.resumen === "string" ? salida.resumen.slice(0, 1000) : null, cambiados, descartados }), ahoraMs],
+        `UPDATE assist_captura_analisis SET estado = $4, resultado = $2, error = $5, "terminadoAtMs" = $3 WHERE id = $1`,
+        [
+          analisisId,
+          JSON.stringify({ resumen: typeof salida?.resumen === "string" ? salida.resumen.slice(0, 1000) : null, cambiados, descartados }),
+          ahoraMs,
+          errorIA ? "error" : "hecho",
+          errorIA ? `IA no disponible (${errorIA}). Se ha aplicado lo que no la necesita${cambiados.length ? `: ${cambiados.join(", ")}` : ""}.` : null,
+        ],
       );
       await apuntar(c, { usuario: op.usuario, ambito: op.ambito, accion: "analisis_hecho", recurso: "borrador", recursoId: b.id, detalle: { analisisId, cambiados, descartados: descartados.length } });
     });

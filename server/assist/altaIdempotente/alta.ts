@@ -207,6 +207,68 @@ async function marcarPaso(usuario: string, clave: string, paso: string): Promise
   }
 }
 
+/* ── Envíos externos del final del alta (el push al operario) ─────────────
+ *
+ * Antes, el paso se marcaba ANTES de buscar el token y llamar a FCM: si el
+ * proceso caía en medio, la recuperación veía la marca y el push no salía
+ * nunca. Ahora el derecho a enviar se reclama JUSTO antes de llamar al
+ * proveedor (`<paso>:enviando`) y el resultado se anota después
+ * (`<paso>:resultado`):
+ *
+ *   · cae antes de reclamar → no salió seguro: la recuperación lo envía;
+ *   · cae después de reclamar y sin resultado → no se sabe si llegó: NO se
+ *     repite nunca (envío externo incierto) y queda anotado «incierto».
+ */
+export type ResultadoEnvio = "enviado" | "rechazado" | "incierto";
+export type EnvioDeAlta = {
+  /** `true` solo a quien llega primero, justo antes de llamar al proveedor. */
+  reclamar: () => Promise<boolean>;
+  anotar: (resultado: ResultadoEnvio) => Promise<void>;
+};
+
+export function envioDeAlta(p: PeticionIdempotente | null, paso: string): EnvioDeAlta {
+  if (!usaIdempotencia(p)) return { reclamar: async () => true, anotar: async () => {} };
+  return envioPorClave(p.identidad.usuario, p.clave, paso);
+}
+
+function envioPorClave(usuario: string, clave: string, paso: string): EnvioDeAlta {
+  return {
+    reclamar: async () => {
+      try {
+        const r = await db.query(
+          `UPDATE assist_altas_idempotentes
+              SET pasos = pasos || jsonb_build_object($3::text, $4::bigint)
+            WHERE usuario = $1 AND clave = $2 AND NOT (pasos ? $3::text)
+            RETURNING 1`,
+          [usuario, clave, `${paso}:enviando`, Date.now()],
+        );
+        if ((r.rowCount ?? 0) > 0) return true;
+        // Ya lo reclamó otro. Si nunca anotó resultado, el proceso cayó en
+        // pleno envío: no se sabe si llegó y no se repite.
+        await db.query(
+          `UPDATE assist_altas_idempotentes
+              SET pasos = pasos || jsonb_build_object($3::text, 'incierto')
+            WHERE usuario = $1 AND clave = $2 AND NOT (pasos ? $3::text)`,
+          [usuario, clave, `${paso}:resultado`],
+        );
+        return false;
+      } catch (e: any) {
+        // Sin poder reclamar no se envía: mejor un push de menos que uno repetido.
+        console.error(`[Alta idempotente] reclamar ${paso}:`, e?.message ?? e);
+        return false;
+      }
+    },
+    anotar: async (resultado) => {
+      await db.query(
+        `UPDATE assist_altas_idempotentes
+            SET pasos = pasos || jsonb_build_object($3::text, $4::text)
+          WHERE usuario = $1 AND clave = $2`,
+        [usuario, clave, `${paso}:resultado`, resultado],
+      ).catch((e) => console.error(`[Alta idempotente] anotar ${paso}:`, e?.message ?? e));
+    },
+  };
+}
+
 /**
  * Descartar un alta de resultado incierto SIN riesgo de duplicado.
  *
@@ -277,7 +339,7 @@ export async function reclamarSeguimiento(identidad: Identidad, clave: string): 
 export type CompletarAlta = (
   asistencia: any,
   contexto: any,
-  modo: { recuperacion: true; pasoUnaVez: (paso: string) => Promise<boolean> },
+  modo: { recuperacion: true; pasoUnaVez: (paso: string) => Promise<boolean>; envio: (paso: string) => EnvioDeAlta },
 ) => Promise<void>;
 
 let completar: CompletarAlta | null = null;
@@ -322,6 +384,7 @@ export async function recuperarAltasIncompletas(ahoraMs = Date.now()): Promise<n
             await completar(a.rows[0], contexto, {
               recuperacion: true,
               pasoUnaVez: (paso) => marcarPaso(f.usuario, f.clave, paso),
+              envio: (paso) => envioPorClave(f.usuario, f.clave, paso),
             });
           }
         }

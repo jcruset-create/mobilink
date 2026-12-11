@@ -598,4 +598,39 @@ describe.skipIf(!RUN)("Avisos de WhatsApp de Assist (outbox)", () => {
     const cuerpo = { MessageSid: "SMnoesnuestro", MessageStatus: "delivered" };
     expect(await llega(cuerpo, firmar(cuerpo))).toEqual({ tipo: "sin_aviso" });
   });
+
+  /* ── A3: lectura en lote para el panel ─────────────────────────────── */
+
+  it("el panel lee los avisos de varias asistencias en una petición, sin teléfonos completos", async () => {
+    const express = (await import("express")).default;
+    const { createAvisosAssistRouter } = await import("./router.ts");
+    const app = express();
+    app.use("/a", createAvisosAssistRouter((_q, _r, next) => next(), () => "prueba"));
+    const srv = app.listen(0);
+    await new Promise((r) => srv.once("listening", r));
+    const url = `http://127.0.0.1:${(srv.address() as any).port}/a`;
+    try {
+      const a1 = await crearAsistencia();
+      const a2 = await crearAsistencia("+34600999888");
+      const a3 = await crearAsistencia();
+      await avisos.encolarAvisoEstado(a1, "asignada", undefined, URL_ESTADO);
+      await avisos.encolarAvisoEstado(a2, "asignada", undefined, URL_ESTADO);
+      await calma();
+      const j: any = await (await fetch(`${url}/?asistenciaIds=${a1.id},${a2.id},${a3.id}`)).json();
+      expect(j.modo).toBe("simulado");
+      expect(Object.keys(j.porAsistencia).sort()).toEqual([String(a1.id), String(a2.id)].sort());
+      const v = j.porAsistencia[a2.id][0];
+      expect(v).toMatchObject({ asistenciaId: a2.id, tipo: "asignada", estado: "simulada" });
+      expect(v.telefono).not.toContain("600999888");
+      expect(JSON.stringify(j)).not.toContain("variables");
+      expect((await fetch(`${url}/?asistenciaIds=abc`)).status).toBe(400);
+      const muchos = Array.from({ length: 201 }, (_, k) => k + 1).join(",");
+      expect((await fetch(`${url}/?asistenciaIds=${muchos}`)).status).toBe(400);
+      // En modo legado contesta vacío: las tablas ni se miran.
+      delete process.env.ASSIST_WHATSAPP_MODO;
+      expect(await (await fetch(`${url}/?asistenciaIds=${a1.id}`)).json()).toEqual({ modo: "legado", porAsistencia: {} });
+    } finally {
+      await new Promise((r) => srv.close(r));
+    }
+  });
 });

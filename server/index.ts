@@ -143,7 +143,7 @@ import {
 // Alta idempotente de Assist (A2). Apagada si no se define ASSIST_ALTA_IDEMPOTENTE=1.
 import {
   altaIdempotente, altaIdempotenteActiva, createAltaIdempotenteRouter, identidadDelAlta, initAltaIdempotente,
-  marcarAltaCompletada, pasoDeAltaUnaVez, registrarCompletarAlta, startAltaIdempotente, type PeticionIdempotente,
+  marcarAltaCompletada, pasoDeAltaUnaVez, envioDeAlta, registrarCompletarAlta, startAltaIdempotente, type PeticionIdempotente, type EnvioDeAlta,
   usaIdempotencia,
 } from "./assist/altaIdempotente/index.ts";
 // Captura WhatsApp v2 de Assist (Alta móvil y WhatsApp · C3a). Apagada por defecto.
@@ -152,7 +152,11 @@ import {
   marcarEsquemaListo, procesarEntradaV2, registrarDependencias as registrarDependenciasCapturaV2, RESPUESTA_V2,
   startCapturaV2, vincularEnAlta,
 } from "./assist/capturaV2/index.ts";
+import { anotarPushSimulado, createSimuladorRouter, simuladorPermitido } from "./assist/simulador/index.ts";
+import { respuestaWebfleetSimulada, webfleetSimuladoActivo } from "./assist/simulador/webfleet.ts";
+import { sembrarPiloto } from "./assist/simulador/semilla.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
+import { createUbicacionPegadaRouter, ubicacionPegadaActiva } from "./assist/ubicacion/index.ts";
 import { createRecepcionVehiculosRouter } from "./recepcionVehiculos/router.ts";
 import { decidirConCuentaExistente, type DuenoDeCuenta } from "./core/altaUsuario.ts";
 import { initEventLog } from "./eventlog/schema.ts";
@@ -166,7 +170,10 @@ import {
 } from "./documentos/servicio.ts";
 import { tipoDesdeKindAssist as tipoDocumentoDesdeKind } from "./documentos/tipos.ts";
 import { normalizarMatricula as normalizarMatriculaTc } from "./tyrecontrol/matricula.ts";
-import { INSTRUCCION_PAIS, paisLeidoValido, paisParaGuardar } from "./matriculaPais.ts";
+import { paisLeidoValido, paisParaGuardar } from "./matriculaPais.ts";
+import {
+  aplicarMatriculaDeFoto, detectarMatriculaConDudas, detectarMatriculaYPais, detectPlateFromImage, leerMatriculasDeFoto,
+} from "./assist/matriculaFoto.ts";
 import { horaCapturaValida, horaDeLaFirma } from "./horaCaptura.ts";
 import { hitosDeAsistencia, lineaDeTiempo, resumenMovimientos, ventanaDeAsistencia } from "./assist/movimientos.ts";
 import { routerAsistenciasSinTaller } from "./assist/asistenciasSinTaller.ts";
@@ -1331,8 +1338,23 @@ async function getFcmAccessToken(): Promise<string | null> {
   }
 }
 
-async function sendFcmNotification(techName: string, title: string, body: string) {
+async function sendFcmNotification(
+  techName: string,
+  title: string,
+  body: string,
+  // Alta idempotente: el derecho a enviar se reclama justo antes de llamar a
+  // FCM y se anota el resultado (assist/altaIdempotente/alta.ts · envioDeAlta).
+  envio?: EnvioDeAlta,
+) {
+  let reclamado = false;
   try {
+    // Staging con simulador: aviso SIMULADO (se reclama y se anota como uno real; no sale nada).
+    if (simuladorPermitido()) {
+      if (envio && !(await envio.reclamar())) return;
+      anotarPushSimulado(techName, title, body);
+      await envio?.anotar("enviado");
+      return;
+    }
     const result = await db.query(
       `SELECT "fcmToken" FROM techs WHERE name = $1 LIMIT 1`,
       [techName]
@@ -1343,8 +1365,10 @@ async function sendFcmNotification(techName: string, title: string, body: string
     const accessToken = await getFcmAccessToken();
     if (!accessToken) return;
 
+    if (envio && !(await envio.reclamar())) return;
+    reclamado = true;
     const projectId = "sea-tarragona";
-    await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
+    const r = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1358,7 +1382,9 @@ async function sendFcmNotification(techName: string, title: string, body: string
         },
       }),
     });
+    await envio?.anotar(r.ok ? "enviado" : r.status >= 500 ? "incierto" : "rechazado");
   } catch (error) {
+    if (reclamado) await envio?.anotar("incierto");
     console.error("sendFcmNotification error:", error);
   }
 }
@@ -1756,8 +1782,13 @@ async function getWebfleetVehiclePosition(vehicleId: string): Promise<{
   speedKmh: number | null;
   moving: boolean | null;
 }> {
-  const { url, headers } = buildWebfleetRequest("showObjectReportExtern", { objectno: vehicleId });
-  const response = await fetch(url, { headers });
+  // Staging con WEBFLEET_SIMULADO=1: posiciones del simulador (nunca Webfleet real). En producción, siempre Webfleet.
+  const response = webfleetSimuladoActivo()
+    ? await respuestaWebfleetSimulada(vehicleId)
+    : await (async () => {
+        const { url, headers } = buildWebfleetRequest("showObjectReportExtern", { objectno: vehicleId });
+        return fetch(url, { headers });
+      })();
 
   if (!response.ok) throw new Error(`Webfleet error HTTP ${response.status}`);
 
@@ -7878,8 +7909,13 @@ app.get("/api/webfleet/debug-odometer", exigirCredencial(requirePanelRole), asyn
 
 app.get("/api/webfleet/vehicles", exigirCredencial(requirePanelRole), async (_req, res) => {
   try {
-    const { url, headers } = buildWebfleetRequest("showObjectReportExtern");
-    const response = await fetch(url, { headers });
+    // Staging con WEBFLEET_SIMULADO=1: furgonetas del simulador (nunca Webfleet real).
+    const response = webfleetSimuladoActivo()
+      ? await respuestaWebfleetSimulada()
+      : await (async () => {
+          const { url, headers } = buildWebfleetRequest("showObjectReportExtern");
+          return fetch(url, { headers });
+        })();
     if (!response.ok) return res.status(502).json({ error: `Webfleet error HTTP ${response.status}` });
 
     const data = await jsonAjeno(response);
@@ -10087,7 +10123,7 @@ type ContextoAlta = {
 async function completarAltaAsistencia(
   assistance: any,
   ctx: ContextoAlta,
-  modo: { recuperacion: boolean; pasoUnaVez: (paso: string) => Promise<boolean> },
+  modo: { recuperacion: boolean; pasoUnaVez: (paso: string) => Promise<boolean>; envio?: (paso: string) => EnvioDeAlta },
 ): Promise<void> {
   const rec = modo.recuperacion;
   /*
@@ -10169,13 +10205,24 @@ async function completarAltaAsistencia(
     [assistance.id, assistance.status, ctx.createdBy, ctx.nowMs]
   );
 
-  // Notificación push al técnico asignado (como mucho una vez por alta)
-  if (assistance.assignedTechName && assistance.status === "asignada" && (await modo.pasoUnaVez("push"))) {
-    void sendFcmNotification(
-      assistance.assignedTechName,
-      "Nueva asistencia asignada",
-      `${assistance.plate || "Vehículo"} · ${assistance.address || assistance.customerName}`
-    );
+  // Notificación push al técnico asignado (como mucho una vez por alta). El
+  // derecho a enviar se reclama justo antes de llamar a FCM: si el proceso cae
+  // antes, la recuperación lo envía; si cae en pleno envío, no se repite.
+  if (assistance.assignedTechName && assistance.status === "asignada") {
+    if (modo.envio) {
+      void sendFcmNotification(
+        assistance.assignedTechName,
+        "Nueva asistencia asignada",
+        `${assistance.plate || "Vehículo"} · ${assistance.address || assistance.customerName}`,
+        modo.envio("push"),
+      );
+    } else if (await modo.pasoUnaVez("push")) {
+      void sendFcmNotification(
+        assistance.assignedTechName,
+        "Nueva asistencia asignada",
+        `${assistance.plate || "Vehículo"} · ${assistance.address || assistance.customerName}`
+      );
+    }
   }
 
   await syncTechRoadsideOccupation(
@@ -10395,6 +10442,7 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
     await completarAltaAsistencia(assistance, contextoAlta, {
       recuperacion: false,
       pasoUnaVez: (paso) => pasoDeAltaUnaVez(peticionIdem, paso),
+      envio: (paso) => envioDeAlta(peticionIdem, paso),
     });
 
     await marcarAltaCompletada(peticionIdem);
@@ -10914,177 +10962,9 @@ function normalizePlateText(value: unknown) {
   return normalizarMatriculaTc(value);
 }
 
-async function detectPlateFromImage(
-  imageUrl: string,
-  options: { preferColor?: "white" | "red" } = {}
-): Promise<string | null> {
-  const preferColor = options.preferColor ?? "white";
-  try {
-    const colorInstruction =
-      preferColor === "red"
-        ? "En España, la matrícula ROJA es la del REMOLQUE. " +
-          "Si en la imagen aparecen varias matrículas (blanca y roja), devuelve SOLO la matrícula ROJA (la del remolque). "
-        : "En España, la matrícula BLANCA es la del CAMIÓN/vehículo tractor y la matrícula ROJA es la del REMOLQUE. " +
-          "Si en la imagen aparecen varias matrículas (blanca y roja), devuelve SOLO la matrícula BLANCA (la del camión), ignorando la roja. ";
+// La lectura por IA de la matrícula de una foto vive en
+// server/assist/matriculaFoto.ts, donde se puede probar con la IA simulada.
 
-    const r = await pedirIA({
-      operacion: "assist.detectPlate",
-      proposito: "documento",
-      prompt:
-        "Esta es una foto de la matrícula de un vehículo español. " +
-        colorInstruction +
-        "Responde EXCLUSIVAMENTE con el texto de la matrícula (sin espacios ni guiones), " +
-        "o con la palabra NONE si no se puede leer ninguna matrícula en la imagen.",
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-    });
-
-    const text = r.texto.trim();
-    const plate = normalizePlateText(text);
-    return plate && plate !== "NONE" && plate.length >= 5 ? plate : null;
-  } catch (error) {
-    console.error("detectPlateFromImage error:", error);
-    return null;
-  }
-}
-
-/**
- * Como detectPlateFromImage, pero diciendo además qué caracteres ha leído con
- * duda (0/O, 8/B, 1/I, 5/S, 2/Z, una letra tapada por barro…). Lo usa el alta
- * de vehículos de la tablet: antes de crear un camión nuevo hay que estar
- * seguros de la matrícula, y una duda se resuelve repitiendo la foto.
- *
- * `dudosos` son posiciones (desde 0) sobre la matrícula ya normalizada.
- */
-async function detectarMatriculaConDudas(
-  imageUrl: string
-): Promise<{ plate: string | null; dudosos: number[] }> {
-  try {
-    const r = await pedirIA<{ matricula: string | null; dudosos: number[] }>({
-      operacion: "tyrecontrol.detectarMatricula",
-      proposito: "documento",
-      prompt:
-        "Esta es una foto de la matrícula de un vehículo español. " +
-        "En España la matrícula BLANCA es la del CAMIÓN/vehículo y la ROJA la del REMOLQUE. " +
-        "Si aparecen las dos, devuelve SOLO la BLANCA. " +
-        "Devuelve la matrícula sin espacios ni guiones, o null si no se puede leer. " +
-        "En `dudosos` pon las posiciones (empezando en 0, sobre la matrícula sin espacios) de los " +
-        "caracteres de los que NO estés seguro: confusiones como 0/O, 8/B, 1/I, 5/S, 2/Z, o letras " +
-        "tapadas, borrosas o cortadas. Lista vacía si la lees entera con seguridad.",
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-      esquema: {
-        nombre: "matricula_con_dudas",
-        schema: {
-          type: "object", additionalProperties: false,
-          required: ["matricula", "dudosos"],
-          properties: {
-            matricula: { type: ["string", "null"] },
-            dudosos: { type: "array", items: { type: "integer" } },
-          },
-        },
-      },
-    });
-    const datos: Partial<{ matricula: unknown; dudosos: unknown }> = r.datos ?? {};
-    const plate = normalizePlateText(datos.matricula);
-    if (!plate || plate === "NONE" || plate.length < 5) return { plate: null, dudosos: [] };
-    const posiciones: unknown[] = Array.isArray(datos.dudosos) ? datos.dudosos : [];
-    const dudosos = [...new Set(
-      posiciones.filter((i): i is number => Number.isInteger(i) && (i as number) >= 0 && (i as number) < plate.length)
-    )].sort((a, b) => a - b);
-    return { plate, dudosos };
-  } catch (error) {
-    console.error("detectarMatriculaConDudas error:", error);
-    return { plate: null, dudosos: [] };
-  }
-}
-
-// Detecta a la vez la matrícula BLANCA (camión) y la ROJA (remolque) de una sola foto.
-// Devuelve { white, red } con cada matrícula normalizada o null si no se lee.
-/**
- * Como detectPlateFromImage, pero devolviendo también el país de la banda
- * azul. La usa la foto de la matrícula de los trabajos de OTF.
- */
-async function detectarMatriculaYPais(
-  imageUrl: string,
-  options: { preferColor?: "white" | "red" } = {}
-): Promise<{ matricula: string | null; pais: string | null }> {
-  try {
-    const remolque = options.preferColor === "red";
-    const r = await pedirIA<{ matricula: string | null; pais: string | null }>({
-      operacion: "assist.detectPlateCountry",
-      proposito: "documento",
-      prompt:
-        "Foto de la matrícula de un vehículo, normalmente español pero puede ser de otro país. " +
-        (remolque
-          ? "En España la matrícula ROJA es la del REMOLQUE: si aparecen varias, devuelve la ROJA. "
-          : "En España la matrícula BLANCA es la del camión y la ROJA la del remolque: si aparecen las dos, devuelve la BLANCA. ") +
-        "En «matricula» pon el texto de la matrícula sin espacios ni guiones, o null si no se lee. " +
-        INSTRUCCION_PAIS,
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-      esquema: {
-        nombre: "matricula_pais",
-        schema: {
-          type: "object", additionalProperties: false,
-          required: ["matricula", "pais"],
-          properties: { matricula: { type: ["string", "null"] }, pais: { type: ["string", "null"] } },
-        },
-      },
-    });
-    const p = normalizePlateText(r.datos?.matricula);
-    return { matricula: p && p !== "NONE" && p.length >= 5 ? p : null, pais: r.datos?.pais ?? null };
-  } catch (error) {
-    console.error("detectarMatriculaYPais error:", error);
-    return { matricula: null, pais: null };
-  }
-}
-
-async function detectBothPlatesFromImage(
-  imageUrl: string
-): Promise<{ white: string | null; red: string | null; whiteCountry: string | null }> {
-  try {
-    const r = await pedirIA<{ blanca: string | null; roja: string | null; pais: string | null }>({
-      operacion: "assist.detectBothPlates",
-      proposito: "documento",
-      prompt:
-        // Casi siempre españoles, pero no siempre: el país se lee de la banda azul.
-        "Foto de matrículas de vehículos, normalmente españoles. En España la matrícula BLANCA es del CAMIÓN " +
-        "y la matrícula ROJA es del REMOLQUE. " +
-        "La matrícula del REMOLQUE (roja) tiene el formato: una 'R' seguida de 4 dígitos y 3 letras (ej. R0000BBB, R1234BCD). " +
-        "Identifica las matrículas que aparezcan. " +
-        "La 'roja' debe empezar por R y seguir el formato R+4 dígitos+3 letras. " +
-        "Usa null en el campo si esa matrícula no aparece o no es legible. Sin espacios ni guiones. " +
-        "Si el camión no es español, su matrícula va igualmente en «blanca». " +
-        INSTRUCCION_PAIS.replace("la placa", "la placa del camión"),
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-      esquema: {
-        nombre: "matriculas",
-        schema: {
-          type: "object", additionalProperties: false,
-          required: ["blanca", "roja", "pais"],
-          properties: {
-            blanca: { type: ["string", "null"] },
-            roja: { type: ["string", "null"] },
-            pais: { type: ["string", "null"] },
-          },
-        },
-      },
-    });
-
-    const parsed: any = r.datos ?? {};
-
-    const normOrNull = (v: unknown) => {
-      const p = normalizePlateText(v);
-      return p && p !== "NONE" && p.length >= 5 ? p : null;
-    };
-    return { white: normOrNull(parsed.blanca), red: normOrNull(parsed.roja), whiteCountry: parsed.pais ?? null };
-  } catch (error) {
-    console.error("detectBothPlatesFromImage error:", error);
-    return { white: null, red: null, whiteCountry: null };
-  }
-}
 
 app.post(
   "/api/roadside-assistances/:id/files",
@@ -11129,18 +11009,8 @@ app.post(
         .from(SUPABASE_ROADSIDE_BUCKET)
         .getPublicUrl(storagePath);
 
-      let detectedPlate: string | null = null;
-      let detectedRemolquePlate: string | null = null;
-      let detectedCountry: string | null = null;
-      if (kind === "matricula_camion") {
-        // Detecta blanca (camión) y roja (remolque) a la vez, y el país del camión
-        const both = await detectBothPlatesFromImage(publicData.publicUrl);
-        detectedPlate = both.white;
-        detectedRemolquePlate = both.red;
-        detectedCountry = both.whiteCountry;
-      } else if (kind === "matricula_remolque") {
-        detectedPlate = await detectPlateFromImage(publicData.publicUrl, { preferColor: "red" });
-      }
+      const lectura = await leerMatriculasDeFoto(kind, publicData.publicUrl);
+      const { detectedPlate, detectedRemolquePlate } = lectura;
 
       const result = await db.query(
         `INSERT INTO roadside_assistance_files ("assistanceId", kind, url, "fileName", "createdAtMs", "detectedPlate", "capturadaAtMs")
@@ -11189,51 +11059,9 @@ app.post(
         });
       }
 
-      let plateAction: "none" | "assigned" | "match" | "mismatch" = "none";
-      let currentPlateAfter: string | null = null;
-
-      if (kind === "matricula_camion" && detectedPlate) {
-        const assistanceResult = await db.query(
-          `SELECT plate FROM roadside_assistances WHERE id = $1 LIMIT 1`,
-          [id]
-        );
-        const currentPlate = normalizePlateText(assistanceResult.rows[0]?.plate);
-
-        if (!currentPlate) {
-          await db.query(
-            `UPDATE roadside_assistances SET plate = $2 WHERE id = $1`,
-            [id, detectedPlate]
-          );
-          plateAction = "assigned";
-          currentPlateAfter = detectedPlate;
-        } else if (currentPlate === detectedPlate) {
-          plateAction = "match";
-          currentPlateAfter = currentPlate;
-        } else {
-          await db.query(
-            `UPDATE roadside_assistances SET "plateMismatch" = true WHERE id = $1`,
-            [id]
-          );
-          plateAction = "mismatch";
-          currentPlateAfter = currentPlate;
-        }
-      }
-
-      /*
-       * El país de la matrícula, leído de la banda azul. Solo si la matrícula
-       * leída es la de la asistencia (no la de otro vehículo de la foto) y la
-       * oficina no había puesto ya uno: lo puesto a mano no se pisa.
-       */
-      let paisLeido: string | null = null;
-      if (kind === "matricula_camion" && currentPlateAfter) {
-        paisLeido = paisParaGuardar(detectedCountry, detectedPlate, currentPlateAfter, normalizePlateText);
-        if (paisLeido) {
-          await db.query(
-            `UPDATE roadside_assistances SET "paisMatricula" = $2 WHERE id = $1 AND "paisMatricula" IS NULL`,
-            [id, paisLeido]
-          ).catch((e) => console.error("país de la matrícula:", e?.message));
-        }
-      }
+      // Escribe la matrícula si estaba vacía; la puesta a mano no se pisa.
+      const { plateAction, currentPlate: currentPlateAfter, paisLeido } =
+        await aplicarMatriculaDeFoto(db, id, kind, lectura);
 
       res.json({
         file: result.rows[0],
@@ -24670,6 +24498,15 @@ app.use(
   createCapturaV2Router({ proteger: requireSupervisorRole, usuarioDelPanel: (req) => getAssistPanelUser(req) })
 );
 
+// Simulador de WhatsApp entrante del piloto: SOLO staging (MOBILINK_ENTORNO=staging y ALTA_SIMULADOR=1).
+// En producción ni se monta: no existe la ruta ni la página.
+if (simuladorPermitido()) {
+  app.use(createSimuladorRouter({ proteger: requireSupervisorRole, usuarioDelPanel: (req) => getAssistPanelUser(req) }));
+  console.warn("[simulador] Simulador de WhatsApp entrante activo (entorno de pruebas).");
+  // Datos ficticios del piloto (segundo operador, furgonetas SIM-…): solo en una base marcada como de pruebas.
+  void sembrarPiloto().catch((e) => console.warn("[simulador] semilla del piloto no aplicada:", e instanceof Error ? e.message : e));
+}
+
 // Avisos de WhatsApp de Assist (outbox): estado y resolución de envíos inciertos.
 app.use(
   "/api/assist/avisos-whatsapp",
@@ -24696,6 +24533,8 @@ mountConnect(app, requireLicensesAdmin);
  * módulo que se llama a sí mismo.
  */
 app.use("/api/dispatch", createDispatchRouter(requireSupervisorRole));
+// Alta móvil y WhatsApp · C1: ubicación pegada. Apagada salvo ASSIST_ALTA_RAPIDA_UBICACION=1.
+if (ubicacionPegadaActiva()) app.use("/api/assist/ubicacion", createUbicacionPegadaRouter(requireSupervisorRole));
 
 /*
  * Recepción rápida de vehículos desde el patio.

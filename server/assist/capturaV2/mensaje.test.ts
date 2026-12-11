@@ -9,9 +9,15 @@ describe("mensaje entrante → fila", () => {
     expect(f).toMatchObject({ message_type: "text", latitude: 40.4168, longitude: -3.7038 });
   });
 
-  it("enlace de mapas con @lat,lng o q=lat,lng", () => {
-    expect(coordenadasEnTexto("https://www.google.com/maps/place/x/@41.38790,2.16992,17z")).toEqual({ lat: 41.3879, lng: 2.16992 });
-    expect(coordenadasEnTexto("https://maps.google.com/?q=39.4699,-0.3763")).toEqual({ lat: 39.4699, lng: -0.3763 });
+  it("el mismo lector que el alta (C1): enlaces, decimales, grados y nada de adivinar", () => {
+    expect(coordenadasEnTexto("https://www.google.com/maps/place/x/@41.38790,2.16992,17z")).toEqual({ lat: 41.3879, lng: 2.16992, origen: "enlace_maps" });
+    expect(coordenadasEnTexto("https://maps.google.com/?q=39.4699,-0.3763")).toEqual({ lat: 39.4699, lng: -0.3763, origen: "enlace_maps" });
+    expect(coordenadasEnTexto("40°25'00.5\"N 3°42'13.7\"W")).toMatchObject({ origen: "dms", lat: 40.416806 });
+    expect(coordenadasEnTexto("Estoy en 40.41680, -3.70380")).toMatchObject({ origen: "coordenadas" });
+    // Un enlace corto no se puede leer sin red: lo expande el análisis.
+    expect(coordenadasEnTexto("https://maps.app.goo.gl/AbCdEf123")).toBeNull();
+    // Dos ubicaciones distintas: no se elige ninguna.
+    expect(coordenadasEnTexto("o 40.4168, -3.7038 o 41.3879, 2.1699")).toBeNull();
     expect(coordenadasEnTexto("Pedido 1234,5678 y nada más")).toBeNull();
     expect(coordenadasEnTexto("0.000, 0.000")).toBeNull();
     expect(coordenadasEnTexto("95.1234, 10.1234")).toBeNull();

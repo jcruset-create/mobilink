@@ -46,6 +46,8 @@ const MIN = 60_000;
 /* ── Dobles ──────────────────────────────────────────────────────────── */
 
 let adjuntoFalla = false;
+
+let iaFalla = false;
 let borrados: string[] = [];
 let extraccion: Record<string, unknown> = { campos: {} };
 let extracciones = 0;
@@ -61,7 +63,12 @@ function dobles() {
     firmar: async (filas) => filas,
     alGuardarFichero: async () => {},
     transcribir: () => {},
-    extraer: async () => { extracciones++; return extraccion; },
+    extraer: async () => { extracciones++; if (iaFalla) throw new Error("IA caída (prueba)"); return extraccion; },
+    // Sin red: solo se «expande» el enlace corto de la prueba.
+    expandirEnlace: async (url) => {
+      if (url.endsWith("/C3bCorto")) return "https://www.google.com/maps/place/A-2/@40.512340,-3.401230,17z";
+      throw new Error("sin red en las pruebas");
+    },
   });
 }
 
@@ -580,6 +587,69 @@ describe.skipIf(!RUN)("Captura WhatsApp v2 (C3a) · base real", () => {
     expect(extracciones - n0).toBe(1);
     expect((await v2.borradores.borradorPropio(db, a, b.id)).revision).toBe(rev);
     expect(conf.revision).toBeLessThan(rev);
+  });
+
+  it("ubicación: el mismo lector que el alta; enlace corto expandido, fuente siempre visible y sin pisar la confirmada", async () => {
+    const a = operador("ubic", 901);
+    const T = Date.now();
+    const tel = await telefonoVerificado(a, T);
+    extraccion = { campos: {} };
+    // Enlace corto en un texto: se expande en el análisis y queda como «enlace_maps».
+    const b = await v2.borradores.crearBorrador(a, T);
+    await v2.capturas.iniciarCaptura(a, b.id, {}, T + 10);
+    await entra(tel, T + 100, { Body: "Estoy aquí https://maps.app.goo.gl/C3bCorto" });
+    await v2.analisis.ejecutarAnalisis(a, (await v2.analisis.pedirAnalisis(a, b.id, Date.now(), false)).id);
+    let d = (await v2.borradores.borradorPropio(db, a, b.id)).datos!;
+    expect(d.ubicacion).toMatchObject({ estado: "recibido", valor: { lat: 40.51234, lng: -3.40123, fuente: "enlace_maps", enlace: "https://maps.app.goo.gl/C3bCorto" } });
+    // Grados, minutos y segundos en otro borrador: fuente «dms».
+    const b2 = await v2.borradores.crearBorrador(a, T);
+    await v2.capturas.iniciarCaptura(a, b2.id, { pausarOtra: true }, T + 200);
+    // Lejos del cambio de captura (dentro del margen, el mensaje sería ambiguo y no se asignaría).
+    await entra(tel, T + 1_200_000, { Body: `40°25'00.5"N 3°42'13.7"W` });
+    await v2.analisis.ejecutarAnalisis(a, (await v2.analisis.pedirAnalisis(a, b2.id, Date.now(), false)).id);
+    d = (await v2.borradores.borradorPropio(db, a, b2.id)).datos!;
+    expect(d.ubicacion?.valor).toMatchObject({ fuente: "dms" });
+    // La confirmada no se pisa: llega una ubicación nativa distinta y queda en discrepancia.
+    const actual = await v2.borradores.borradorPropio(db, a, b2.id);
+    await v2.borradores.cambiarCampos(a, b2.id, actual.revision, [{ campo: "ubicacion", accion: { accion: "confirmar" } }]);
+    await entra(tel, T + 1_300_000, { Latitude: "41.3879", Longitude: "2.16992", Address: "Barcelona" });
+    await v2.analisis.ejecutarAnalisis(a, (await v2.analisis.pedirAnalisis(a, b2.id, Date.now(), false)).id);
+    d = (await v2.borradores.borradorPropio(db, a, b2.id)).datos!;
+    expect(d.ubicacion).toMatchObject({ estado: "discrepante", valor: { fuente: "dms" }, revisionObligatoria: true });
+    expect(d.ubicacion!.propuestas!.map((x) => (x.valor as { fuente: string }).fuente)).toEqual(["whatsapp_gps"]);
+    // El GPS del iPhone del operador solo con la confirmación de estar junto al vehículo.
+    const r = (await v2.borradores.borradorPropio(db, a, b.id)).revision;
+    await expect(v2.borradores.cambiarCampos(a, b.id, r, [{ campo: "ubicacion", accion: { accion: "escribir", valor: { lat: 40.1, lng: -3.1, fuente: "gps_operador" } } }]))
+      .rejects.toMatchObject({ codigo: "GPS_SIN_CONFIRMAR" });
+    await v2.borradores.cambiarCampos(a, b.id, r, [{ campo: "ubicacion", accion: { accion: "escribir", valor: { lat: 40.1, lng: -3.1, fuente: "gps_operador", junto: true } } }]);
+    expect((await v2.borradores.borradorPropio(db, a, b.id)).datos!.ubicacion).toMatchObject({ estado: "confirmado", valor: { fuente: "gps_operador" } });
+  });
+
+  it("si la IA falla, la ubicación por GPS se aplica igual y el análisis queda como error, repetible", async () => {
+    const a = operador("iacaida", 901);
+    const T = Date.now();
+    const tel = await telefonoVerificado(a, T);
+    const b = await v2.borradores.crearBorrador(a, T);
+    await v2.capturas.iniciarCaptura(a, b.id, {}, T + 10);
+    await entra(tel, T + 100, { Body: "Matrícula 1234 ABC" });
+    await entra(tel, T + 200, { Latitude: "41.1234", Longitude: "1.2345", Address: "AP-7 km 245" });
+    iaFalla = true;
+    try {
+      const id = (await v2.analisis.pedirAnalisis(a, b.id, Date.now(), false)).id;
+      await v2.analisis.ejecutarAnalisis(a, id);
+      const d = (await v2.borradores.borradorPropio(db, a, b.id)).datos!;
+      expect(d.ubicacion).toMatchObject({ valor: { lat: 41.1234, lng: 1.2345, fuente: "whatsapp_gps" } });
+      expect(d.plate).toBeUndefined(); // lo que necesita IA no se inventa
+      const fila = (await db.query(`SELECT estado, error FROM assist_captura_analisis WHERE id = $1`, [id])).rows[0];
+      expect(fila.estado).toBe("error");
+      expect(fila.error).toMatch(/IA no disponible.*ubicacion/);
+    } finally {
+      iaFalla = false;
+    }
+    // Repetir con la IA de vuelta completa lo demás.
+    extraccion = { campos: { plate: { valor: "1234ABC", evidencia: ["M1"], tipo: "literal" } } };
+    await v2.analisis.ejecutarAnalisis(a, (await v2.analisis.pedirAnalisis(a, b.id, Date.now(), false)).id);
+    expect((await v2.borradores.borradorPropio(db, a, b.id)).datos!.plate).toMatchObject({ valor: "1234ABC" });
   });
 
   it("guardas: protegen capturas v2 activas, pausadas, cerradas y vinculadas, también con el interruptor apagado", async () => {

@@ -22,7 +22,7 @@ type Form = {
   requesterName: string; requesterPhone: string; requesterEmail: string; requesterLanguage: string; requesterNotes: string;
   customerName: string; customerPhone: string;
   address: string; lat: string; lng: string; road: string; km: string; direction: string; placeRef: string;
-  vehicleType: string; make: string; model: string; plate: string; vin: string; fuel: string;
+  vehicleType: string; make: string; model: string; plate: string; trailerPlate: string; vin: string; fuel: string;
   electric: boolean; trailer: boolean; weight: string; cargo: string; dangerous: boolean;
   description: string; diagnosis: string; notes: string;
 };
@@ -32,7 +32,7 @@ const EMPTY: Form = {
   requesterName: "", requesterPhone: "", requesterEmail: "", requesterLanguage: "es", requesterNotes: "",
   customerName: "", customerPhone: "",
   address: "", lat: "", lng: "", road: "", km: "", direction: "", placeRef: "",
-  vehicleType: "car", make: "", model: "", plate: "", vin: "", fuel: "",
+  vehicleType: "car", make: "", model: "", plate: "", trailerPlate: "", vin: "", fuel: "",
   electric: false, trailer: false, weight: "", cargo: "", dangerous: false,
   description: "", diagnosis: "", notes: "",
 };
@@ -246,7 +246,9 @@ export default function NuevaAsistencia() {
     locationDetails: { road: f.road || null, km: f.km || null, direction: f.direction || null, placeRef: f.placeRef || null },
     vehicle: {
       type: f.vehicleType, make: f.make || null, model: f.model || null, plate: f.plate || null, vin: f.vin || null,
-      fuel: f.electric ? "electric" : f.fuel || null, electric: f.electric, trailer: f.trailer,
+      fuel: f.electric ? "electric" : f.fuel || null, electric: f.electric,
+      // Con matrícula de remolque, lleva remolque aunque no se marque la casilla.
+      trailer: f.trailer || !!f.trailerPlate.trim(), trailerPlate: f.trailerPlate.trim() || null,
       weight: f.weight || null, cargo: f.cargo || null, dangerousGoods: f.dangerous,
     },
     description: [f.description, f.diagnosis ? `Diagnóstico inicial: ${f.diagnosis}` : "", f.notes ? `Obs.: ${f.notes}` : ""]
@@ -492,6 +494,9 @@ export default function NuevaAsistencia() {
           <Field label="Marca"><Input value={f.make} onChange={set("make")} className="w-32" /></Field>
           <Field label="Modelo"><Input value={f.model} onChange={set("model")} className="w-32" /></Field>
           <Field label="Matrícula"><Input value={f.plate} onChange={set("plate")} className="w-32" /></Field>
+          {/* Opcional. Pasa al taller como matrícula del remolque, y con ella
+              el vínculo con TyreControl también busca el remolque. */}
+          <Field label="Matrícula remolque"><Input value={f.trailerPlate} onChange={set("trailerPlate")} className="w-32" placeholder="opcional" /></Field>
           <Field label="VIN"><Input value={f.vin} onChange={set("vin")} className="w-48" /></Field>
           <Field label="Combustible"><Input value={f.fuel} onChange={set("fuel")} className="w-28" disabled={f.electric} placeholder={f.electric ? "eléctrico" : "diésel…"} /></Field>
           <Field label="Peso (t)"><Input value={f.weight} onChange={set("weight")} className="w-24" /></Field>

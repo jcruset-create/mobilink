@@ -29,7 +29,18 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 
 import express from "express";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+/*
+ * Aquí solo se cuentan los avisos encolados, no se procesan. Sin esto, cada
+ * alta en modo simulado disparaba una vuelta de la cola GLOBAL de avisos y se
+ * llevaba por delante los de las pruebas de A1 que corrían a la vez en la
+ * misma base (fallos intermitentes de la suite completa).
+ */
+vi.mock("../notificaciones/worker.ts", async (original) => ({
+  ...(await original<typeof import("../notificaciones/worker.ts")>()),
+  procesarAhora: () => {},
+}));
 
 import {
   crearAsistenciaSegura, descartarPendiente, leerPendiente, revisarPendiente,
@@ -533,6 +544,40 @@ describe.skipIf(!RUN)("Alta idempotente (A2) de punta a punta", () => {
     ]);
     expect(pushes).toBe(1);
     expect(await eventosDeCreacion("CARRERA")).toBe(1);
+  });
+
+  it("push del alta: si el proceso cae ANTES de llamar a FCM, la recuperación lo envía; si cae EN el envío, no se repite", async () => {
+    const usuario = "usuario:u-push";
+    const reservar = async (clave: string) => db.query(
+      `INSERT INTO assist_altas_idempotentes (usuario, clave, ambito, huella, "creadaAtMs") VALUES ($1, $2, 'sin_taller', 'h', $3)`,
+      [usuario, clave, Date.now()],
+    );
+    const peticion = (clave: string) => ({ clave, cuerpo: {}, identidad: { usuario, ambito: "sin_taller" } });
+    const pasos = async (clave: string) => (await db.query(`SELECT pasos FROM assist_altas_idempotentes WHERE clave = $1`, [clave])).rows[0].pasos;
+
+    // 1. Cayó antes de reclamar (buscando el token): no salió seguro → la recuperación lo reclama y lo envía.
+    const antes = `push-antes-${MARCA}`;
+    await reservar(antes);
+    const envioRecuperacion = modulo.envioDeAlta(peticion(antes), "push");
+    expect(await envioRecuperacion.reclamar()).toBe(true);
+    await envioRecuperacion.anotar("enviado");
+    expect(await pasos(antes)).toMatchObject({ "push:resultado": "enviado" });
+
+    // 2. Cayó con el envío reclamado y sin resultado: la recuperación NO lo repite y lo anota incierto.
+    const durante = `push-durante-${MARCA}`;
+    await reservar(durante);
+    expect(await modulo.envioDeAlta(peticion(durante), "push").reclamar()).toBe(true); // el proceso que cayó
+    expect(await modulo.envioDeAlta(peticion(durante), "push").reclamar()).toBe(false); // la recuperación
+    expect(await pasos(durante)).toMatchObject({ "push:resultado": "incierto" });
+
+    // 3. Dos a la vez: solo uno envía.
+    const carrera = `push-carrera-${MARCA}`;
+    await reservar(carrera);
+    const r = await Promise.all([1, 2, 3].map(() => modulo.envioDeAlta(peticion(carrera), "push").reclamar()));
+    expect(r.filter(Boolean)).toHaveLength(1);
+
+    // Sin alta idempotente: lo de siempre (envía).
+    expect(await modulo.envioDeAlta(null, "push").reclamar()).toBe(true);
   });
 
   /* ── Interruptores A1 × A2 ──────────────────────────────────────────── */

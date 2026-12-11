@@ -63,3 +63,16 @@ table {
   width: 167%;
   height: 145vh;
 }
+/*
+ * Alta móvil (C2): en el iPhone, un campo con letra de menos de 16 px hace que
+ * Safari amplíe la página al tocarlo. En la pantalla de alta móvil, todos a 16.
+ */
+.alta-movil input:not([type="checkbox"]):not([type="radio"]),
+.alta-movil select,
+.alta-movil textarea {
+  font-size: 16px;
+}
+.alta-movil input:not([type="checkbox"]):not([type="radio"]),
+.alta-movil select {
+  min-height: 44px;
+}

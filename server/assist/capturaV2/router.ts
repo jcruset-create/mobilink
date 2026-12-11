@@ -30,6 +30,7 @@ import {
 } from "./capturas.ts";
 import { capturaV2Lista } from "./entrada.ts";
 import { operadorDe, type Operador, type UsuarioDelPanel } from "./identidad.ts";
+import { simuladorPermitido } from "../simulador/index.ts";
 import { apuntarLectura } from "./registro.ts";
 import { altaTelefono, ErrorTelefono, listarTelefonos, revocarTelefono, textoVerificacion } from "./telefonos.ts";
 import { ErrorVinculo, reintentarArchivado } from "./vinculo.ts";
@@ -37,6 +38,12 @@ import db from "../../db.ts";
 import { motivo, type FilaBorrador } from "./filas.ts";
 
 const LIMITE_POR_MINUTO = 240;
+
+/** El número de WhatsApp de Mobilink, solo cifras (para un enlace wa.me). */
+export function numeroDeMobilink(env: NodeJS.ProcessEnv = process.env): string | null {
+  const d = String(env.TWILIO_WHATSAPP_FROM ?? "").replace(/^whatsapp:/i, "").replace(/\D/g, "");
+  return d.length >= 8 ? d : null;
+}
 
 export function createCapturaV2Router(opts: {
   proteger: RequestHandler;
@@ -58,6 +65,10 @@ export function createCapturaV2Router(opts: {
       supervisor: op?.esSupervisor === true,
       margenMs: margenMs(),
       inactividadMs: inactividadMs(),
+      // Para «Abrir WhatsApp» (wa.me sin texto): el operador escribe o reenvía; nada se manda solo.
+      numeroWhatsapp: numeroDeMobilink(),
+      // Solo staging: en lugar de WhatsApp, la pantalla ofrece abrir el simulador de mensajes entrantes.
+      simulador: simuladorPermitido() ? "/pruebas/simulador-whatsapp" : null,
     });
   });
 

@@ -63,6 +63,9 @@
     "server/citasWhatsapp/**/*.ts",
     // De qué taller es una asistencia al crearla (se añade el día que se escribe).
     "server/assist/tallerAlCrear.ts",
+    // Alta móvil y WhatsApp · C1: ubicación pegada.
+    "server/assist/ubicacion/**/*.ts",
+    "src/modules/ubicacionPegada.ts",
     "server/satisfaction/**/*.ts",
     "server/cierre/**/*.ts",
     "server/core/altaUsuario.ts",
