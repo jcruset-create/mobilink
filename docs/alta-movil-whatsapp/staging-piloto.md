@@ -92,29 +92,84 @@ Además, el propio ensayo se para solo si la base no tiene esa marca.
 **Qué hace** `scripts/alta-movil/ensayo-016-staging.sql`, en una sola
 transacción:
 
-1. **Identidad**: se para si no está la marca `pruebas` o si faltan tablas.
-2. **Copia**: RLS, políticas y permisos de `anon` y `authenticated` de las
-   cuatro tablas y sus secuencias, y sus filas, en el esquema `ensayo_016`.
-3. **La 016 dos veces** (idempotencia).
-4. **Comprobación**: RLS activo, 0 políticas, sin permisos y **lectura real**
-   como `anon` y `authenticated`. Si el editor no puede hacerse pasar por
-   esos roles, esa fila sale «AVISO» (no «OK») y la lectura real se prueba
-   desde fuera con la clave pública (`comprobar-anon-staging.sh`).
+1. **Identidad**: se para si no está la marca `pruebas`, si es producción o
+   si faltan tablas.
+2. **Bloqueo** de las cuatro tablas (`ACCESS EXCLUSIVE`, el mismo que toma
+   la 016) con un límite de 10 s: si otra sesión las tiene ocupadas, se para
+   sin cambiar nada. Mientras dura (menos de un segundo) el servidor espera
+   y sigue; ninguna escritura puede colarse entre las comprobaciones.
+3. **Foto sin datos** en `ensayo_016`: RLS, políticas, dueño y la lista
+   COMPLETA de permisos de las tablas y sus secuencias, de todos los roles
+   (PUBLIC incluido), por tabla y por columna, con quién los concedió y si
+   llevan opción de concesión. **No se copia ninguna fila**: de los datos
+   solo se calcula, en una tabla temporal que desaparece al terminar, el
+   número de filas y una huella md5 por tabla.
+4. **La 016 dos veces** (idempotencia).
+5. **Comprobaciones** (60 filas):
+   - RLS activo y 0 políticas en las cuatro tablas;
+   - permisos EFECTIVOS de `anon` y `authenticated` (siete permisos uno a
+     uno, contando los de PUBLIC y los heredados de otros roles), por tabla
+     y por columna: ninguno;
+   - lectura real como `anon` y `authenticated`; si el editor no puede
+     hacerse pasar por esos roles, sale «AVISO» y la lectura se prueba desde
+     fuera con la clave pública (`comprobar-anon-staging.sh`);
+   - secuencias: `anon` y `authenticated` sin USAGE, SELECT ni UPDATE;
+   - el usuario del servidor (`postgres`, el de `DATABASE_URL`) conserva
+     SELECT, INSERT, UPDATE y DELETE en cada tabla y USAGE, SELECT y UPDATE
+     en cada secuencia, y RLS no le afecta;
+   - los permisos de los demás roles (PUBLIC, `service_role`, `postgres`…)
+     quedan idénticos, con quién los concedió y su opción de concesión;
+   - mismas filas y misma huella antes y después en las **cuatro** tablas;
+   - `ensayo_016` cerrado a `anon` y `authenticated` y sin columnas de datos.
 
 **Al terminar, la 016 QUEDA APLICADA en staging** (es un ensayo de la
 migración real, no una simulación). Si alguna comprobación sale MAL, se
 deshace todo y no queda nada aplicado. La tabla del final se ve en el
 resultado del editor y queda guardada en `ensayo_016.resultado`.
 
-Vuelta atrás: `scripts/alta-movil/ensayo-016-staging-vuelta-atras.sql`
-(restaura exactamente lo de la copia; solo staging).
+**Vuelta atrás**: `scripts/alta-movil/ensayo-016-staging-vuelta-atras.sql`
+(solo staging):
 
-Comprobado en local: se niega sin la marca; sale todo OK; una segunda pasada
-igual; la vuelta atrás reabre (anon vuelve a leer); si se omite la
-aplicación, detecta las 21 comprobaciones malas y no deja nada a medias; y si
-quien lo ejecuta no puede cambiar de rol, salen AVISO y no OK. Ninguna otra
-rama toca los permisos de estas tablas, ninguna las lee con la clave pública
-(Central Pro incluida) y el servidor es su dueño, así que no le afecta.
+- solo toca un objeto si sigue exactamente como lo dejó la 016; si otra
+  sesión lo ha cambiado después (un permiso nuevo, una política, el RLS), lo
+  deja como está y lo marca «CAMBIADO DESPUÉS»;
+- solo devuelve lo que quitó la 016 (los permisos de `anon` y
+  `authenticated` de la foto, con su opción de concesión); no quita nada a
+  nadie;
+- termina con una comparación permiso a permiso con la foto: «IGUAL QUE
+  ANTES» o la lista de diferencias. Los permisos devueltos quedan
+  concedidos por quien ejecuta el fichero: si el original lo había
+  concedido otro rol, sale como diferencia.
+
+Cuando ya no haga falta, `DROP SCHEMA ensayo_016 CASCADE;` borra la foto.
+
+**Comprobado en local** (PostgreSQL 16, con permisos como los de Supabase):
+
+- sin la marca, se para;
+- normal: 60 OK; repetido, 60 OK y se conserva la foto original;
+- un SELECT concedido a PUBLIC, un rol intermedio del que `anon` es miembro,
+  un USAGE de secuencia a PUBLIC o una política previa: sale MAL y no queda
+  nada aplicado;
+- un permiso por columna: la 016 también lo quita y la vuelta atrás lo
+  devuelve;
+- vuelta atrás: «IGUAL QUE ANTES», incluida la opción de concesión de
+  `anon` y los permisos de otro rol con opción de concesión; una segunda
+  ejecución se para;
+- vuelta atrás tras cambios de «otra sesión» (un GRANT nuevo, una política,
+  un permiso de secuencia): esos tres objetos no se tocan y salen
+  señalados, y el resto se devuelve;
+- ejecutado por un usuario sin superusuario, miembro de `anon` y
+  `authenticated` y dueño de las tablas, como `postgres` en Supabase: 60 OK
+  (con lectura real) e «IGUAL QUE ANTES»;
+- con una transacción ajena escribiendo en una tabla: se para a los 10 s
+  sin cambiar nada; un INSERT lanzado durante el ensayo espera y termina
+  bien.
+
+Lo que **no** se ha podido comprobar desde aquí: el ensayo contra la base
+real de staging (no hay acceso SQL a ella) y la configuración real de qué
+esquemas publica la API de Supabase (por defecto solo `public` y
+`graphql_public`; aunque se publicara `ensayo_016`, sin permisos para
+`anon` y `authenticated` no se puede leer).
 
 Antes del ensayo (11/12/2026), con la clave pública de staging: las cuatro
 tablas de la 016 **se pueden leer** (200) y las nuevas del piloto ya dan 401.
