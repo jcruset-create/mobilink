@@ -6,30 +6,25 @@
  * Render que no se duerme (decisión confirmada); en el plan gratuito, al
  * despertar se ponen al día solas porque cada trabajo procesa todo lo vencido.
  *
- * Cada trabajo coge un cerrojo consultivo propio con pg_try_advisory_lock: si
- * otra instancia ya lo está ejecutando, ésta se lo salta (no espera). Todos son
- * idempotentes: ejecutarlos dos veces no duplica facturas, avisos ni bloqueos.
+ * Cada trabajo coge un arrendamiento propio en `self_storage_job_leases`
+ * (`arrendamiento.ts`): si otra instancia ya lo está ejecutando, ésta se lo
+ * salta (no espera); si la que lo tenía murió a mitad, caduca solo. Antes era
+ * un cerrojo consultivo de sesión, que detrás del pooler de Supabase en modo
+ * transacción no excluía y se quedaba huérfano (ver `arrendamiento.ts`).
+ * Todos son idempotentes: ejecutarlos dos veces no duplica facturas, avisos ni
+ * bloqueos.
  *
  * SELF_STORAGE_JOBS=0 los desactiva (pruebas, entornos de desarrollo).
  */
 
 import { pool } from "../shared/db.ts";
+import { conArrendamiento } from "./arrendamiento.ts";
 import { facturarPeriodosManuales } from "../modules/facturas/service.ts";
 import { ejecutarImpagos, marcarVencidas } from "../modules/impagos/service.ts";
 import { enviarPendientes } from "../modules/notificaciones/service.ts";
 
 export const TRABAJOS = ["facturacion", "vencimientos", "impagos", "notificaciones", "stripe_reintentos", "accesos", "llamadas_retencion"] as const;
 export type Trabajo = (typeof TRABAJOS)[number];
-
-const CERROJOS: Record<Trabajo, number> = {
-  facturacion: 727_002_001,
-  vencimientos: 727_002_002,
-  impagos: 727_002_003,
-  notificaciones: 727_002_004,
-  stripe_reintentos: 727_002_005,
-  accesos: 727_002_006,
-  llamadas_retencion: 727_002_007,
-};
 
 async function cuerpo(t: Trabajo): Promise<unknown> {
   switch (t) {
@@ -60,17 +55,8 @@ async function cuerpo(t: Trabajo): Promise<unknown> {
 }
 
 export async function ejecutarTrabajo(t: Trabajo): Promise<{ trabajo: Trabajo; ejecutado: boolean; resultado?: unknown }> {
-  const c = await pool.connect();
-  let cogido = false;
-  try {
-    const { rows } = await c.query("SELECT pg_try_advisory_lock($1) AS ok", [CERROJOS[t]]);
-    cogido = Boolean(rows[0]?.ok);
-    if (!cogido) return { trabajo: t, ejecutado: false };
-    return { trabajo: t, ejecutado: true, resultado: await cuerpo(t) };
-  } finally {
-    if (cogido) await c.query("SELECT pg_advisory_unlock($1)", [CERROJOS[t]]).catch(() => {});
-    c.release();
-  }
+  const r = await conArrendamiento(pool, t, () => cuerpo(t));
+  return r.ejecutado ? { trabajo: t, ejecutado: true, resultado: r.resultado } : { trabajo: t, ejecutado: false };
 }
 
 let temporizador: NodeJS.Timeout | null = null;
