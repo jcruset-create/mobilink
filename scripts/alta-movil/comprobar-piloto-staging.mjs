@@ -268,7 +268,12 @@ const opB = nuevoOperador("sinasignar");
   // Foto y PDF propios, elegidos con el selector de ficheros de la página (como en Safari).
   await sim.bringToFront();
   const raiz = new URL("../../server/assist/simulador/ficheros/", import.meta.url).pathname;
-  await sim.setInputFiles("#propio", `${raiz}foto-remolque.jpg`);
+  // Foto «del iPhone» con ubicación GPS y modelo en el EXIF: tiene que llegar sin ellos.
+  const sharp = createRequire(import.meta.url)("sharp");
+  const conGps = await sharp(`${raiz}foto-remolque.jpg`)
+    .withExif({ IFD0: { Make: "Apple", Model: "iPhone 13" }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "40/1 25/1 0/1", GPSLongitudeRef: "W", GPSLongitude: "3/1 42/1 0/1" } })
+    .jpeg().toBuffer();
+  await sim.setInputFiles("#propio", { name: "IMG_0001.JPG", mimeType: "image/jpeg", buffer: conGps });
   await sim.fill("#propioTexto", "Foto hecha ahora (prueba)");
   const fp = await pulsar(sim, "propio", { de: opB.telefono });
   ok("simulador: foto propia elegida en el iPhone", /Enviado/.test(fp), fp);
@@ -278,11 +283,25 @@ const opB = nuevoOperador("sinasignar");
   ok("simulador: PDF propio elegido en el iPhone", /Enviado/.test(dp), dp);
   await sim.setInputFiles("#propio", { name: "no-es-foto.gif", mimeType: "image/jpeg", buffer: Buffer.from("GIF89a no es una foto") });
   const malo = await pulsar(sim, "propio", { de: opB.telefono });
-  ok("…un fichero que no es foto ni PDF se rechaza aunque diga que es JPEG", /No se ha podido: Solo fotos JPEG o PNG/.test(malo), malo);
+  ok("…un fichero que no es foto ni PDF se rechaza aunque diga que es JPEG", /no se admite: solo fotos JPEG o PNG, o documentos PDF/.test(malo), malo);
+  const heic = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypheic", "latin1"), Buffer.alloc(64)]);
+  await sim.setInputFiles("#propio", { name: "IMG_0002.HEIC", mimeType: "image/heic", buffer: heic });
+  const h1 = await pulsar(sim, "propio", { de: opB.telefono });
+  ok("…una foto HEIC se rechaza en el iPhone y explica cómo enviarla", /HEIC.*Fototeca/.test(h1), h1);
+  await sim.setInputFiles("#propio", { name: "IMG_0003.JPG", mimeType: "image/jpeg", buffer: heic });
+  const h2 = await pulsar(sim, "propio", { de: opB.telefono });
+  ok("…y también en el servidor si llega con nombre de JPEG", /HEIC.*Fototeca/.test(h2), h2);
+  await sim.setInputFiles("#propio", { name: "grande.jpg", mimeType: "image/jpeg", buffer: Buffer.alloc(7.5 * 1024 * 1024, 0xff) });
+  const g = await pulsar(sim, "propio", { de: opB.telefono });
+  ok("…una de más de 7 MB se rechaza con su tamaño", /pasa de 7 MB \(7\.5 MB\)/.test(g), g);
   await alta.bringToFront();
   ok("…la foto y el PDF propios entran en la captura", await esperarTexto(alta, "[data-testid=contadores-captura]", /^6\s*mensajes\s*1\s*foto\s*1\s*doc/, 20000), await texto(alta, "[data-testid=contadores-captura]"));
   const propios = sql(`SELECT count(m.media_stored_url) || '/' || count(*) FROM whatsapp_capture_messages m WHERE m.media_url LIKE '%/simulador/%' AND m.id >= (SELECT max(id) FROM whatsapp_capture_messages WHERE text_content = 'Foto hecha ahora (prueba)')`);
   ok("…y quedan guardados en el almacén de pruebas", propios === "2/2", propios);
+  const guardada = sql(`SELECT media_stored_url FROM whatsapp_capture_messages WHERE text_content = 'Foto hecha ahora (prueba)' ORDER BY id DESC LIMIT 1`);
+  const bytes = guardada ? Buffer.from(await (await fetch(guardada)).arrayBuffer()) : Buffer.alloc(0);
+  ok("…la foto guardada ya no lleva EXIF (ni ubicación GPS ni modelo de teléfono)",
+    bytes.length > 1000 && bytes[0] === 0xff && !bytes.includes(Buffer.from("Exif\0\0", "latin1")) && !bytes.includes(Buffer.from("iPhone 13")), `${bytes.length} bytes`);
   await ctx.close();
 }
 

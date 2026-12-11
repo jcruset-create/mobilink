@@ -38,6 +38,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import sharp from "sharp";
 import express, { type Request, type RequestHandler, type Response, type Router } from "express";
 
 import db from "../../db.ts";
@@ -83,6 +84,31 @@ export function tipoDeContenido(b: Buffer): { tipo: string; ext: "jpg" | "png" |
   return null;
 }
 const TIPO_POR_EXT: Record<string, string> = { jpg: "image/jpeg", png: "image/png", pdf: "application/pdf" };
+
+/** HEIC/HEIF/AVIF (contenedor ISO con «ftyp» y una marca de imagen). */
+export function esHeic(b: Buffer): boolean {
+  if (b.length < 12 || b.subarray(4, 8).toString("latin1") !== "ftyp") return false;
+  return /^(heic|heix|hevc|hevx|heim|heis|mif1|msf1|avif|avis)$/.test(b.subarray(8, 12).toString("latin1"));
+}
+export const MENSAJE_HEIC =
+  "La foto está en formato HEIC del iPhone y no se admite. Al tocar el botón, elige «Fototeca» o «Hacer foto» " +
+  "(Safari la convierte a JPEG; desde «Seleccionar archivo» no) o pon Ajustes › Cámara › Formatos › «Más compatible».";
+
+/**
+ * Las fotos se vuelven a codificar sin metadatos: se quitan la ubicación GPS,
+ * el modelo de teléfono, la fecha y el resto del EXIF/XMP/IPTC. La orientación
+ * se aplica antes de quitarla, para que la foto no salga girada. Los PDF se
+ * dejan tal cual (no llevan ubicación de la cámara).
+ */
+export async function sinMetadatos(cuerpo: Buffer, ext: "jpg" | "png" | "pdf"): Promise<Buffer> {
+  if (ext === "pdf") return cuerpo;
+  try {
+    const img = sharp(cuerpo, { limitInputPixels: 50_000_000, failOn: "error" }).rotate();
+    return ext === "png" ? await img.png().toBuffer() : await img.jpeg({ quality: 88, mozjpeg: true }).toBuffer();
+  } catch {
+    throw new ErrorSimulador(400, "La foto está dañada o es demasiado grande para leerla. Prueba con otra.");
+  }
+}
 
 /**
  * Si `url` es un adjunto subido por el simulador, su ruta en el bucket; si no,
@@ -166,11 +192,14 @@ export function validarMensajes(v: unknown): MensajeSimulado[] {
     if (m?.tipo === "propio") {
       // Foto o PDF elegido en el iPhone, en base64. Se mira el contenido real.
       const b64 = String(m.datos ?? "").replace(/^data:[^,]*,/, "");
-      if (!b64 || b64.length > Math.ceil(MAX_FICHERO_PROPIO / 3) * 4 + 8) throw new ErrorSimulador(400, "Fichero vacío o de más de 7 MB.");
+      if (!b64) throw new ErrorSimulador(400, "El fichero está vacío.");
+      if (b64.length > Math.ceil(MAX_FICHERO_PROPIO / 3) * 4 + 8) throw new ErrorSimulador(400, "El fichero pasa de 7 MB. Elige una foto más pequeña o reduce el PDF.");
       const cuerpo = Buffer.from(b64, "base64");
-      if (!cuerpo.length || cuerpo.length > MAX_FICHERO_PROPIO) throw new ErrorSimulador(400, "Fichero vacío o de más de 7 MB.");
+      if (!cuerpo.length) throw new ErrorSimulador(400, "El fichero está vacío.");
+      if (cuerpo.length > MAX_FICHERO_PROPIO) throw new ErrorSimulador(400, "El fichero pasa de 7 MB. Elige una foto más pequeña o reduce el PDF.");
+      if (esHeic(cuerpo)) throw new ErrorSimulador(400, MENSAJE_HEIC);
       const t = tipoDeContenido(cuerpo);
-      if (!t) throw new ErrorSimulador(400, "Solo fotos JPEG o PNG, o documentos PDF.");
+      if (!t) throw new ErrorSimulador(400, "Ese tipo de fichero no se admite: solo fotos JPEG o PNG, o documentos PDF.");
       return { tipo: "propio", cuerpo, contentType: t.tipo, ext: t.ext, texto: m.texto ? String(m.texto).slice(0, 500) : undefined };
     }
     if (m?.tipo === "fichero" && typeof m.fichero === "string" && m.fichero in FICHEROS) {
@@ -206,7 +235,7 @@ async function aPayload(m: MensajeSimulado, de: string, sid: string): Promise<Re
   } else if (m.tipo === "propio") {
     p.NumMedia = "1";
     p.MediaContentType0 = m.contentType;
-    p.MediaUrl0 = await subirContenido(m.cuerpo, m.contentType, m.ext);
+    p.MediaUrl0 = await subirContenido(await sinMetadatos(m.cuerpo, m.ext as "jpg" | "png" | "pdf"), m.contentType, m.ext);
     if (m.texto) p.Body = m.texto;
   } else {
     p.NumMedia = "1";

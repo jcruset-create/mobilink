@@ -94,7 +94,7 @@ export function paginaSimulador(): string {
 
   <h2>Tu foto o documento</h2>
   <div class="caja">
-    <label for="propio">Haz una foto o elige una (JPEG o PNG) o un PDF, de hasta 7 MB. Solo datos ficticios: nada con personas, matrículas o documentos reales.</label>
+    <label for="propio">Haz una foto o elige una (JPEG o PNG) o un PDF, de hasta 7 MB. Solo datos ficticios: nada con personas, matrículas o documentos reales. A las fotos se les quita la ubicación y el resto de metadatos antes de enviarlas.</label>
     <input id="propio" type="file" accept="image/jpeg,image/png,application/pdf">
     <input id="propioTexto" placeholder="Texto que acompaña (opcional)">
     <button class="verde" data-p="propio">Enviar mi foto o PDF</button>
@@ -194,7 +194,9 @@ export function paginaSimulador(): string {
       case "propio":
         var f = $("propio").files && $("propio").files[0];
         if (!f) throw new Error("Elige antes una foto o un PDF.");
-        if (f.size > 7 * 1024 * 1024) throw new Error("El fichero pasa de 7 MB.");
+        if (/hei[cf]$/i.test(f.type) || /\.hei[cf]$/i.test(f.name)) throw new Error("La foto está en formato HEIC y no se admite. Al tocar el botón, elige «Fototeca» o «Hacer foto» (Safari la convierte a JPEG; desde «Seleccionar archivo» no) o pon Ajustes › Cámara › Formatos › «Más compatible».");
+        if (!f.size) throw new Error("El fichero está vacío.");
+        if (f.size > 7 * 1024 * 1024) throw new Error("El fichero pasa de 7 MB (" + (f.size / 1048576).toFixed(1) + " MB). Elige una foto más pequeña o reduce el PDF.");
         return new Promise(function (ok, ko) {
           var lector = new FileReader();
           lector.onload = function () { ok({ mensajes: [{ tipo: "propio", datos: String(lector.result), texto: $("propioTexto").value.trim() || undefined }] }); };
