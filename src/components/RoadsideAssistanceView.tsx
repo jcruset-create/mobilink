@@ -49,7 +49,9 @@ import {
   fetchKnownPlaces,
   updateKnownPlace,
   deleteKnownPlace,
+  fetchAsistenciasContexto,
 } from "../modules/roadsideAssistanceApi";
+import { avisoTaller } from "../modules/tallerAsistencia";
 
 import type { Tech } from "../modules/workshopTypes";
 import { API_BASE } from "../modules/workshopApi";
@@ -94,6 +96,11 @@ import { FUERA_UE, PAISES_MATRICULA } from "../modules/matriculaEs";
 import { filtrar as filtrarAsistencias, hayCriterios, operariosDe, SIN_OPERARIO } from "../modules/roadsideFiltro";
 import SubcontratacionExterna from "./SubcontratacionExterna";
 import TimelineAsistencia from "./TimelineAsistencia";
+import DatosConductor from "./driver/DatosConductor";
+import VinculosTyreControl from "./tyrecontrol/VinculosTyreControl";
+import RuedasTyreControl from "./tyrecontrol/RuedasTyreControl";
+import EnlaceRuedasValidar from "./tyrecontrol/EnlaceRuedasValidar";
+import { DRIVER_UI } from "../modules/driver/activo";
 import MovimientosFurgonetaModal from "./MovimientosFurgonetaModal";
 import KilometrosDelRastro from "./KilometrosDelRastro";
 import ExpedienteAdministrativo from "./ExpedienteAdministrativo";
@@ -787,6 +794,17 @@ export default function RoadsideAssistanceView({
   const [backofficeAssistance, setBackofficeAssistance] = useState<RoadsideAssistance | null>(null);
   // Movimientos y paradas de la furgoneta (mapa + línea de tiempo).
   const [movimientosDe, setMovimientosDe] = useState<RoadsideAssistance | null>(null);
+  // Mobilink Driver: pedir datos al conductor desde la tarjeta activa.
+  const [conductorDe, setConductorDe] = useState<RoadsideAssistance | null>(null);
+  /** Nombres de los talleres, para la etiqueta y el aviso de taller de cada tarjeta. */
+  const [nombresTaller, setNombresTaller] = useState<Record<number, string>>({});
+  useEffect(() => {
+    let vivo = true;
+    fetchAsistenciasContexto()
+      .then((c) => { if (vivo) setNombresTaller(Object.fromEntries(c.talleres.map((t) => [t.id, t.nombre]))); })
+      .catch(() => { /* sin nombres: se enseña el número del taller */ });
+    return () => { vivo = false; };
+  }, []);
   const [showNewBackoffice, setShowNewBackoffice] = useState(false);
   const [knownPlaces, setKnownPlaces] = useState<KnownPlace[]>([]);
   const [showPlacesManager, setShowPlacesManager] = useState(false);
@@ -1701,6 +1719,8 @@ export default function RoadsideAssistanceView({
           >
             <AlertTriangle className="h-4 w-4 shrink-0" /> Bandeja
           </a>
+          {/* F2-5: solo con la llave de validación y para validadores de neumáticos. */}
+          <EnlaceRuedasValidar className="flex items-center gap-2.5 rounded-lg px-3 py-2 font-medium text-slate-300 hover:bg-slate-800" />
           <a
             href="/asistencias/calidad"
             className="flex items-center gap-2.5 rounded-lg px-3 py-2 font-medium text-slate-300 hover:bg-slate-800"
@@ -2671,6 +2691,25 @@ export default function RoadsideAssistanceView({
                             </a>
                           </div>
                         )}
+                        {/* Taller de la asistencia y su aviso (assist/tallerAutomatico.ts),
+                           * en su propia línea: en la de la matrícula la empujaba y la cortaba. */}
+                        {(() => {
+                          const av = avisoTaller(assistance, nombresTaller);
+                          if (!av) return null;
+                          return (
+                            <div className="mt-1.5">
+                              <span
+                                title={av.detalle}
+                                className={`inline-flex rounded-md px-2 py-0.5 text-[11px] font-black uppercase tracking-wide ${av.aviso
+                                  ? "border border-amber-400/60 bg-amber-500/20 text-amber-100"
+                                  : "border border-slate-500/50 bg-slate-700/40 text-slate-200"}`}
+                              >
+                                {av.texto}
+                              </span>
+                              {av.aviso && <div className="mt-1 text-xs text-amber-200/90">{av.detalle}</div>}
+                            </div>
+                          );
+                        })()}
                         <div className="mt-1 truncate text-sm font-semibold text-slate-400">
                           {assistance.customerName || "Cliente sin nombre"}
                         </div>
@@ -3057,6 +3096,15 @@ export default function RoadsideAssistanceView({
                         <FileText className="h-4 w-4" />
                         Informe PDF
                       </button>
+
+                      {DRIVER_UI && <button
+                        type="button"
+                        onClick={() => setConductorDe(assistance)}
+                        title="Pedir al conductor ubicación, matrícula, fotos… por un enlace (Mobilink Driver)"
+                        className="inline-flex items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm font-bold text-amber-200 hover:bg-amber-500/20"
+                      >
+                        📲 Datos del conductor
+                      </button>}
 
                       {assistance.webfleetVehicleId && (
                         <button
@@ -4022,6 +4070,18 @@ export default function RoadsideAssistanceView({
                     />
                   </div>
                 )}
+                {/* F1-1: tractora y remolque con su empresa de TyreControl. No se pinta si la llave está apagada. */}
+                {editingAssistance && (editingAssistance.plate || editingAssistance.plateRemolque) && (
+                  <div className="md:col-span-2">
+                    <VinculosTyreControl assistanceId={editingAssistance.id} />
+                  </div>
+                )}
+                {/* F2-1: plano real de ruedas de los vehículos vinculados. Solo con TC_RUEDAS=1 (si no, la ruta da 404 y no se pinta). */}
+                {editingAssistance && (editingAssistance.plate || editingAssistance.plateRemolque) && (
+                  <div className="md:col-span-2">
+                    <RuedasTyreControl assistanceId={editingAssistance.id} />
+                  </div>
+                )}
 
                 {/* Las valoraciones de esta asistencia. Como la tarjeta de
                     TyreControl, no se pinta nada si no hay encuestas: hoy la
@@ -4058,6 +4118,14 @@ export default function RoadsideAssistanceView({
                 {editingAssistance && (
                   <div className="md:col-span-2">
                     <CorreoExpediente assistanceId={editingAssistance.id} />
+                  </div>
+                )}
+
+                {/* Mobilink Driver: lo que el conductor manda por su enlace,
+                    justo antes del historial donde queda anotado. */}
+                {DRIVER_UI && editingAssistance && (
+                  <div className="md:col-span-2">
+                    <DatosConductor sistema="assist" expedienteId={editingAssistance.id} />
                   </div>
                 )}
 
@@ -4406,6 +4474,18 @@ export default function RoadsideAssistanceView({
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {DRIVER_UI && conductorDe && (
+        <div className="fixed inset-0 z-[1100] flex items-start justify-center overflow-y-auto bg-black/60 p-4" onClick={() => setConductorDe(null)}>
+          <div className="w-full max-w-3xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-2 flex items-center justify-between text-slate-100">
+              <span className="font-black">Asistencia #{conductorDe.id}{conductorDe.customerName ? ` · ${conductorDe.customerName}` : ""}</span>
+              <button type="button" onClick={() => setConductorDe(null)} className="rounded-lg bg-slate-800 px-3 py-1.5 text-sm font-bold">Cerrar</button>
+            </div>
+            <DatosConductor sistema="assist" expedienteId={conductorDe.id} />
           </div>
         </div>
       )}

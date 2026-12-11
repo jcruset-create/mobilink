@@ -142,6 +142,16 @@ hay saldo acumulado que se pueda desincronizar.
   pago necesita monedas sueltas que no hay. Sacar un tubo cerrado no es abrirlo:
   se comprueba que existe, y no se rompe nada.
 
+  **Abrir a mano.** En «Stock de caja», cada moneda con cartuchos o bolsas
+  cerrados tiene un botón «Abrir cartucho» / «Abrir bolsa»
+  (`POST /sessions/:id/open-container`, `servicio.abrirEnvaseAMano`). Deja el
+  mismo asiento que la apertura automática (`CARTRIDGE_OPENED` / `BAG_OPENED`:
+  sale el envase, entran sus monedas sueltas) colgado de una operación
+  `ADJUSTMENT` de neto cero con concepto «Cartucho abierto a mano» o «Bolsa
+  abierta a mano», con su número y su auditoría. **No se puede anular**: un
+  envase roto no se vuelve a cerrar. Si se abrió por error y sigue entero, el
+  arqueo del cierre lo vuelve a precintar (`conciliarFormato`).
+
 ## 5. Integración ERP
 
 `server/cash/erp/`: interfaz `ICashErpConnector` (`getReceivables`,
@@ -387,12 +397,53 @@ no se corrige: se ignora.
 Los billetes que salen a pagar el pedido se componen con los **más grandes**
 que haya, que es lo contrario de dar un cambio: son justo los que sobran.
 
+### El banco no sirve bolsas
+
+El banco da **cartuchos y piezas sueltas**, nada más. La pantalla de cambio ya
+no tiene casilla de bolsas, y `tesoreria.exigirSinBolsas` rechaza con
+`ENTRADA_NO_VALIDA` cualquier pedido o recepción que traiga una, venga de
+donde venga. Las bolsas siguen existiendo en la caja para lo demás (traspasos,
+aperturas). Los pedidos antiguos que llevaban bolsa se ven igual que antes en
+su informe.
+
+### La hoja para el banco
+
+Un PDF que genera el servidor (`server/cash/hojaCambio.ts`) con la ropa del
+informe de cierre: banda azul con el logotipo, títulos de sección en gris,
+fotos del catálogo y el total en su recuadro. Antes era la pantalla impresa
+con `window.print()`, y salía el menú con los botones.
+
+- **Cabecera:** «Petición de cambio al banco», taller · caja · fecha, y una fila
+  con el número de pedido, la empresa, su CIF y quién lo pide.
+- **Entregamos al banco:** los billetes que salen de la caja, en rejilla.
+- **El banco nos da:** TODAS las piezas activas hasta el billete de 50 €, las
+  no pedidas a cero y en gris. Columnas pieza · cartuchos («1 de 25»; raya en
+  los billetes) · sueltas · piezas · importe. Las cuentas están en
+  `domain/hojaCambio.ts`, aparte y con sus pruebas.
+- **Firmas:** entregado por (taller), recibido por (banco) y el sello.
+
+Dos rutas: `GET /change-orders/:id/sheet.pdf` para un pedido ya confirmado, y
+`POST /sessions/:id/change-sheet.pdf` para imprimirla **antes** de sacar el
+dinero, con lo que hay en pantalla en el cuerpo (no guarda nada).
+
 ## 7 quater. Justificantes e informe de cierre
 
 El escáner del mostrador saca un PDF y ese PDF se cuelga del cobro o del pago
 (`cash_operation_documents`). Al cerrar, un solo fichero reúne el papeleo del
 día: portada con el cierre y el arqueo, listado de operaciones, y **los
 escaneados detrás**.
+
+**El cierre de Genes.** Cada jornada puede llevar el PDF del cierre de caja
+que saca Genes: un documento de jornada (`operation_id` NULL) con
+`clase = 'CIERRE_ERP'` (`supabase/migrations/cash_cierre_genes.sql`, también al
+arrancar). Se adjunta desde el Histórico, columna «Cierre Genes»
+(`POST /sessions/:id/erp-close`, solo PDF), **con la jornada cerrada**: Genes
+cierra después que nosotros y solo cuelga un papel. Uno vivo por jornada
+(índice único): subir otro anula el anterior con el motivo «Sustituido por otro
+cierre de Genes». No sale entre los justificantes: en el informe completo va
+entero **detrás del arqueo** (`intercalarCierreErp`), y si falta, en su sitio
+sale una página «Falta el cierre de Genes de este día». La hoja que se imprime
+sola al cerrar (`?justificantes=0`) no cambia.
 
 **Las anulaciones en el cierre.** Anular una operación la deja en `REVERSED` y
 asienta una reversión del mismo tipo, `CONFIRMED`, con el importe en positivo

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# /usr/local/bin/mobilink-access · herramientas de la pasarela en el VPS.
+#
+#   sudo mobilink-access diagnostico config
+#   sudo mobilink-access diagnostico tls reus-puerta-01
+#   sudo mobilink-access diagnostico latencia reus-puerta-01 20
+#   sudo mobilink-access diagnostico telefonos reus-puerta-01
+#   sudo mobilink-access diagnostico registro   (cadena del registro de operaciones)
+#   sudo mobilink-access fijar-certificado huella /etc/mobilink/certs/rut241-puerta01.pem
+#   sudo mobilink-access llamar GET /devices
+#   sudo mobilink-access listo [segundos]     (¿LISTO o sólo arrancado?)
+#
+# Carga la misma configuración que el servicio y ejecuta el script con el
+# usuario del servicio (sin privilegios), nunca como root.
+set -euo pipefail
+if [[ $EUID -ne 0 ]]; then echo "Ejecutar con sudo (para leer la configuración)" >&2; exit 1; fi
+APP=/opt/mobilink-access-server/actual
+herramienta="${1:-}"; shift || true
+if [[ "$herramienta" == "listo" ]]; then exec bash "$APP/deployment/listo.sh" "$@"; fi
+case "$herramienta" in
+  diagnostico|fijar-certificado) script="scripts/$herramienta.ts" ;;
+  llamar) script="scripts/llamar-pasarela.ts" ;;
+  *) echo "Uso: mobilink-access diagnostico|fijar-certificado|llamar|listo …" >&2; exit 2 ;;
+esac
+set -a
+# shellcheck disable=SC1091
+. /etc/mobilink-access/pasarela.env
+# shellcheck disable=SC1091
+. /etc/mobilink-access/secretos.env
+set +a
+# Para «llamar»: el primer secreto de firma y la dirección local.
+export PASARELA_SECRETO="${PASARELA_SECRETO:-${PASARELA_SECRETOS%%,*}}"
+export PASARELA_URL="${PASARELA_URL:-http://127.0.0.1:${PASARELA_PUERTO:-8787}}"
+cd "$APP"
+exec runuser -u mobilink-access -- "$APP/deployment/mobilink-node" "$script" "$@"

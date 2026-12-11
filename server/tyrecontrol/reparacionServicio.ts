@@ -51,6 +51,29 @@ export type PlanReparacion = {
   incidenciaId?: string | null;
 };
 
+/**
+ * Lo que la cola sabe del intento y el servicio no.
+ *
+ *  · `alCrearIncidencia`: se llama EN CUANTO existe la incidencia, antes del
+ *    RPC que la resuelve. Así, si el proceso muere entre una cosa y otra, el
+ *    siguiente intento conoce la incidencia y puede buscar la evidencia en vez
+ *    de abrir otra y reparar dos veces.
+ *  · `intentoPrevioIncierto`: un intento anterior murió a medias (la cola lo
+ *    rescató de PROCESSING). En el camino de taller no hay forma de saber si
+ *    aquel RPC llegó a ejecutarse, así que no se repite: va a una persona.
+ */
+export type OpcionesEjecucion = {
+  alCrearIncidencia?: (incidenciaId: string) => Promise<void>;
+  intentoPrevioIncierto?: boolean;
+  /**
+   * Fase 2 · unidad 6: el cliente con el que se ESCRIBE. La cola de ruedas
+   * pasa el del conector (`clienteEscrituraTc`), que antes comprueba la
+   * puerta de escritura (llave, entorno y lista blanca de empresas). Sin él,
+   * el de siempre.
+   */
+  clienteEscritura?: () => Promise<Awaited<ReturnType<typeof clienteTyreControl>>>;
+};
+
 export type Desenlace =
   | { estado: "COMPLETED"; operacionTcId: string | null; incidenciaId: string | null; camino: "en_sitio" | "taller" }
   | { estado: "CONFLICT"; motivo: string }
@@ -128,8 +151,8 @@ export async function buscarEvidencia(incidenciaId: string): Promise<string | nu
  * RLS de TC decide si puede — no se salta ningún permiso, solo no hay un RPC
  * para esto y la APK lo hace igual.
  */
-async function repararEnSitio(p: PlanReparacion, situacion: Situacion): Promise<Desenlace> {
-  const cliente = await clienteTyreControl();
+async function repararEnSitio(p: PlanReparacion, situacion: Situacion, o: OpcionesEjecucion = {}): Promise<Desenlace> {
+  const cliente = await (o.clienteEscritura ?? clienteTyreControl)();
   const accion = accionEnSitio(p.tipo);
   const problema = problemaEnSitio(p.tipo);
   if (!accion || !problema) {
@@ -161,6 +184,16 @@ async function repararEnSitio(p: PlanReparacion, situacion: Situacion): Promise<
                motivo: `No se pudo abrir la incidencia en TyreControl: ${error?.message ?? "sin respuesta"}` };
     }
     incidenciaId = String(data.id);
+    if (o.alCrearIncidencia) {
+      try {
+        await o.alCrearIncidencia(incidenciaId);
+      } catch (e: unknown) {
+        // Sin poder apuntarla, seguir sería arriesgarse a una segunda
+        // incidencia si algo falla después. Se para y lo mira una persona.
+        return { estado: "MANUAL_REVIEW", incidenciaId,
+                 motivo: `Se abrió la incidencia pero no se pudo anotar (${(e as Error)?.message ?? e}).` };
+      }
+    }
   }
 
   const { data: prob, error: errProb } = await cliente.from("tc_incidencia_problemas")
@@ -198,8 +231,15 @@ async function repararEnSitio(p: PlanReparacion, situacion: Situacion): Promise<
 }
 
 /** Camino de taller: el neumático ya está desmontado. Acepta coste y proveedor. */
-async function repararEnTaller(p: PlanReparacion, neumaticoId: string): Promise<Desenlace> {
-  const cliente = await clienteTyreControl();
+async function repararEnTaller(p: PlanReparacion, neumaticoId: string, o: OpcionesEjecucion = {}): Promise<Desenlace> {
+  if (o.intentoPrevioIncierto) {
+    return {
+      estado: "MANUAL_REVIEW", incidenciaId: null,
+      motivo: "Un intento anterior se interrumpió y en taller no hay forma de saber si llegó a " +
+              "registrarse. Compruébalo en la ficha del neumático antes de reintentar.",
+    };
+  }
+  const cliente = await (o.clienteEscritura ?? clienteTyreControl)();
   const { data, error } = await cliente.rpc("tc_registrar_reparacion", {
     p_neumatico: neumaticoId,
     p_tipo_reparacion: p.tipo,
@@ -246,7 +286,7 @@ async function repararEnTaller(p: PlanReparacion, neumaticoId: string): Promise<
 /**
  * Ejecuta la reparación, eligiendo el camino por el estado REAL del neumático.
  */
-export async function ejecutarReparacion(p: PlanReparacion): Promise<Desenlace> {
+export async function ejecutarReparacion(p: PlanReparacion, o: OpcionesEjecucion = {}): Promise<Desenlace> {
   // 1 · Estado actual de TyreControl.
   let situacion: Situacion | null = null;
   if (p.posicionCodigo) {
@@ -286,7 +326,7 @@ export async function ejecutarReparacion(p: PlanReparacion): Promise<Desenlace> 
         motivo: `«${p.tipo}» exige desmontar la rueda, y eso todavía no se sincroniza.`,
       };
     }
-    return repararEnSitio(p, situacion!);
+    return repararEnSitio(p, situacion!, o);
   }
 
   const neumaticoId = p.neumaticoId ?? situacion?.neumaticoId ?? null;
@@ -294,5 +334,5 @@ export async function ejecutarReparacion(p: PlanReparacion): Promise<Desenlace> 
     return { estado: "FAILED", codigo: "tc_tyre_not_found",
              motivo: "No se ha podido identificar el neumático que se reparó." };
   }
-  return repararEnTaller(p, neumaticoId);
+  return repararEnTaller(p, neumaticoId, o);
 }

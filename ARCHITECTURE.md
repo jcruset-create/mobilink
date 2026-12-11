@@ -596,3 +596,40 @@ Decisiones fijadas con pruebas:
   activables / SENSITIVE bloqueadas), registradas y saneadas. Interruptor
   global `SELF_STORAGE_AI_ASSISTANT_ENABLED` y activación por empresa.
   Detalle en `docs/AI_ASSISTANT.md`.
+
+## 17. Mobilink Driver: el conductor rellena, la central decide
+
+`server/driver/` (tablas `driver_*`), portal público en `/conductor`
+(`src/pages/DriverPortalPage.tsx`) y bloque «Datos del conductor» en las dos
+fichas (`src/components/driver/DatosConductor.tsx`). Detalle completo en
+`docs/mobilink-driver.md`.
+
+Módulo **transversal**: trabaja con Assist (`roadside_assistances`) y con
+Central Pro (`connect_assistances`) por adaptadores (`driver/adaptadores.ts`,
+mismo patrón que `dispatch/fuentes.ts`), sin unificar tablas ni máquinas de
+estado. La solicitud apunta al expediente con (`sistema`, `expedienteId`) y
+copia el tenant —taller o centro de control— del propio expediente.
+
+Reglas que vigilan las pruebas (`driver/aislamiento.http.integration.test.ts`):
+
+- **Credencial propia.** No se reutiliza el `trackingToken`: el enlace lleva un
+  token de 256 bits que va en el fragmento (`#`) y en la cabecera
+  `x-driver-token`; en la base solo su SHA-256. Caduca, se revoca, y
+  «reenviar» lo cambia.
+- **Ámbito desde la sesión.** Assist: taller de `assist_panel_users`; Central:
+  `controlCenterId` del usuario Connect. El ámbito va en el WHERE del adaptador
+  y, además, en el de la solicitud. Fuera de ámbito es 404.
+- **El público no ve el expediente.** Solo los campos pedidos, la referencia,
+  quién firma y las matrículas a confirmar. Nunca costes, notas ni cliente.
+- **Nada se pisa solo.** Lo que manda el conductor se guarda aparte; la central
+  decide campo a campo. Una discrepancia exige decisión explícita, y si el
+  expediente cambió mientras se revisaba, 409.
+- **Apagado por defecto.** Sin `DRIVER_ACTIVO=1` no se monta ninguna ruta ni
+  se crean las tablas; sin `VITE_DRIVER_ACTIVO=1` el panel no pinta nada ni hace
+  peticiones. Encendido, cada taller (`DRIVER_ASSIST_TALLERES`) y cada central
+  (`settings.mobilinkDriver.activo`) se activa aparte.
+- **Envío simulado por defecto** (`DRIVER_ENVIO_REAL=1` y, además, el canal:
+  `DRIVER_CANAL_SMS` / `DRIVER_CANAL_WHATSAPP`). No usa la sesión global de
+  captura de WhatsApp.
+- **Fotos privadas y sin EXIF**: se reprocesan con `sharp` y se sirven por el
+  servidor con la guarda del operador.

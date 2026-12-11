@@ -9,6 +9,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, RefreshCw, Store, Plus, User, Building2, ShieldCheck } from "lucide-react";
 import { API_BASE, getAdminHeaders } from "../modules/workshopApi";
+import AsistenciasSinTaller from "../components/assist/AsistenciasSinTaller";
+import { useValidacionRuedas } from "../components/tyrecontrol/useValidacionRuedas";
 
 type Taller = {
   id: number;
@@ -31,6 +33,8 @@ type PanelUser = {
   esSuperadmin: boolean;
   esAdmin: boolean;
   tallerId: number | null;
+  /** F2-5: permiso «validador de neumáticos» (assist_panel_users). */
+  validadorNeumaticos?: boolean;
 };
 
 export default function TalleresPage() {
@@ -42,6 +46,9 @@ export default function TalleresPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  // F2-5: la casilla de validador solo con la llave de validación y para administradores.
+  const validacion = useValidacionRuedas();
+  const asignaValidador = validacion?.puedeAsignarValidador === true;
 
   // Formulario de nuevo taller
   const [nuevoNombre, setNuevoNombre] = useState("");
@@ -133,16 +140,25 @@ export default function TalleresPage() {
     } catch { void load(); } finally { setBusy(null); }
   }
 
-  async function actualizarPanelUser(u: PanelUser, cambios: { tallerId?: number | null; esAdmin?: boolean }) {
+  async function actualizarPanelUser(u: PanelUser, cambios: { tallerId?: number | null; esAdmin?: boolean; validadorNeumaticos?: boolean }) {
     setBusy(`pu${u.userId}`);
     const nuevo = { ...u, ...cambios };
     setPanelUsers((prev) => prev.map((x) => (x.userId === u.userId ? nuevo : x)));
     try {
-      await apiFetch(`${API_BASE}/api/assist-panel-users/${encodeURIComponent(u.userId)}`, {
+      const res = await apiFetch(`${API_BASE}/api/assist-panel-users/${encodeURIComponent(u.userId)}`, {
         method: "PATCH",
         headers: getAdminHeaders({ "Content-Type": "application/json" }) as HeadersInit,
-        body: JSON.stringify({ tallerId: nuevo.tallerId, esAdmin: nuevo.esAdmin }),
+        // El permiso de validador solo viaja cuando se cambia: quien no lo manda no lo toca.
+        body: JSON.stringify({
+          tallerId: nuevo.tallerId, esAdmin: nuevo.esAdmin,
+          ...("validadorNeumaticos" in cambios ? { validadorNeumaticos: cambios.validadorNeumaticos } : {}),
+        }),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        setError(data?.error || "No se ha podido guardar el usuario");
+        void load();
+      }
     } catch { void load(); } finally { setBusy(null); }
   }
 
@@ -349,7 +365,7 @@ export default function TalleresPage() {
                     {u.esSuperadmin ? "Superadmin (ve todo siempre)" : u.esAdmin ? "Admin de asistencias" : u.tallerId ? tallerName(u.tallerId) : "Sin taller (no ve asistencias)"}
                   </div>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   {!u.esSuperadmin && (
                     <label className="flex items-center gap-1.5 text-xs text-slate-400">
                       <input
@@ -360,6 +376,18 @@ export default function TalleresPage() {
                         className="h-4 w-4 accent-emerald-500"
                       />
                       Admin
+                    </label>
+                  )}
+                  {asignaValidador && (
+                    <label className="flex items-center gap-1.5 whitespace-nowrap text-xs text-slate-400" title="Puede validar en la oficina las operaciones de neumáticos de TyreControl">
+                      <input
+                        type="checkbox"
+                        checked={u.validadorNeumaticos === true}
+                        disabled={busy === `pu${u.userId}`}
+                        onChange={(e) => void actualizarPanelUser(u, { validadorNeumaticos: e.target.checked })}
+                        className="h-4 w-4 accent-cyan-500"
+                      />
+                      Validador de neumáticos
                     </label>
                   )}
                   {!u.esSuperadmin && !u.esAdmin && (
@@ -380,6 +408,9 @@ export default function TalleresPage() {
             ))}
           </div>
         </section>
+
+        {/* Solo administradores: el componente se oculta solo si el servidor dice 403. */}
+        <AsistenciasSinTaller />
       </main>
     </div>
   );

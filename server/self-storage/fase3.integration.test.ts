@@ -264,6 +264,8 @@ describe.skipIf(!RUN)("Self Storage · fase 3 (accesos) contra PostgreSQL", () =
           name: "RUT241 simulado",
           connectionType: "mock",
           simulation: { online: true },
+          // En producción: los clientes abren (en laboratorio sólo el personal).
+          stage: "production",
           outputs: [1, 2, 3, 4].map((o) => ({ outputNumber: o, name: `Salida ${o}` })),
         },
       }),

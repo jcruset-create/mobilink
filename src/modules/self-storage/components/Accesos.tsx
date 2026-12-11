@@ -17,10 +17,11 @@ const enlaceTemporal = (token: string) => `${window.location.origin}/trasteros/a
 function ChipResultado({ e }: { e: EventoAcceso }) {
   if (e.decision === "denied") return <Pill className="bg-rose-500/20 text-rose-300">Denegado</Pill>;
   const c = {
-    succeeded: ["Abierta", "bg-emerald-500/20 text-emerald-300"],
+    // El equipo confirmó la activación; sin sensor no se sabe si la puerta se movió.
+    succeeded: ["Orden enviada", "bg-emerald-500/20 text-emerald-300"],
     pending: ["Enviando…", "bg-amber-500/20 text-amber-300"],
     failed: ["Fallo del equipo", "bg-rose-500/20 text-rose-300"],
-    timeout: ["Sin respuesta", "bg-rose-500/20 text-rose-300"],
+    timeout: ["Sin confirmar", "bg-rose-500/20 text-rose-300"],
     not_attempted: ["No ejecutada", "bg-slate-600/40 text-slate-300"],
   }[e.executionStatus] ?? [e.executionStatus, "bg-slate-600/40 text-slate-300"];
   return <Pill className={c[1]}>{c[0]}</Pill>;

@@ -7,6 +7,7 @@ import fs from "fs";
 import crypto from "crypto";
 import multer from "multer";
 import PDFDocument from "pdfkit";
+import { dibujarMovimientos, movimientosDeViajes, type LugarConocido } from "./webfleet/movimientos.ts";
 import sharp from "sharp";
 import nodemailer from "nodemailer";
 import { fileURLToPath } from "url";
@@ -25,6 +26,8 @@ import {
   telefonoDeTecnicoParaCliente,
 } from "./core/telefonoEmpresa.ts";
 import { fallaAlFirmar, firmarEnFilas, firmarUrls } from "./core/fotosFirmadas.ts";
+import { tallerAlCrear } from "./assist/tallerAlCrear.ts";
+import { initTallerAutomatico } from "./assist/tallerAutomatico.ts";
 import { descargarMedioTwilio, rescatarMedioDeTwilio } from "./core/medioTwilio.ts";
 import { elegirPosicion, horaWebfleet, type PosicionElegida } from "./core/posicionDoble.ts";
 import { crearCacheEta, ESTADOS_ETA_ESTIMADA, type EtaEstimada } from "./core/etaEstimada.ts";
@@ -47,6 +50,8 @@ import {
   ErrorNeumaticos, limpiarNeumaticos, resumenPosiciones, textoNeumaticos, type NeumaticosTrabajo,
 } from "./otf/neumaticosTc.ts";
 import { catalogoTc, montarTrabajoEnTc, planoTc, vehiculoParaOtf } from "./otf/neumaticosTcServicio.ts";
+import { alcanceDePanel, clienteDeOtf, resolverEnContexto } from "./tyrecontrol/contextoVehiculo.ts";
+import { sinDatosTyreControl } from "./tyrecontrol/publico.ts";
 import { sustitucionPorFoto } from "./otf/matriculaFoto.ts";
 import { decodificarPolyline, reducirPuntos, type Punto } from "./rutaMapa.ts";
 import { enlaceCaducado, fasesParaInforme, hitosDeOtf, textoCorreoSalida, ventanaDeOtf } from "./otf/seguimiento.ts";
@@ -130,6 +135,7 @@ import { rasterizarPdf } from "./tyrecontrol/ficha-tecnica/pdfRasterizer.ts";
 import { claveDePin, clavesPosibles, LONGITUD_MINIMA_PIN } from "./tyrecontrol/pinApk.ts";
 import { cotejarPlano, generarPosiciones } from "./tyrecontrol/posicionesDesdeConfig.ts";
 import { initConnect, mountConnect, startConnectWorker } from "./connect/index.ts";
+import { initDriver, montarDriver, moduloEncendido as driverEncendido, urlPublicaDriver } from "./driver/index.ts";
 import { createDispatchRouter, initDispatch, startDispatchWorker } from "./dispatch/index.ts";
 import { createRecepcionVehiculosRouter } from "./recepcionVehiculos/router.ts";
 import { decidirConCuentaExistente, type DuenoDeCuenta } from "./core/altaUsuario.ts";
@@ -144,9 +150,13 @@ import {
 } from "./documentos/servicio.ts";
 import { tipoDesdeKindAssist as tipoDocumentoDesdeKind } from "./documentos/tipos.ts";
 import { normalizarMatricula as normalizarMatriculaTc } from "./tyrecontrol/matricula.ts";
-import { INSTRUCCION_PAIS, paisLeidoValido, paisParaGuardar } from "./matriculaPais.ts";
+import { paisLeidoValido, paisParaGuardar } from "./matriculaPais.ts";
+import {
+  aplicarMatriculaDeFoto, detectarMatriculaConDudas, detectarMatriculaYPais, detectPlateFromImage, leerMatriculasDeFoto,
+} from "./assist/matriculaFoto.ts";
 import { horaCapturaValida, horaDeLaFirma } from "./horaCaptura.ts";
 import { hitosDeAsistencia, lineaDeTiempo, resumenMovimientos, ventanaDeAsistencia } from "./assist/movimientos.ts";
+import { routerAsistenciasSinTaller } from "./assist/asistenciasSinTaller.ts";
 import {
   detalleParaExcel, estadisticas as calcularEstadisticas, fichaCliente, filtrar as filtrarEstadisticas,
   nombreCliente, opcionesFiltros, porMes, type FilaEstadistica, type Filtros as FiltrosEstadistica,
@@ -160,6 +170,21 @@ import {
   type WebfleetCreds,
 } from "./tyrecontrol/webfleetCredenciales.ts";
 import { createTyreControlRouter } from "./tyrecontrol/router.ts";
+import { createVinculosRouter } from "./tyrecontrol/routerVinculos.ts";
+import { createHistorialAsistenciasRouter } from "./tyrecontrol/routerHistorialAsistencias.ts";
+import { historialAsistenciasEncendido, initHistorialAsistencias, usuarioConPanelTc } from "./tyrecontrol/historialAsistencias.ts";
+import { apagarVinculos, arrancarColaVinculos, initVinculos, vinculoEmpresaEncendido } from "./tyrecontrol/vinculoEmpresa.ts";
+import { almacenSupabase as almacenEvidenciasTc, asegurarBucketUnaVez, evidenciasEncendidas, initEvidencias } from "./tyrecontrol/evidenciasTc.ts";
+import { asignarValidadorNeumaticos, initPermisosRuedas } from "./tyrecontrol/permisosRuedas.ts";
+import { createEvidenciasRouter } from "./tyrecontrol/routerEvidencias.ts";
+import { initRuedas } from "./tyrecontrol/operacionesRuedas/esquema.ts";
+import { montarOperacionesRuedas } from "./tyrecontrol/operacionesRuedas/router.ts";
+import { montarPlanoRuedas } from "./tyrecontrol/routerRuedas.ts";
+import { montarHojaRuedas } from "./tyrecontrol/operacionesRuedas/hoja.ts";
+import { initColaRuedas } from "./tyrecontrol/operacionesRuedas/esquemaCola.ts";
+import { arrancarColaRuedas } from "./tyrecontrol/operacionesRuedas/cola.ts";
+import { montarValidacionRuedas, validacionEncendida } from "./tyrecontrol/operacionesRuedas/routerValidacion.ts";
+import { initPoliticaFacturacion } from "./tyrecontrol/operacionesRuedas/facturacionTc.ts";
 import { createConciliacionRouter } from "./tyrecontrol/conciliacion/router.ts";
 import { createPresenciaRouter } from "./tyrecontrol/presencia/router.ts";
 import { createSateliteRouter } from "./tyrecontrol/satelite/router.ts";
@@ -181,7 +206,6 @@ import { startLecturasAparato } from "./tyrecontrol/lecturasAparato/worker.ts";
 import { initMapeoEmpresas } from "./tyrecontrol/empresas.ts";
 import { initTyreControlAssist } from "./tyrecontrol/schema.ts";
 import { cicloReparaciones } from "./tyrecontrol/outbox.ts";
-import { resolverVehiculo as resolverVehiculoTc } from "./tyrecontrol/vehiculos.ts";
 import { estadoDeVehiculo as estadoVehiculoTc } from "./tyrecontrol/estadoVehiculo.ts";
 import {
   initCorreo,
@@ -1054,6 +1078,11 @@ function normalizeRoadsideAssistanceRow(row: any) {
     fotosMiniaturas: Array.isArray(row.fotosMiniaturas) ? row.fotosMiniaturas : [],
     plateRemolque: row.plateRemolque ?? null,
     paisMatricula: row.paisMatricula ?? null,
+    // Taller de la asistencia y de dónde sale (assist/tallerAutomatico.ts).
+    tallerId: row.tallerId != null ? Number(row.tallerId) : null,
+    tallerOrigen: row.tallerOrigen ?? null,
+    tallerRevisar: row.tallerRevisar ?? null,
+    tallerRevisarDetalle: row.tallerRevisarDetalle ?? null,
     esRemolque: row.esRemolque === true || row.esRemolque === "true",
     origen: row.origen === "central" ? "central" : "taller",
     tipo: row.tipo === TIPO_SALIDA ? TIPO_SALIDA : "asistencia",
@@ -1851,29 +1880,6 @@ async function getWebfleetTracks(objectno: string, fromMs: number, toMs: number)
 }
 
 // Paradas = huecos entre el fin de un viaje y el inicio del siguiente (umbral en segundos)
-type VehicleStop = { n: number; lat: number; lng: number; place: string; arrival: number; departure: number; durationSec: number };
-function computeStops(trips: WebfleetTrip[], minSec: number): VehicleStop[] {
-  const stops: VehicleStop[] = [];
-  let n = 0;
-  for (let i = 0; i < trips.length - 1; i++) {
-    const endMs = new Date(trips[i].end_time).getTime();
-    const nextStartMs = new Date(trips[i + 1].start_time).getTime();
-    const gap = Math.round((nextStartMs - endMs) / 1000);
-    if (gap >= minSec) {
-      n++;
-      stops.push({
-        n,
-        lat: Number(trips[i].end_latitude) / 1_000_000,
-        lng: Number(trips[i].end_longitude) / 1_000_000,
-        place: trips[i].end_postext || "Parada",
-        arrival: endMs,
-        departure: nextStartMs,
-        durationSec: gap,
-      });
-    }
-  }
-  return stops;
-}
 
 function fmtDuration(sec: number): string {
   const m = Math.round(sec / 60);
@@ -6477,6 +6483,19 @@ app.patch("/api/assist-talleres/:id", requireSupervisorRole, async (req, res) =>
 });
 
 // Asignar (o quitar) el taller de un técnico
+// Revisión y asignación manual de asistencias sin taller (solo administradores).
+// No asigna nada sola: ver server/assist/asistenciasSinTaller.ts.
+app.use(routerAsistenciasSinTaller({
+  db,
+  requireAdmin: requireAdminRole,
+  quien: async (req) => {
+    const u = await getAssistPanelUser(req);
+    if (u) return { userId: u.userId, nombre: u.username, via: "sesion" };
+    return { userId: null, nombre: null, via: `rol ${(await getRoleFromRequestAsync(req)) ?? "?"}` };
+  },
+  empresaId: () => process.env.DEFAULT_EMPRESA_ID || "00000000-0000-4000-a000-000000000001",
+}));
+
 app.patch("/api/assist-talleres/tech/:name", requireSupervisorRole, async (req, res) => {
   try {
     const name = String(req.params.name);
@@ -6495,13 +6514,30 @@ app.patch("/api/assist-talleres/tech/:name", requireSupervisorRole, async (req, 
 
 // Usuarios del panel web (hub) → taller. Superadmins siempre ven todo; aquí se
 // asigna el taller fijo del resto y se marca quién es admin de asistencias.
-app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
+// Solo administradores del panel: superadmin o admin de asistencias (con
+// usuario identificado) o, con el token clásico, el rol admin. Un supervisor
+// con taller fijo no ve la lista de usuarios ni puede cambiar permisos (ni los
+// suyos): si no, podría hacerse admin a sí mismo.
+async function esAdminDeUsuariosPanel(req: express.Request): Promise<boolean> {
+  const u = await getAssistPanelUser(req).catch(() => null);
+  if (u) return u.esAdmin === true;
+  return (await getRoleFromRequestAsync(req)) === "admin";
+}
+const requireAdminUsuariosPanel: express.RequestHandler = (req, res, next) => {
+  esAdminDeUsuariosPanel(req)
+    .then((ok) => (ok ? next() : res.status(403).json({ error: "Solo administradores del panel" })))
+    .catch(next);
+};
+
+app.get("/api/assist-panel-users", requireSupervisorRole, requireAdminUsuariosPanel, async (_req, res) => {
   try {
     const r = await db.query(`
       SELECT u.id AS "userId", u.username, u.nombre, u.es_superadmin AS "esSuperadmin",
-             p."tallerId", COALESCE(p."esAdmin", false) AS "esAdmin"
+             p."tallerId", COALESCE(p."esAdmin", false) AS "esAdmin",
+             -- F2-2: por JSON para no fallar en bases sin la columna todavía.
+             COALESCE((to_jsonb(p)->>'validadorNeumaticos')::boolean, false) AS "validadorNeumaticos"
       FROM app_usuarios u
-      LEFT JOIN assist_panel_users p ON p."userId" = u.id
+      LEFT JOIN assist_panel_users p ON p."userId" = u.id::text
       WHERE u.activo = true
       ORDER BY u.nombre ASC NULLS LAST, u.username ASC
     `);
@@ -6513,6 +6549,7 @@ app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
         esSuperadmin: x.esSuperadmin === true,
         esAdmin: x.esAdmin === true,
         tallerId: x.tallerId != null ? Number(x.tallerId) : null,
+        validadorNeumaticos: x.validadorNeumaticos === true,
       })),
     });
   } catch (error) {
@@ -6522,11 +6559,26 @@ app.get("/api/assist-panel-users", requireSupervisorRole, async (_req, res) => {
 });
 
 // Asignar taller / marcar admin a un usuario del panel (upsert)
-app.patch("/api/assist-panel-users/:userId", requireSupervisorRole, async (req, res) => {
+app.patch("/api/assist-panel-users/:userId", requireSupervisorRole, requireAdminUsuariosPanel, async (req, res) => {
   try {
     const userId = String(req.params.userId);
     const tallerId = req.body?.tallerId != null ? Number(req.body.tallerId) : null;
     const esAdmin = req.body?.esAdmin === true;
+    /*
+     * F2-2 · Permiso «validador de neumáticos» (tyrecontrol/permisosRuedas.ts).
+     * Solo si viene en la petición y con la llave del vínculo encendida: quien
+     * no lo manda no lo cambia, y sin llave la columna puede no existir.
+     */
+    const validadorNeumaticos = typeof req.body?.validadorNeumaticos === "boolean" && vinculoEmpresaEncendido()
+      ? req.body.validadorNeumaticos as boolean : undefined;
+    let quienValida: Awaited<ReturnType<typeof getAssistPanelUser>> = null;
+    if (validadorNeumaticos !== undefined) {
+      // Conceder un permiso de validación es cosa de administradores, no de
+      // cualquier supervisor.
+      quienValida = await getAssistPanelUser(req).catch(() => null);
+      const puede = quienValida ? quienValida.esAdmin : (await getRoleFromRequestAsync(req)) === "admin";
+      if (!puede) return res.status(403).json({ error: "Solo un administrador puede asignar el permiso de validador" });
+    }
     // Resolver username para dejarlo legible en la tabla de mapeo.
     const u = await db.query(`SELECT username FROM app_usuarios WHERE id = $1`, [userId]);
     if (!u.rows.length) return res.status(404).json({ error: "Usuario no encontrado" });
@@ -6540,7 +6592,11 @@ app.patch("/api/assist-panel-users/:userId", requireSupervisorRole, async (req, 
              "updatedAtMs" = EXCLUDED."updatedAtMs"`,
       [userId, u.rows[0].username ?? null, tallerId, esAdmin, Date.now()]
     );
-    res.json({ ok: true, userId, tallerId, esAdmin });
+    if (validadorNeumaticos !== undefined) {
+      await asignarValidadorNeumaticos(userId, validadorNeumaticos,
+        { nombre: quienValida?.username ?? "token del panel", userId: quienValida?.userId ?? null });
+    }
+    res.json({ ok: true, userId, tallerId, esAdmin, ...(validadorNeumaticos !== undefined ? { validadorNeumaticos } : {}) });
   } catch (error) {
     console.error("PATCH /api/assist-panel-users/:userId error:", error);
     res.status(500).json({ error: "Error asignando taller al usuario" });
@@ -7180,7 +7236,8 @@ app.get("/api/roadside-tracking/:token", async (req, res) => {
       return res.status(404).json({ error: "Seguimiento no encontrado" });
     }
 
-    let assistance = normalizeRoadsideAssistanceRow(assistanceResult.rows[0]);
+    // Página pública: nada de TyreControl, ni por descuido (server/tyrecontrol/publico.ts).
+    let assistance = sinDatosTyreControl(normalizeRoadsideAssistanceRow(assistanceResult.rows[0]));
 
     // Recalcular ETA en tiempo real si la furgoneta está en camino
     let etaWarning: string | null = null;
@@ -7381,7 +7438,8 @@ app.get("/api/roadside-report/:token", async (req, res) => {
       return res.status(404).json({ error: "Informe no encontrado" });
     }
 
-    const assistance = normalizeRoadsideAssistanceRow(assistanceResult.rows[0]);
+    // Página pública: nada de TyreControl, ni por descuido (server/tyrecontrol/publico.ts).
+    const assistance = sinDatosTyreControl(normalizeRoadsideAssistanceRow(assistanceResult.rows[0]));
 
     const [eventsResult, filesResult] = await Promise.all([
       db.query(
@@ -10141,6 +10199,19 @@ app.post("/api/roadside-assistances", requireSupervisorRole, async (req, res) =>
     );
 
     const assistance = normalizeRoadsideAssistanceRow(result.rows[0]);
+    /*
+     * El taller de quien la crea, si tiene uno fijo (assist/tallerAlCrear.ts).
+     * Aparte, como el país, para no renumerar el INSERT. Admin y token del
+     * panel siguen sin taller: no se adivina.
+     */
+    const tallerDelCreador = tallerAlCrear(await getAssistPanelUser(req));
+    if (tallerDelCreador != null) {
+      await db.query(
+        `UPDATE roadside_assistances SET "tallerId" = $2, "tallerOrigen" = 'alta_usuario' WHERE id = $1 AND "tallerId" IS NULL`,
+        [assistance.id, tallerDelCreador],
+      );
+      (assistance as any).tallerId = tallerDelCreador;
+    }
     // País de la matrícula: aparte, para no renumerar el INSERT de arriba.
     if (paisMatriculaDe(body.paisMatricula)) {
       assistance.paisMatricula = paisMatriculaDe(body.paisMatricula);
@@ -10721,177 +10792,9 @@ function normalizePlateText(value: unknown) {
   return normalizarMatriculaTc(value);
 }
 
-async function detectPlateFromImage(
-  imageUrl: string,
-  options: { preferColor?: "white" | "red" } = {}
-): Promise<string | null> {
-  const preferColor = options.preferColor ?? "white";
-  try {
-    const colorInstruction =
-      preferColor === "red"
-        ? "En España, la matrícula ROJA es la del REMOLQUE. " +
-          "Si en la imagen aparecen varias matrículas (blanca y roja), devuelve SOLO la matrícula ROJA (la del remolque). "
-        : "En España, la matrícula BLANCA es la del CAMIÓN/vehículo tractor y la matrícula ROJA es la del REMOLQUE. " +
-          "Si en la imagen aparecen varias matrículas (blanca y roja), devuelve SOLO la matrícula BLANCA (la del camión), ignorando la roja. ";
+// La lectura por IA de la matrícula de una foto vive en
+// server/assist/matriculaFoto.ts, donde se puede probar con la IA simulada.
 
-    const r = await pedirIA({
-      operacion: "assist.detectPlate",
-      proposito: "documento",
-      prompt:
-        "Esta es una foto de la matrícula de un vehículo español. " +
-        colorInstruction +
-        "Responde EXCLUSIVAMENTE con el texto de la matrícula (sin espacios ni guiones), " +
-        "o con la palabra NONE si no se puede leer ninguna matrícula en la imagen.",
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-    });
-
-    const text = r.texto.trim();
-    const plate = normalizePlateText(text);
-    return plate && plate !== "NONE" && plate.length >= 5 ? plate : null;
-  } catch (error) {
-    console.error("detectPlateFromImage error:", error);
-    return null;
-  }
-}
-
-/**
- * Como detectPlateFromImage, pero diciendo además qué caracteres ha leído con
- * duda (0/O, 8/B, 1/I, 5/S, 2/Z, una letra tapada por barro…). Lo usa el alta
- * de vehículos de la tablet: antes de crear un camión nuevo hay que estar
- * seguros de la matrícula, y una duda se resuelve repitiendo la foto.
- *
- * `dudosos` son posiciones (desde 0) sobre la matrícula ya normalizada.
- */
-async function detectarMatriculaConDudas(
-  imageUrl: string
-): Promise<{ plate: string | null; dudosos: number[] }> {
-  try {
-    const r = await pedirIA<{ matricula: string | null; dudosos: number[] }>({
-      operacion: "tyrecontrol.detectarMatricula",
-      proposito: "documento",
-      prompt:
-        "Esta es una foto de la matrícula de un vehículo español. " +
-        "En España la matrícula BLANCA es la del CAMIÓN/vehículo y la ROJA la del REMOLQUE. " +
-        "Si aparecen las dos, devuelve SOLO la BLANCA. " +
-        "Devuelve la matrícula sin espacios ni guiones, o null si no se puede leer. " +
-        "En `dudosos` pon las posiciones (empezando en 0, sobre la matrícula sin espacios) de los " +
-        "caracteres de los que NO estés seguro: confusiones como 0/O, 8/B, 1/I, 5/S, 2/Z, o letras " +
-        "tapadas, borrosas o cortadas. Lista vacía si la lees entera con seguridad.",
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-      esquema: {
-        nombre: "matricula_con_dudas",
-        schema: {
-          type: "object", additionalProperties: false,
-          required: ["matricula", "dudosos"],
-          properties: {
-            matricula: { type: ["string", "null"] },
-            dudosos: { type: "array", items: { type: "integer" } },
-          },
-        },
-      },
-    });
-    const datos: Partial<{ matricula: unknown; dudosos: unknown }> = r.datos ?? {};
-    const plate = normalizePlateText(datos.matricula);
-    if (!plate || plate === "NONE" || plate.length < 5) return { plate: null, dudosos: [] };
-    const posiciones: unknown[] = Array.isArray(datos.dudosos) ? datos.dudosos : [];
-    const dudosos = [...new Set(
-      posiciones.filter((i): i is number => Number.isInteger(i) && (i as number) >= 0 && (i as number) < plate.length)
-    )].sort((a, b) => a - b);
-    return { plate, dudosos };
-  } catch (error) {
-    console.error("detectarMatriculaConDudas error:", error);
-    return { plate: null, dudosos: [] };
-  }
-}
-
-// Detecta a la vez la matrícula BLANCA (camión) y la ROJA (remolque) de una sola foto.
-// Devuelve { white, red } con cada matrícula normalizada o null si no se lee.
-/**
- * Como detectPlateFromImage, pero devolviendo también el país de la banda
- * azul. La usa la foto de la matrícula de los trabajos de OTF.
- */
-async function detectarMatriculaYPais(
-  imageUrl: string,
-  options: { preferColor?: "white" | "red" } = {}
-): Promise<{ matricula: string | null; pais: string | null }> {
-  try {
-    const remolque = options.preferColor === "red";
-    const r = await pedirIA<{ matricula: string | null; pais: string | null }>({
-      operacion: "assist.detectPlateCountry",
-      proposito: "documento",
-      prompt:
-        "Foto de la matrícula de un vehículo, normalmente español pero puede ser de otro país. " +
-        (remolque
-          ? "En España la matrícula ROJA es la del REMOLQUE: si aparecen varias, devuelve la ROJA. "
-          : "En España la matrícula BLANCA es la del camión y la ROJA la del remolque: si aparecen las dos, devuelve la BLANCA. ") +
-        "En «matricula» pon el texto de la matrícula sin espacios ni guiones, o null si no se lee. " +
-        INSTRUCCION_PAIS,
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-      esquema: {
-        nombre: "matricula_pais",
-        schema: {
-          type: "object", additionalProperties: false,
-          required: ["matricula", "pais"],
-          properties: { matricula: { type: ["string", "null"] }, pais: { type: ["string", "null"] } },
-        },
-      },
-    });
-    const p = normalizePlateText(r.datos?.matricula);
-    return { matricula: p && p !== "NONE" && p.length >= 5 ? p : null, pais: r.datos?.pais ?? null };
-  } catch (error) {
-    console.error("detectarMatriculaYPais error:", error);
-    return { matricula: null, pais: null };
-  }
-}
-
-async function detectBothPlatesFromImage(
-  imageUrl: string
-): Promise<{ white: string | null; red: string | null; whiteCountry: string | null }> {
-  try {
-    const r = await pedirIA<{ blanca: string | null; roja: string | null; pais: string | null }>({
-      operacion: "assist.detectBothPlates",
-      proposito: "documento",
-      prompt:
-        // Casi siempre españoles, pero no siempre: el país se lee de la banda azul.
-        "Foto de matrículas de vehículos, normalmente españoles. En España la matrícula BLANCA es del CAMIÓN " +
-        "y la matrícula ROJA es del REMOLQUE. " +
-        "La matrícula del REMOLQUE (roja) tiene el formato: una 'R' seguida de 4 dígitos y 3 letras (ej. R0000BBB, R1234BCD). " +
-        "Identifica las matrículas que aparezcan. " +
-        "La 'roja' debe empezar por R y seguir el formato R+4 dígitos+3 letras. " +
-        "Usa null en el campo si esa matrícula no aparece o no es legible. Sin espacios ni guiones. " +
-        "Si el camión no es español, su matrícula va igualmente en «blanca». " +
-        INSTRUCCION_PAIS.replace("la placa", "la placa del camión"),
-      imagenes: [{ url: imageUrl }],
-      maxTokens: 2000,
-      esquema: {
-        nombre: "matriculas",
-        schema: {
-          type: "object", additionalProperties: false,
-          required: ["blanca", "roja", "pais"],
-          properties: {
-            blanca: { type: ["string", "null"] },
-            roja: { type: ["string", "null"] },
-            pais: { type: ["string", "null"] },
-          },
-        },
-      },
-    });
-
-    const parsed: any = r.datos ?? {};
-
-    const normOrNull = (v: unknown) => {
-      const p = normalizePlateText(v);
-      return p && p !== "NONE" && p.length >= 5 ? p : null;
-    };
-    return { white: normOrNull(parsed.blanca), red: normOrNull(parsed.roja), whiteCountry: parsed.pais ?? null };
-  } catch (error) {
-    console.error("detectBothPlatesFromImage error:", error);
-    return { white: null, red: null, whiteCountry: null };
-  }
-}
 
 app.post(
   "/api/roadside-assistances/:id/files",
@@ -10936,18 +10839,8 @@ app.post(
         .from(SUPABASE_ROADSIDE_BUCKET)
         .getPublicUrl(storagePath);
 
-      let detectedPlate: string | null = null;
-      let detectedRemolquePlate: string | null = null;
-      let detectedCountry: string | null = null;
-      if (kind === "matricula_camion") {
-        // Detecta blanca (camión) y roja (remolque) a la vez, y el país del camión
-        const both = await detectBothPlatesFromImage(publicData.publicUrl);
-        detectedPlate = both.white;
-        detectedRemolquePlate = both.red;
-        detectedCountry = both.whiteCountry;
-      } else if (kind === "matricula_remolque") {
-        detectedPlate = await detectPlateFromImage(publicData.publicUrl, { preferColor: "red" });
-      }
+      const lectura = await leerMatriculasDeFoto(kind, publicData.publicUrl);
+      const { detectedPlate, detectedRemolquePlate } = lectura;
 
       const result = await db.query(
         `INSERT INTO roadside_assistance_files ("assistanceId", kind, url, "fileName", "createdAtMs", "detectedPlate", "capturadaAtMs")
@@ -10996,51 +10889,9 @@ app.post(
         });
       }
 
-      let plateAction: "none" | "assigned" | "match" | "mismatch" = "none";
-      let currentPlateAfter: string | null = null;
-
-      if (kind === "matricula_camion" && detectedPlate) {
-        const assistanceResult = await db.query(
-          `SELECT plate FROM roadside_assistances WHERE id = $1 LIMIT 1`,
-          [id]
-        );
-        const currentPlate = normalizePlateText(assistanceResult.rows[0]?.plate);
-
-        if (!currentPlate) {
-          await db.query(
-            `UPDATE roadside_assistances SET plate = $2 WHERE id = $1`,
-            [id, detectedPlate]
-          );
-          plateAction = "assigned";
-          currentPlateAfter = detectedPlate;
-        } else if (currentPlate === detectedPlate) {
-          plateAction = "match";
-          currentPlateAfter = currentPlate;
-        } else {
-          await db.query(
-            `UPDATE roadside_assistances SET "plateMismatch" = true WHERE id = $1`,
-            [id]
-          );
-          plateAction = "mismatch";
-          currentPlateAfter = currentPlate;
-        }
-      }
-
-      /*
-       * El país de la matrícula, leído de la banda azul. Solo si la matrícula
-       * leída es la de la asistencia (no la de otro vehículo de la foto) y la
-       * oficina no había puesto ya uno: lo puesto a mano no se pisa.
-       */
-      let paisLeido: string | null = null;
-      if (kind === "matricula_camion" && currentPlateAfter) {
-        paisLeido = paisParaGuardar(detectedCountry, detectedPlate, currentPlateAfter, normalizePlateText);
-        if (paisLeido) {
-          await db.query(
-            `UPDATE roadside_assistances SET "paisMatricula" = $2 WHERE id = $1 AND "paisMatricula" IS NULL`,
-            [id, paisLeido]
-          ).catch((e) => console.error("país de la matrícula:", e?.message));
-        }
-      }
+      // Escribe la matrícula si estaba vacía; la puesta a mano no se pisa.
+      const { plateAction, currentPlate: currentPlateAfter, paisLeido } =
+        await aplicarMatriculaDeFoto(db, id, kind, lectura);
 
       res.json({
         file: result.rows[0],
@@ -12189,11 +12040,16 @@ async function buildVehicleTrackingPdfBuffer(
     getWebfleetTrips(objectno, fromMs, toMs),
     getWebfleetTracks(objectno, fromMs, toMs).catch(() => [] as { lat: number; lng: number }[]),
   ]);
-  const stops = computeStops(trips, minStopSec);
+  // Los lugares conocidos (taller, base, clientes) dan nombre a salidas y llegadas.
+  const lugares = await db
+    .query(`SELECT nombre, lat, lng FROM roadside_known_places WHERE active = true`)
+    .then((r) => r.rows.map((l: any) => ({ nombre: String(l.nombre), lat: Number(l.lat), lng: Number(l.lng) })))
+    .catch(() => [] as LugarConocido[]);
+  const movs = movimientosDeViajes(trips, { minParadaSec: minStopSec, lugares });
 
   const totalKm = trips.reduce((s, t) => s + (t.distance || 0), 0) / 1000;
   const driveSec = trips.reduce((s, t) => s + (t.duration || 0), 0);
-  const stoppedSec = stops.reduce((s, st) => s + st.durationSec, 0);
+  const stoppedSec = movs.reduce((s, m) => s + (m.paradoSec ?? 0), 0);
   const driver = trips.find((t) => t.drivername)?.drivername || "-";
   const firstStart = trips.length ? new Date(trips[0].start_time).getTime() : null;
   const lastEnd = trips.length ? new Date(trips[trips.length - 1].end_time).getTime() : null;
@@ -12213,7 +12069,7 @@ async function buildVehicleTrackingPdfBuffer(
   doc.fillColor("#000000").moveDown(0.8);
 
   function row(label: string, value: string) {
-    doc.fontSize(10).font("Helvetica-Bold").text(label, { continued: true, width: 180 });
+    doc.fontSize(10).font("Helvetica-Bold").text(`${label} `, { continued: true, width: 180 });
     doc.font("Helvetica").text(value);
   }
 
@@ -12223,7 +12079,7 @@ async function buildVehicleTrackingPdfBuffer(
   row("Km recorridos:", `${totalKm.toFixed(1)} km`);
   row("Tiempo en marcha:", fmtDuration(driveSec));
   row("Tiempo parado total:", fmtDuration(stoppedSec));
-  row("Nº de paradas:", String(stops.length));
+  row("Nº de movimientos:", String(movs.length));
   row("Primera salida:", firstStart ? formatDateEs(firstStart) : "-");
   row("Última llegada:", lastEnd ? formatDateEs(lastEnd) : "-");
   if (opts.fases?.length) {
@@ -12233,47 +12089,29 @@ async function buildVehicleTrackingPdfBuffer(
     for (const f of opts.fases) row(`${f.etiqueta}:`, f.ms ? formatDateEs(f.ms) : "-");
   }
 
-  if (track.length > 0 || stops.length > 0) {
+  // En el mapa, el número de cada movimiento en su lugar de llegada.
+  const marcas = movs.map((m) => ({ n: m.n, lat: m.llegadaLat, lng: m.llegadaLng }));
+  if (track.length > 0 || marcas.length > 0) {
     doc.moveDown(0.8);
     doc.fontSize(13).font("Helvetica-Bold").text("Recorrido");
     doc.moveDown(0.3);
     try {
-      const mapBuf = await buildTrackMapImage(track, stops);
+      const mapBuf = await buildTrackMapImage(track, marcas);
       // Sin "align": pdfkit solo admite center/right y la izquierda ya es el
       // valor por defecto, así que la opción anterior no hacía nada.
       if (mapBuf) doc.image(mapBuf, { fit: [480, 380] as [number, number] });
     } catch { /* sin mapa */ }
   }
 
-  doc.moveDown(0.8);
-  doc.fontSize(13).font("Helvetica-Bold").text("Paradas");
-  doc.moveDown(0.3);
-  if (stops.length === 0) {
-    doc.fontSize(10).font("Helvetica").text("Sin paradas registradas en el periodo.");
-  } else {
-    for (const s of stops) {
-      doc.fontSize(10).font("Helvetica-Bold").text(`${s.n}. ${s.place}`);
-      doc.fontSize(9).font("Helvetica").text(
-        `   Llegada: ${formatDateEs(s.arrival)}  ·  Salida: ${formatDateEs(s.departure)}  ·  Parado: ${fmtDuration(s.durationSec)}`
-      );
-      doc.moveDown(0.2);
-    }
-  }
-
-  doc.moveDown(0.6);
-  doc.fontSize(13).font("Helvetica-Bold").text("Trayectos");
-  doc.moveDown(0.3);
-  if (trips.length === 0) {
-    doc.fontSize(10).font("Helvetica").text("Sin trayectos en el periodo.");
-  } else {
-    for (const t of trips) {
-      doc.fontSize(9).font("Helvetica").text(
-        `${formatDateEs(new Date(t.start_time).getTime())} → ${formatDateEs(new Date(t.end_time).getTime())}  ·  ` +
-        `${((t.distance || 0) / 1000).toFixed(1)} km  ·  ${fmtDuration(t.duration || 0)}  ·  ` +
-        `máx ${t.max_speed ?? "-"} km/h  ·  ${t.end_postext || ""}`
-      );
-    }
-  }
+  // Una fila por movimiento: salida, viaje, llegada y tiempo parado.
+  doc.addPage();
+  doc.fontSize(13).font("Helvetica-Bold").fillColor("#000000").text("Movimientos", doc.page.margins.left, doc.page.margins.top);
+  doc.fontSize(8).font("Helvetica").fillColor("#64748b").text(
+    `Hora y lugar de salida, tiempo de viaje y km, hora y lugar de llegada, y tiempo parado allí hasta la salida siguiente. ` +
+    `Las paradas de menos de ${Math.round(minStopSec / 60)} min no cortan el movimiento: se indican como «paradas cortas».`
+  );
+  doc.fillColor("#000000").moveDown(0.5);
+  dibujarMovimientos(doc, movs);
 
   doc.end();
   return finished;
@@ -12385,7 +12223,7 @@ async function buildTabletTrackingPdfBuffer(
   doc.fillColor("#000000").moveDown(0.8);
 
   function row(label: string, value: string) {
-    doc.fontSize(10).font("Helvetica-Bold").text(label, { continued: true, width: 180 });
+    doc.fontSize(10).font("Helvetica-Bold").text(`${label} `, { continued: true, width: 180 });
     doc.font("Helvetica").text(value);
   }
 
@@ -20764,9 +20602,19 @@ app.get("/api/otf-tyrecontrol-info", requireSupervisorRole, async (req, res) => 
   try {
     const plate = String(req.query.plate ?? "").trim();
     if (!plate) return res.status(400).json({ error: "plate requerida" });
+    // Nunca una matrícula suelta: la consulta cuelga de una OTF, de la que sale
+    // el cliente (ver server/tyrecontrol/contextoVehiculo.ts).
+    const otf = await clienteDeOtf(Number(req.query.otfId));
+    const alcance = alcanceDePanel(await getAssistPanelUser(req).catch(() => null));
+    if (!otf.existe || alcance.tipo === "ninguno") {
+      return res.status(422).json({ error: "Indica la OTF (otfId) de la que es la matrícula" });
+    }
 
-    const r = await resolverVehiculoTc(plate);
+    const r = await resolverEnContexto({ plate, clienteId: otf.clienteId, alcance });
     if (r.estado === "NOT_FOUND") return res.json({ found: false, estado: "NOT_FOUND" });
+    if (r.estado === "SIN_MAPEO" || r.estado === "MAPPING_ERROR") {
+      return res.json({ found: false, estado: r.estado, motivo: r.motivo });
+    }
     if (r.estado === "AMBIGUOUS") {
       // Antes se cogía el primero en silencio. Ahora se dice, porque pueden ser
       // vehículos de empresas distintas con la misma matrícula.
@@ -20929,7 +20777,9 @@ app.put("/api/otf/:id", requireSupervisorRole, async (req, res) => {
 // ¿Está la matrícula en TyreControl para el cliente de la OTF? Con su plano.
 app.get("/api/otf/:id/tc-vehiculo", requireSupervisorRole, async (req, res) => {
   try {
-    res.json(await vehiculoParaOtf(Number(req.params.id), req.query.plate));
+    const alcance = alcanceDePanel(await getAssistPanelUser(req).catch(() => null));
+    if (alcance.tipo === "ninguno") return res.status(404).json({ error: "OTF no encontrada" });
+    res.json(await vehiculoParaOtf(Number(req.params.id), req.query.plate, alcance));
   } catch (e: any) {
     console.error("GET /api/otf/:id/tc-vehiculo error:", e?.message);
     res.status(502).json({ error: "No se ha podido consultar TyreControl" });
@@ -24416,6 +24266,22 @@ app.get("/apps/:app", async (req, res) => {
    MOBILINK CONNECT PRO (partners bajo /api/connect/v1)
 ========================================================= */
 
+/*
+ * Mobilink Driver: el conductor rellena por un enlace lo que le pide la
+ * central. Antes de Connect porque `/api/connect/bo/driver` es más específico
+ * que el backoffice y Express resuelve por orden de montaje.
+ */
+if (driverEncendido()) {
+  // Solo con DRIVER_ACTIVO=1. Apagado, no se monta ninguna ruta: el servidor se
+  // comporta exactamente como antes de existir el módulo.
+  montarDriver(app, {
+    requireSupervisorRole,
+    getAssistPanelUser,
+    // DRIVER_URL_PUBLICA solo en un entorno de pruebas (ver driver/activacion.ts).
+    baseUrl: (req) => urlPublicaDriver() ?? getPublicAppBaseUrl(req),
+  });
+}
+
 mountConnect(app, requireLicensesAdmin);
 
 /*
@@ -24559,7 +24425,57 @@ app.use("/api/tyrecontrol/kilometraje-actual", createKilometrajeActualRouter());
 app.use("/api/tyrecontrol/km-ficha", createKmFichaRouter());
 app.use("/api/tyrecontrol/parte-proveedor", createParteProveedorRouter());
 app.use("/api/tyrecontrol/parte-flotas", createParteFlotasRouter());
-app.use("/api/tyrecontrol", createTyreControlRouter(requireSupervisorRole));
+// El usuario del panel decide el alcance en TC (taller fijo o admin): ver contextoVehiculo.ts.
+// Historial de asistencias en la ficha de un vehículo de TC (tyrecontrol/historialAsistencias.ts).
+// Va ANTES de los routers con la guarda del panel: es para usuarios de TC. Con
+// TC_HISTORIAL_ASISTENCIAS y TC_VINCULO_EMPRESA apagadas responde 404 sin tocar la base.
+app.use("/api/tyrecontrol/vehiculos", createHistorialAsistenciasRouter({
+  guardas: [authenticate, requireModule("tyrecontrol")],
+  usuarioTc: async (req) => usuarioConPanelTc(req.authCtx?.userId),
+  alcanceAssist: async (req) => {
+    const usuario = await getAssistPanelUser(req);
+    if (!usuario) return null;
+    const rol = await getRoleFromRequestAsync(req);
+    return rol === "admin" || rol === "supervisor" ? alcanceDePanel(usuario) : null;
+  },
+}));
+// Fase 1 · F1-1: vínculo de cada vehículo con su empresa de TC (tyrecontrol/vinculoEmpresa.ts).
+// Solo con TC_VINCULO_EMPRESA=1; apagada, estas rutas no existen.
+if (vinculoEmpresaEncendido()) {
+  app.use("/api/tyrecontrol", createVinculosRouter({ guarda: requireSupervisorRole, usuario: getAssistPanelUser }));
+  // Fase 2 · unidad 1: operaciones de ruedas. Exige además TC_RUEDAS_OPERACIONES=1.
+  montarOperacionesRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser });
+  // Fase 2 · unidad 5: validación de oficina y bandeja. Exige además
+  // TC_RUEDAS_OPERACIONES=1, TC_RUEDAS_EVIDENCIAS=1 y TC_RUEDAS_VALIDACION=1.
+  montarValidacionRuedas(app, {
+    guarda: requireSupervisorRole, usuario: getAssistPanelUser,
+    // Lo mismo que exige PATCH /api/assist-panel-users para conceder el permiso de validador.
+    esAdminPanel: async (req) => {
+      const u = await getAssistPanelUser(req).catch(() => null);
+      return u ? u.esAdmin === true : (await getRoleFromRequestAsync(req)) === "admin";
+    },
+  });
+}
+// Fase 2 · F2-2: evidencias de neumáticos en un bucket PRIVADO con URL firmada
+// tras comprobar permisos (tyrecontrol/routerEvidencias.ts). Solo con
+// TC_RUEDAS_EVIDENCIAS=1 y TC_VINCULO_EMPRESA=1; apagadas, las rutas no existen.
+if (evidenciasEncendidas()) {
+  app.use("/api", createEvidenciasRouter({
+    guardaSupervisor: requireSupervisorRole,
+    usuario: getAssistPanelUser,
+    operador: getRoadsideOperatorFromRequest,
+    almacen: almacenEvidenciasTc,
+  }));
+}
+// Fase 2 · F2-1: plano real de ruedas de los vehículos vinculados (solo lectura).
+// Solo con TC_VINCULO_EMPRESA=1 y TC_RUEDAS=1; apagadas, estas rutas no existen.
+montarPlanoRuedas(app, { guardaPanel: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
+// Fase 2 · F2-4: hoja de reparación / sustitución / desmontaje (fotos obligatorias
+// al enviar a validar, stock de la empresa del vehículo y rutas del técnico).
+// Solo con TC_RUEDAS_HOJA=1 además de TC_VINCULO_EMPRESA, TC_RUEDAS,
+// TC_RUEDAS_OPERACIONES y TC_RUEDAS_EVIDENCIAS; apagada, las rutas no existen.
+montarHojaRuedas(app, { guarda: requireSupervisorRole, usuario: getAssistPanelUser, guardaOperador: requireRoadsideOperator });
+app.use("/api/tyrecontrol", createTyreControlRouter(requireSupervisorRole, getAssistPanelUser));
 mountCorreo(app, requireSupervisorRole);
 app.use("/api/excepciones", createExcepcionesRouter(requireSupervisorRole));
 
@@ -24845,15 +24761,45 @@ initDb()
   // Después de Connect y de los envíos: su migración lee de las tablas de los
   // dos para traerse el histórico que ya existía.
   .then(() => prepararEsquema("Diario de asistencias", initEventLog))
+  // Mobilink Driver: solo tablas driver_*. Apunta a asistencias de Assist y de
+  // Central por (sistema, id), sin claves ajenas, así que basta con que exista.
+  .then(() => (driverEncendido() ? prepararEsquema("Mobilink Driver", initDriver) : undefined))
   // Después del diario: registrar un documento anota un evento.
   .then(() => prepararEsquema("Documentos", initDocumentos))
   .then(() => prepararEsquema("Mapeo TyreControl", initMapeoEmpresas))
   .then(() => prepararEsquema("Sincronización TyreControl", initTyreControlAssist))
+  // F1-1: tablas y disparador del vínculo por empresa del vehículo, solo con la
+  // llave. Apagada se quita el disparador para que la cola no crezca sin nadie
+  // que la vacíe.
+  .then(() => prepararEsquema("Vínculos TyreControl", async () => {
+    if (vinculoEmpresaEncendido()) {
+      await initVinculos(); arrancarColaVinculos(); await initRuedas();
+      // Fase 2 · unidad 6: cola de operaciones de ruedas. Solo con TC_RUEDAS_COLA=1 (y las de la unidad 1).
+      await initColaRuedas(); arrancarColaRuedas();
+      if (historialAsistenciasEncendido()) await initHistorialAsistencias();
+    }
+    else await apagarVinculos();
+  }))
+  // F2-2: permiso «validador de neumáticos» por usuario (columna en
+  // assist_panel_users) y evidencias en el bucket privado. Solo con las llaves.
+  .then(() => prepararEsquema("Permisos y evidencias de ruedas TC", async () => {
+    if (vinculoEmpresaEncendido()) await initPermisosRuedas();
+    // F2-5: política de facturación por empresa de TC (D10). Solo con la llave de validación.
+    if (validacionEncendida()) await initPoliticaFacturacion();
+    if (evidenciasEncendidas()) {
+      await initEvidencias();
+      void asegurarBucketUnaVez(await almacenEvidenciasTc())
+        .catch((e) => console.error("[TC evidencias] bucket privado:", e?.message ?? e));
+    }
+  }))
   // Después de documentos: los recordatorios miran qué documentación falta.
   .then(() => prepararEsquema("Correo del expediente", initCorreo))
   .then(() => prepararEsquema("Bandeja y costes", initExcepciones))
   .then(() => prepararEsquema("Mobilink Cash", initCash))
   .then(() => prepararEsquema("MC Central", initCentral))
+  // Después de Cash, que asegura app_auditoria: el disparador escribe en ella.
+  // Taller de la asistencia deducido de técnico y furgoneta (assist/tallerAutomatico.ts).
+  .then(() => prepararEsquema("Taller automático de asistencias", initTallerAutomatico))
   .then(() => prepararEsquema("Tacógrafos", initTacografos))
   // Therefore: expedientes de las incidencias que llegan por correo. No
   // depende de ningún otro esquema, así que su sitio en la cadena da igual;

@@ -112,7 +112,26 @@ export function paginaVisorPdf(direccion: string, titulo: string): string {
     + `</head><body><iframe src="${escaparHtml(direccion)}" title="${t}"></iframe></body></html>`;
 }
 
+/*
+ * En el iPhone y el iPad, NO dentro del <iframe>: Safari de iOS pinta un PDF
+ * metido en un <iframe> como una imagen de su PRIMERA página y no deja pasar
+ * a las siguientes. El informe del día de una furgoneta salía cortado en la
+ * parada 7, sin el resto de paradas ni los trayectos. Allí no existe la
+ * extensión de Acrobat que obligó al <iframe>, así que la pestaña va directa
+ * al PDF y lo abre el visor de Safari, con todas las páginas.
+ */
+export function esIOS(nav: { userAgent?: string; platform?: string; maxTouchPoints?: number }): boolean {
+  const ua = nav.userAgent ?? "";
+  if (/iPad|iPhone|iPod/.test(ua)) return true;
+  // El iPad con iPadOS se presenta como un Mac de escritorio, pero táctil.
+  return nav.platform === "MacIntel" && (nav.maxTouchPoints ?? 0) > 1;
+}
+
 function mostrarEnPestana(pestana: Window, direccion: string, titulo: string) {
+  if (typeof navigator !== "undefined" && esIOS(navigator)) {
+    pestana.location.href = direccion;
+    return;
+  }
   try {
     pestana.document.open();
     pestana.document.write(paginaVisorPdf(direccion, titulo));

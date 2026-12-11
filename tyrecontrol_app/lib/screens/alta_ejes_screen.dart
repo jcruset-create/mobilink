@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/tipo_llanta.dart';
+import '../widgets/selector_llanta.dart';
 import '../services/alta_vehiculo.dart';
 import '../services/supabase_service.dart';
 import '../theme/app_theme.dart';
@@ -132,6 +133,7 @@ class _AltaEjesScreenState extends State<AltaEjesScreen> {
         medidas: _medidas,
         medidasFavoritas: _medidasFavoritas,
         llantas: _llantas,
+        onLlantaCreada: (f) => _llantas = [..._llantas, f],
         onAplicarATodos: () => aplicarATodos(_ejes, eje),
       ),
     );
@@ -359,6 +361,8 @@ class _FilaEje extends StatelessWidget {
       if (eje.motriz) 'Motriz',
       if (eje.elevable) 'Elevable',
       if (eje.presionBar != null) '${eje.presionBar!.toStringAsFixed(1)} bar',
+      if (eje.sensorPresion == true) 'Con sensor de presión',
+      if (eje.sensorPresion == false) 'Sin sensor de presión',
     ];
     return Column(children: [
       if (medida != null)
@@ -401,9 +405,11 @@ class _ConfigurarEje extends StatefulWidget {
   final List<Map<String, dynamic>> medidas;
   final List<Map<String, dynamic>> medidasFavoritas;
   final List<Map<String, dynamic>> llantas;
+  final void Function(Map<String, dynamic> fila) onLlantaCreada;
   final VoidCallback onAplicarATodos;
 
   const _ConfigurarEje({
+    required this.onLlantaCreada,
     required this.eje,
     required this.totalEjes,
     required this.medidas,
@@ -421,6 +427,7 @@ class _ConfigurarEjeState extends State<_ConfigurarEje> {
   late final _presion = TextEditingController(
       text: widget.eje.presionBar == null ? '' : widget.eje.presionBar!.toStringAsFixed(1));
   bool _aTodos = false;
+  late List<Map<String, dynamic>> _llantas = widget.llantas;
 
   EjeAlta get e => widget.eje;
 
@@ -489,19 +496,21 @@ class _ConfigurarEjeState extends State<_ConfigurarEje> {
             const SizedBox(height: 18),
             const Text('Llanta', style: TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 6),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final l in widget.llantas)
-                ChoiceChip(
-                  label: Text(nombreTipoLlanta(l)),
-                  selected: e.llantaId == l['id'],
-                  onSelected: (_) => setState(() => e.llantaId = l['id'] as String),
-                ),
-              ChoiceChip(
-                label: const Text('No lo sé ahora'),
-                selected: e.llantaId == null,
-                onSelected: (_) => setState(() => e.llantaId = null),
-              ),
-            ]),
+            SelectorLlanta(
+              valorId: e.llantaId,
+              llantas: _llantas,
+              noLoSe: e.llantaId == null,
+              onCreada: (f) { widget.onLlantaCreada(f); setState(() => _llantas = [..._llantas, f]); },
+              // A medias no se toca: se queda la que tuviera.
+              onCambio: (id, decidida) { if (decidida) setState(() => e.llantaId = id); },
+            ),
+            const SizedBox(height: 18),
+            const Text('Sensor de presión', style: TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 6),
+            SelectorSensorPresion(
+              valor: e.sensorPresion,
+              onCambio: (v) => setState(() => e.sensorPresion = v),
+            ),
             const SizedBox(height: 18),
             TextField(
               controller: _presion,
@@ -536,7 +545,7 @@ class _ConfigurarEjeState extends State<_ConfigurarEje> {
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 controlAffinity: ListTileControlAffinity.leading,
-                title: const Text('Misma medida, llanta y presión en todos los ejes'),
+                title: const Text('Misma medida, llanta, presión y sensor en todos los ejes'),
                 value: _aTodos,
                 onChanged: (v) => setState(() => _aTodos = v ?? false),
               ),

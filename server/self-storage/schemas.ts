@@ -17,6 +17,7 @@ import {
   INCIDENT_TYPES,
   PRIORITIES,
   CONNECTION_TYPES,
+  DEVICE_STAGES,
   DOOR_TYPES,
   CONTRACT_STAGES,
   CONTRACT_STATUSES,
@@ -388,12 +389,18 @@ const instante = z.iso.datetime({ offset: true });
 const telefonoTexto = z.string().trim().min(6).max(30);
 const jsonPlano = z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]));
 
+/** Clave en el registro de la pasarela del VPS: minúsculas, cifras y guiones. */
+const clavePasarela = z.string().trim().regex(/^[a-z0-9][a-z0-9-]{1,62}$/, "clave de la pasarela: minúsculas, cifras y guiones").nullable().optional();
+
 const camposSalida = {
   outputNumber: z.number().int().min(1).max(64),
   name: texto(80),
   outputType: z.enum(["relay", "digital_output"]),
-  pulseDurationMs: z.number().int().min(100).max(30_000),
+  /** Impulso de la salida: entre 0,5 y 10 s (lo que admite el router y una cerradura sin forzarla). */
+  pulseDurationMs: z.number().int().min(500, "impulso mínimo 500 ms").max(10_000, "impulso máximo 10 000 ms"),
   enabled: z.boolean(),
+  /** Puerta en el registro de la pasarela (conexión «gateway»). Su impulso lo fija la pasarela. */
+  gatewayDoorKey: clavePasarela,
 };
 export const salidaAlta = z.strictObject({
   ...camposSalida,
@@ -413,11 +420,15 @@ const camposDispositivo = {
   connectionType: z.enum(CONNECTION_TYPES),
   endpoint: z.string().trim().regex(/^https?:\/\/[^\s@]+$/, "URL http(s)://host[:puerto]").max(300).nullable().optional(),
   /** NOMBRE de la variable de entorno con las credenciales. Nunca la credencial. */
-  credentialsSecretName: z.string().trim().regex(/^[A-Z][A-Z0-9_]{2,80}$/, "nombre de variable de entorno en MAYÚSCULAS").nullable().optional(),
+  credentialsSecretName: z.string().trim().regex(/^SS_(RUT241|ACCESS)_[A-Z0-9_]{1,60}$/, "nombre de variable de entorno que empiece por SS_RUT241_ o SS_ACCESS_").nullable().optional(),
   driverOptions: jsonPlano,
   simulation: jsonPlano,
   phoneAccessMode: z.enum(["none", "rut_whitelist"]),
   enabled: z.boolean(),
+  /** Dispositivo en el registro de la pasarela del VPS (conexión «gateway»). */
+  gatewayKey: clavePasarela,
+  /** «lab»: sólo el personal; «production»: clientes. Pasar a producción queda auditado. */
+  stage: z.enum(DEVICE_STAGES),
   notes: textoOpcional(1000),
 };
 export const dispositivoAlta = z.strictObject({
@@ -430,9 +441,33 @@ export const dispositivoAlta = z.strictObject({
   simulation: jsonPlano.optional(),
   phoneAccessMode: camposDispositivo.phoneAccessMode.default("rut_whitelist"),
   enabled: z.boolean().default(true),
+  stage: camposDispositivo.stage.default("lab"),
   outputs: z.array(z.strictObject({ ...camposSalida, outputType: camposSalida.outputType.default("digital_output"), pulseDurationMs: camposSalida.pulseDurationMs.default(1500), enabled: z.boolean().default(true) })).max(64).default([{ outputNumber: 1, name: "Salida 1", outputType: "digital_output", pulseDurationMs: 1500, enabled: true }]),
 });
 export const dispositivoCambio = z.strictObject(camposDispositivo).partial();
+
+// ── Teléfonos protegidos e importados de un dispositivo ──
+export const telefonoDispositivo = z.strictObject({
+  /** +34… o, para una centralita, sus cifras (3–8): eso sólo con `shortVerified`. */
+  phone: z.string().trim().min(3).max(24),
+  kind: z.enum(["protected", "imported"]).default("protected"),
+  label: textoOpcional(120),
+  shortVerified: z.boolean().default(false),
+  customerId: uuid.nullable().optional(),
+  notes: textoOpcional(500),
+});
+export const bajaTelefonoDispositivo = z.strictObject({
+  /** Además de dejar de protegerlo, quitarlo del router (si nada más lo justifica). */
+  removeFromDevice: z.boolean().default(false),
+  reason: texto(300),
+});
+export const importacionTelefonos = z.strictObject({
+  phones: z.array(z.string().trim().min(3).max(24)).min(1).max(200),
+  kind: z.enum(["protected", "imported"]),
+  label: textoOpcional(120),
+  /** Los números cortos que vengan los ha comprobado un administrador. */
+  shortVerified: z.boolean().default(false),
+});
 
 const horario = z
   .strictObject({
@@ -463,9 +498,21 @@ export const puertaAlta = z.strictObject({
 });
 export const puertaCambio = z.strictObject(camposPuerta).partial();
 
-export const aperturaAdmin = z.strictObject({ reason: textoOpcional(300) });
-export const aperturaPortal = z.strictObject({ doorId: uuid });
-export const aperturaEnlace = z.strictObject({ token: z.string().trim().min(20).max(100), doorId: uuid });
+/** `requestId`: identificador de la pulsación (uuid que genera la pantalla); la misma pulsación no abre dos veces. */
+export const filtroIncidenciasAcceso = z.strictObject({ centerId: uuid.optional(), dias: z.coerce.number().int().min(1).max(90).optional() });
+export const confirmacionSync = z.strictObject({ planHash: z.string().regex(/^[0-9a-f]{32}$/).optional() });
+export const filtroHistorialIncidencias = z.strictObject({
+  centerId: uuid.optional(),
+  deviceId: uuid.optional(),
+  desde: z.string().datetime({ offset: true }).optional(),
+  hasta: z.string().datetime({ offset: true }).optional(),
+  severity: z.enum(["high", "medium", "low"]).optional(),
+  state: z.enum(["open", "resolved"]).optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+});
+export const aperturaAdmin = z.strictObject({ reason: textoOpcional(300), requestId: uuid.optional() });
+export const aperturaPortal = z.strictObject({ doorId: uuid, requestId: uuid.optional() });
+export const aperturaEnlace = z.strictObject({ token: z.string().trim().min(20).max(100), doorId: uuid, requestId: uuid.optional() });
 
 const camposMiembro = {
   fullName: texto(160),

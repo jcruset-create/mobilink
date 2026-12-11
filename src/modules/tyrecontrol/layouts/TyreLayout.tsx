@@ -4,7 +4,7 @@ import { Menu, LogOut, Home, ChevronDown, ChevronRight, Search, X, Building2 } f
 import { useTyreAuth } from "../contexts/TyreAuthContext";
 import { useEmpresaActiva } from "../contexts/EmpresaActivaContext";
 import ElegirEmpresa from "../components/ElegirEmpresa";
-import { NAV, agruparNav, buscarEnMenu, grupoDeRuta, navVisible, siempreVisibles, type GrupoKey, type NavItem } from "../config/navigation";
+import { NAV, agruparNav, buscarEnMenu, grupoDeRuta, navVisible, siempreVisibles, tienePantalla, type GrupoKey, type NavItem } from "../config/navigation";
 import { PERFIL_CLIENTE_LABELS, ROL_LABELS, perfilClienteDe } from "../types";
 import CampanaAvisos from "../components/CampanaAvisos";
 import AsistenteChat from "../components/AsistenteChat";
@@ -96,7 +96,7 @@ export default function TyreLayout() {
     !esSuperadmin &&
     pantallas !== null &&
     !siempreVisibles(soloInformes).includes(pantallaActual) &&
-    !pantallas.includes(pantallaActual);
+    !tienePantalla(pantallas, pantallaActual);
 
   function enlace(item: NavItem, dentro: boolean) {
     const Icon = item.icon;

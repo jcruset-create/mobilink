@@ -42,8 +42,8 @@ const EXCEPCIONES_POR_FICHERO: Record<string, string> = {
   "integrations/ai/openai.ts": "../core/openaiService.ts",
 };
 
-/** Imports permitidos fuera del propio módulo. */
-const IMPORTS_PERMITIDOS = [/^\.\.\/db\.ts$/, /^\.\.\/core\/auth\.ts$/, /\/src\/modules\/self-storage\/types\/enums\.ts$/];
+/** Imports permitidos fuera del propio módulo (`cerrojos.ts` es infraestructura de base de datos, como `db.ts`). */
+const IMPORTS_PERMITIDOS = [/^\.\.\/db\.ts$/, /^\.\.\/cerrojos\.ts$/, /^\.\.\/core\/auth\.ts$/, /\/src\/modules\/self-storage\/types\/enums\.ts$/];
 
 function ficheros(dir: string, ext: RegExp): string[] {
   const out: string[] = [];
@@ -69,6 +69,8 @@ const NO_TABLAS = new Set([
   "conflict", "delete", "update", "function", "schema", "public", "authenticated", "anon",
   // variable de PL/pgSQL (SELECT … INTO tipo_centro), no una tabla
   "tipo_centro",
+  // función de PostgreSQL (FROM jsonb_array_elements_text(...)), no una tabla
+  "jsonb_array_elements_text",
 ]);
 
 describe("aislamiento del módulo Self Storage (código)", () => {

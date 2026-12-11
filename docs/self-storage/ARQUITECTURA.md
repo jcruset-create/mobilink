@@ -1298,15 +1298,24 @@ Confirmado:
 
 Transporte y credenciales:
 
-- Variable de entorno con el **nombre** guardado en el dispositivo
-  (`^[A-Z][A-Z0-9_]{2,80}$`), con JSON
+- **Conexión directa apagada por defecto.** `direct_http` y `vpn_http`
+  sólo funcionan con `SS_ACCESS_DIRECT_DEVICES=1` en el servidor; si no,
+  responden «no configurado» sin abrir ninguna conexión. La vía normal es la
+  pasarela del VPS (`gateway`).
+- Variable de entorno con el **nombre** guardado en el dispositivo. El nombre
+  tiene que empezar por `SS_RUT241_` o `SS_ACCESS_`
+  (`^SS_(RUT241|ACCESS)_[A-Z0-9_]{1,60}$`), para que quien gestiona
+  dispositivos no pueda apuntar a otro secreto del servidor
+  (`DATABASE_URL`, `ACCESS_GATEWAY_SECRET`…) y mandarlo a un router.
+  Contenido: JSON
   `{"username":"…","password":"…","ca":"-----BEGIN CERTIFICATE-----…"}`.
   El valor nunca llega a la base, al log ni al navegador.
 - `ca`: el certificado autofirmado del router se **fija** (pinning).
-- Por Internet sólo `https` con certificado verificado; `http` en claro o
-  `tlsInsecure` sólo se aceptan contra direcciones privadas (VPN/LAN).
-- `vpn_http` exige una dirección privada (10/8, 172.16/12, 192.168/16,
-  100.64/10 de CGNAT/Tailscale).
+- Siempre `https` con certificado verificado. **No hay forma de desactivar
+  la verificación** (el antiguo `tlsInsecure` se ha quitado). `http` en claro
+  sólo contra 127.0.0.1 (pruebas).
+- `vpn_http` exige además una dirección privada (10/8, 172.16/12,
+  192.168/16, 100.64/10 de CGNAT/Tailscale).
 
 ### Sincronización de teléfonos (`rut_whitelist`)
 
@@ -1751,3 +1760,203 @@ duración. Las fechas se toman en día de Madrid.
 **Portal del cliente.** `GET /portal/contracts/:id/deposit`: el cliente ve su
 fianza (depositada, descontada con su motivo, devuelta, saldo y fecha límite).
 No salen las retenciones ni sus notas internas.
+
+## 29. Pasarela de accesos en el VPS (`mobilink-access-server/`)
+
+Los RUT241 están en la VPN de Teltonika RMS (192.168.255.x). Ni Render ni
+Supabase llegan a esas IPs privadas. Por eso las órdenes a los routers pasan
+por un servicio propio en un VPS (OVHcloud) que tiene un cliente OpenVPN
+permanente:
+
+```text
+servidor Mobilink (Render) → HTTPS + firma HMAC → pasarela (VPS) → VPN RMS → RUT241
+```
+
+**Reparto de responsabilidades**
+
+- **Mobilink decide quién puede abrir qué:** contrato, bloqueos, horario y
+  permisos, con `evaluateAccess` (§18).
+- **La pasarela ejecuta y comprueba:**
+  - firma de cada petición;
+  - idempotencia;
+  - caducidad de las aperturas;
+  - impulso fijado en su propio registro;
+  - certificado de cada router fijado por huella;
+  - teléfonos escritos a partir de lo que el router tiene, con los protegidos
+    intactos y comprobados al releer.
+- **Credenciales e IPs de los routers:** solo están en el VPS.
+
+Adaptador comprobado contra el equipo real
+(`mobilink-access-server/src/adapters/teltonika/rut241.ts`):
+
+- **Apertura:** REST `change_state`, con `time` en **milisegundos**.
+- **Teléfonos:** JSON-RPC `uci` sobre `user_groups`, grupo «Puerta», campo
+  `tel`, más `reload_config`. La sección se busca por el nombre del grupo
+  (`seccion: "auto"`); hoy es la «1», pero no se da por hecho.
+- **Formato de los números:** nacional sin `+34`, tal como los recibe la SIM
+  de Orange.
+
+Estado, API, seguridad e instalación:
+[`mobilink-access-server/README.md`](../../mobilink-access-server/README.md).
+
+### 29.1 La app, conectada a la pasarela (migración 0018)
+
+**Tipo de conexión `gateway`** (`integrations/access-devices/gateway.ts`).
+El dispositivo guarda sólo `gateway_key` («reus-puerta-01») y cada salida su
+`gateway_door_key` («reus-principal»): ni IPs, ni credenciales, ni
+duraciones. El servidor firma cada petición con `ACCESS_GATEWAY_SECRET` y
+la manda a `ACCESS_GATEWAY_URL` (https; http sólo en 127.0.0.1).
+
+- **Abrir:** una orden con `Idempotency-Key` = id del evento y caducidad de
+  10 s. `desconocido` no se repite y no se da por abierta.
+- **Teléfonos, por plan** (`applyPhonePlan`), nunca la lista entera:
+  - `ensure`: los calculados por el motor (contratos, autorizados, temporales);
+  - `remove`: los que Mobilink puso y ya no tocan, más los retirados a mano;
+  - `protected`: los registrados en `self_storage_device_phones`.
+
+**Teléfonos registrados** (`modules/accesos/telefonos.ts`):
+
+| Clase | Qué es | ¿Se retira al sincronizar? |
+|---|---|---|
+| `protected` | Acceso administrativo, centralita verificada | Nunca |
+| `imported` | Estaba en el router; nadie lo ha clasificado | No (se conserva) |
+
+- Leer el router muestra las **diferencias**: en el router sin registrar,
+  registrados que faltan y retirados que el router aún tiene.
+- Dar de baja un registrado lo deja en el router salvo que se pida
+  `removeFromDevice`, y ni así si un contrato o acceso vigente lo justifica.
+- Números cortos: sólo con `shortVerified` (un administrador).
+- Ver: `ss.access.view` (mantenimiento no). Cambiar: `ss.devices.manage`.
+
+**Cola de sincronización** (`self_storage_device_syncs`):
+
+| Estado | Significado |
+|---|---|
+| `pending` | Hay algo que enviar |
+| `processing` | En curso (si se queda así más de 5 min, se recupera) |
+| `synced` | Lo deseado está aplicado **y** no quedan retiradas pendientes; la pasarela lo ha confirmado releyendo el router |
+| `failed` | Error; reintento con espera creciente (`next_attempt_at`) |
+| `manual_review` | A medias, grupo equivocado o 8 fallos: espera a una persona («Sincronizar») |
+
+**Incidencia de seguridad:** `pending_removals` no vacío y el estado no es
+`synced`. Significa que un teléfono retirado en Mobilink todavía abre en el
+router.
+
+**Aviso:** al pasar un dispositivo de conectado a desconectado se encola
+`staff.device_offline` para el personal.
+
+**Bloqueo por impago:** el ajuste `access.payment_block_enabled` vale `true`
+por defecto. Con `false` el flujo de deuda sigue (suspensión, avisos), pero no
+bloquea el acceso, y se audita `dunning.access_block_skipped`.
+
+**Adaptador RutOS directo (`rutos.ts`):** el impulso se manda en
+milisegundos, como comprobó el equipo real. `pulseTimeUnit: "s"` lo cambia
+para firmwares antiguos.
+
+**Prueba de punta a punta:** `accesosPasarela.integration.test.ts`. Recorre
+app → pasarela (la de verdad, en el mismo proceso) → RUT241 simulado por
+HTTPS, contra PostgreSQL.
+
+### 29.2 Panel «Control de accesos» y «Mis accesos»
+
+Menú del panel, sección **Control de accesos**:
+
+- **Puertas y dispositivos** (`pages/Puertas.tsx`):
+  - cada dispositivo y cada puerta llevan el distintivo **SIMULACIÓN** o
+    **REAL**. Por la pasarela, el modo lo dice ella (`GET /access-gateway`),
+    no el tipo de conexión;
+  - **ABRIR PUERTA** (naranja) avisa si es una puerta física real;
+    «impulso confirmado» no significa «puerta abierta» (no hay sensor);
+  - un aviso rojo por cada **incidencia de seguridad** y si la pasarela no
+    contesta;
+  - avisa si la clave del dispositivo no está en el registro del VPS;
+  - las salidas por la pasarela muestran su clave de puerta y el impulso del
+    VPS, que no se edita en Mobilink.
+- **Gestionar teléfonos** (`components/TelefonosDispositivo.tsx`):
+  - leer del router y sincronizar (también para liberar una revisión
+    manual);
+  - las diferencias, con «Proteger» o «Importar» para cada número;
+  - protegidos e importados, con alta y baja. Quitar uno del router hay que
+    pedirlo y confirmarlo;
+  - los calculados, con su titular.
+- **Historial y temporales:** la pantalla de Accesos de siempre.
+- **Configuración:** interruptor «Bloqueo del acceso por impago».
+
+**Portal → «Mis accesos»:**
+
+- sus puertas, con horario y el botón **Abrir** si la puerta lo admite. Si
+  el equipo no contesta, avisa de que puede haberse abierto o no y no
+  reintenta;
+- el número al que llamar para abrir (la SIM del dispositivo), si la puerta
+  abre por llamada, y si ahora le dejaría;
+- sus teléfonos que abren llamando (`GET /access/phones`);
+- sus últimas aperturas.
+
+### 29.3 Laboratorio y producción, aperturas sin duplicados e incidencias (migración 0019)
+
+**Etapa del dispositivo** (`self_storage_devices.stage`, `'lab'` por
+defecto):
+
+| | Laboratorio | Producción |
+|---|---|---|
+| Clientes, autorizados y temporales | No abren (`DEVICE_IN_LAB`); no ven la puerta en el portal | Según sus permisos |
+| Sus teléfonos en el router | No se mandan (la lista deseada los excluye) | Sí |
+| Sincronización automática | No escribe en el router (`aplicarSync` → `skipped`) | Sí |
+| Personal | Prueba, abre y sincroniza a mano | Igual |
+
+El cambio de etapa se audita (`device.stage_production` / `device.stage_lab`)
+y el panel pide confirmación para pasar a producción. La pasarela tiene su
+propia `etapa` en el registro del VPS, informativa.
+
+**Aperturas sin duplicados.** Cada pulsación lleva un `requestId` (uuid) que
+el navegador genera al pulsar y repite si reintenta por un fallo de red. Se
+guarda en `access_events.client_request_id` con índice único por empresa. Si
+llega otra vez:
+
+- devuelve el resultado de la primera, con `repeated: true`;
+- **nunca** manda una segunda orden;
+- si el mismo identificador viene de otro actor o para otra puerta, responde
+  409.
+
+**Resultado de una apertura.** `outcome` es lo que enseña el botón, y
+`activationConfirmed` es `true` sólo si el EQUIPO confirmó la activación de
+la salida:
+
+| `outcome` | Botón | Cuándo |
+|---|---|---|
+| — (`available`) | Disponible | Antes de pulsar, si puede abrir |
+| `pending` | Enviando solicitud | En curso (también la misma pulsación repetida mientras la primera sigue) |
+| `sent` | Orden enviada correctamente | El equipo confirmó |
+| `denied` | Acceso denegado | Sin permiso, fuera de horario, laboratorio, límite |
+| `suspended` | Acceso suspendido | Bloqueo (impago, seguridad, incidencia, manual, cliente) |
+| `offline` | Dispositivo desconectado | Equipo o pasarela sin conexión: no se mandó |
+| `error` | Error de comunicación | Rechazo del equipo, o sin respuesta (puede haber llegado o no; no se repite) |
+
+**Nunca se dice «Puerta abierta»:** sin sensor (din1) sólo se sabe que el
+equipo activó la salida. La pasarela responde `aperturaFisica: "sin_sensor"`
+y su `GET /doors/:clave/status` da `estadoPuerta: "desconocido"`.
+
+**Latencia:** `devices.last_latency_ms` guarda la última medida completa
+(servidor → pasarela → router → vuelta) de una prueba o apertura; el panel la
+enseña en verde, ámbar o rojo. Ver
+[`LATENCIA.md`](../../mobilink-access-server/docs/LATENCIA.md).
+
+**Incidencias** (`GET /access-incidents?centerId&dias`, `ss.access.view`;
+pestaña «Incidencias» del panel). Se calculan de lo que ya se guarda, sin
+inventar nada:
+
+- equipos desconectados;
+- sincronizaciones fallidas o en revisión manual;
+- teléfonos retirados que el router aún tiene;
+- números del router sin registrar;
+- aperturas fallidas o sin confirmar de los últimos días.
+
+Una apertura que detecta el equipo desconectado lo marca y avisa al personal
+(`staff.device_offline`) al momento, sin esperar al trabajo periódico.
+
+Pendiente:
+
+- **Pruebas reales en el VPS** (Singapur, ya preparado): necesitan
+  autorización para activar el hardware y para abrir el 443
+  ([GUIA-VPS.md](../../mobilink-access-server/docs/GUIA-VPS.md)).
+- **Sensor de puerta** y **registro de llamadas** del router.

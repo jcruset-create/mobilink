@@ -35,7 +35,10 @@
   // igual, y las llamadas al diario acababan escribiendo en otra tabla.
   "include": [
     "server/connect/**/*.ts",
+    "server/assist/asistenciasSinTaller.ts",
+    "server/assist/asistenciasSinTaller.http.integration.test.ts",
     "server/dispatch/**/*.ts",
+    "server/driver/**/*.ts",
     "server/acuerdos/**/*.ts",
     "server/enrutado/**/*.ts",
     "server/tyrecontrol/**/*.ts",
@@ -58,6 +61,8 @@
     // nada lo dijera, y estuvo tres entregas sin comprobarse.
     "server/recepcionVehiculos/**/*.ts",
     "server/citasWhatsapp/**/*.ts",
+    // De qué taller es una asistencia al crearla (se añade el día que se escribe).
+    "server/assist/tallerAlCrear.ts",
     "server/satisfaction/**/*.ts",
     "server/cierre/**/*.ts",
     // Telemática (receptor TCP de Teltonika). Se añade el día que nace.

@@ -106,7 +106,11 @@ export type HechosPuerta = {
   schedule: Horario;
   timezone: string;
   /** null = la puerta no tiene salida asignada. */
-  salida: null | { enabled: boolean; dispositivo: { enabled: boolean; status: "unknown" | "online" | "offline" } };
+  salida: null | {
+    enabled: boolean;
+    /** stage «lab»: dispositivo en pruebas; sólo el personal puede usarlo. Sin dato = laboratorio (restrictivo). */
+    dispositivo: { enabled: boolean; status: "unknown" | "online" | "offline"; stage?: "lab" | "production" };
+  };
 };
 
 export type HechosContrato = {
@@ -249,6 +253,12 @@ export function evaluateAccess(puerta: HechosPuerta, actor: Actor, at: Date, met
   if (!resultado.granted) return resultado;
 
   if (actor.tipo !== "staff" && !dentroDeHorario(puerta.schedule, at, puerta.timezone)) return deniega("OUTSIDE_SCHEDULE", resultado.contractId);
+
+  // Un dispositivo en LABORATORIO no es para clientes: ni por la app ni por
+  // llamada. Va fuera de `ignorarDispositivo` para que la lista de teléfonos
+  // de un equipo en pruebas no lleve los de clientes.
+  // Restrictivo (INC-10): sin etapa conocida se trata como laboratorio; sólo «production» abre para clientes.
+  if (actor.tipo !== "staff" && puerta.salida && puerta.salida.dispositivo.stage !== "production") return deniega("DEVICE_IN_LAB", resultado.contractId);
 
   if (!op.ignorarDispositivo) {
     if (!puerta.salida) return deniega("DEVICE_NOT_CONFIGURED", resultado.contractId);

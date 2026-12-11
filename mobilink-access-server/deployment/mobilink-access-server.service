@@ -1,0 +1,52 @@
+# /etc/systemd/system/mobilink-access-server.service
+#
+# Pasarela de accesos. Arranca después de la VPN que YA existe en el VPS
+# (openvpn-client@mobilink, que no se toca) y se reinicia sola si cae.
+# Corre con un usuario sin privilegios y con el sistema de ficheros en sólo
+# lectura salvo su carpeta de datos. El código es la versión enlazada en
+# /opt/mobilink-access-server/actual (deployment/actualizar.sh).
+
+[Unit]
+Description=Mobilink Access Server (pasarela de control de accesos)
+Documentation=file:///opt/mobilink-access-server/actual/README.md
+Wants=network-online.target
+After=network-online.target openvpn-client@mobilink.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=mobilink-access
+Group=mobilink-access
+WorkingDirectory=/opt/mobilink-access-server/actual
+EnvironmentFile=/etc/mobilink-access/pasarela.env
+EnvironmentFile=/etc/mobilink-access/secretos.env
+ExecStart=/opt/mobilink-access-server/actual/deployment/mobilink-node src/arrancar.ts
+Restart=always
+RestartSec=5
+
+# Endurecimiento
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/mobilink-access
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

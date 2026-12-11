@@ -1,4 +1,4 @@
-import { Home, LayoutDashboard, Users, Building2, MapPin, Truck, CircleDot, Wrench, Settings, User, ClipboardList, ClipboardCheck, ShieldCheck, Link2, Ruler, BookOpen, Bluetooth, BarChart3, Upload, Archive, CalendarCheck, AlertTriangle, History, HelpCircle, QrCode, Gauge, FileScan, Route, Printer, type LucideIcon } from "lucide-react";
+import { Home, LayoutDashboard, Users, Building2, MapPin, Truck, CircleDot, Wrench, Settings, User, ClipboardList, ClipboardCheck, ShieldCheck, Link2, Ruler, BookOpen, Bluetooth, BarChart3, Upload, Archive, CalendarCheck, AlertTriangle, History, HelpCircle, QrCode, Gauge, FileScan, Route, Printer, Star, type LucideIcon } from "lucide-react";
 import type { Rol } from "../types";
 
 /**
@@ -45,6 +45,9 @@ export const NAV: NavItem[] = [
   { key: "conciliacion-telematica", path: "conciliacion-telematica", label: "Conciliación telemática", icon: Link2, grupo: "flota", roles: ["administrador"] },
   { key: "vehiculos-en-bases", path: "vehiculos-en-bases", label: "Vehículos en bases", icon: MapPin, grupo: "flota", roles: ["administrador", "operador"] },
   { key: "ranking-kilometraje", path: "ranking-kilometraje", label: "Kilómetros por vehículo", icon: Gauge, grupo: "flota", roles: ["administrador"] },
+  // La misma lista que «Kilómetros por vehículo», ya filtrada a los vehículos
+  // con el seguimiento de rendimiento activo (la estrella de la ficha).
+  { key: "rendimiento-seguimiento", path: "rendimiento-seguimiento", label: "Rendimiento (seguimiento)", icon: Star, grupo: "flota", roles: ["administrador"] },
   { key: "km-flota", path: "km-flota", label: "Km de la flota", icon: Gauge, grupo: "flota", roles: ["administrador"] },
   { key: "por-donde-ruedan", path: "por-donde-ruedan", label: "Por dónde ruedan", icon: Route, grupo: "flota", roles: ["administrador"] },
   { key: "disponibles-revisar", path: "disponibles-revisar", label: "Disponibles para revisar", icon: CalendarCheck, grupo: "revisiones", roles: ["administrador", "operador"] },
@@ -102,6 +105,19 @@ export function siempreVisibles(soloInformes?: boolean): string[] {
   return soloInformes ? SIEMPRE_VISIBLES.filter((p) => p !== "dashboard") : SIEMPRE_VISIBLES;
 }
 
+/**
+ * Pantallas que son otra vista de una que ya existe: quien tiene permiso para
+ * la original la ve también, sin tener que dársela a mano usuario a usuario.
+ */
+const VISTA_DE: Record<string, string> = {
+  "rendimiento-seguimiento": "ranking-kilometraje",
+};
+
+/** ¿Este usuario tiene esta pantalla (o la pantalla de la que es una vista)? */
+export function tienePantalla(pantallas: string[], path: string): boolean {
+  return pantallas.includes(path) || (VISTA_DE[path] != null && pantallas.includes(VISTA_DE[path]));
+}
+
 export function navVisible(item: NavItem, rol: Rol | undefined, esSuperadmin: boolean, pantallas?: string[] | null, soloInformes?: boolean): boolean {
   if (item.superadminOnly) return esSuperadmin;
   // el super-admin ve lo de administrador; el resto según su rol
@@ -116,7 +132,7 @@ export function navVisible(item: NavItem, rol: Rol | undefined, esSuperadmin: bo
   // null = todas las del rol; el super-admin no se filtra.
   // Dashboard, Ayuda y Perfil no se filtran nunca: dejar a alguien sin su
   // propia ficha o sin la ayuda no es restringir, es dejarle atrapado.
-  if (!esSuperadmin && pantallas && !siempreVisibles(soloInformes).includes(item.path) && !pantallas.includes(item.path)) {
+  if (!esSuperadmin && pantallas && !siempreVisibles(soloInformes).includes(item.path) && !tienePantalla(pantallas, item.path)) {
     return false;
   }
   return true;

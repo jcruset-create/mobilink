@@ -22,6 +22,7 @@ import TalleresPage from "./pages/TalleresPage";
 import ProveedoresPage from "./pages/ProveedoresPage";
 import BandejaExcepcionesPage from "./pages/BandejaExcepcionesPage";
 import BandejaCalidadPage from "./pages/BandejaCalidadPage";
+import RuedasValidacionPage from "./pages/RuedasValidacionPage";
 import SatisfaccionPage from "./pages/SatisfaccionPage";
 import EstadisticasAsistenciasPage from "./pages/EstadisticasAsistenciasPage";
 import EstadisticasClientePage from "./pages/EstadisticasClientePage";
@@ -35,6 +36,9 @@ import AdminEmpresasPage from "./pages/AdminEmpresasPage";
  * el mismo trozo) cuando el usuario entra a otra cosa.
  */
 const ConnectProApp = lazy(() => import("./modules/connectpro/ConnectProApp"));
+// Mobilink Driver: el portal del conductor. Aparte porque lleva el mapa y no tiene sesión.
+const DriverPortalPage = lazy(() => import("./pages/DriverPortalPage"));
+import { DRIVER_UI } from "./modules/driver/activo";
 const WorkPlannerApp = lazy(() => import("./modules/workplanner/WorkPlannerApp"));
 
 import CobrosDashboard from "./modules/cobros/pages/CobrosDashboard";
@@ -183,6 +187,9 @@ export default function App() {
       <Route path="/informe/:token" element={<RoadsideReportPage />} />
       {/* Valoración pública: sin sesión, igual que el seguimiento y el informe. */}
       <Route path="/valoracion/:token" element={<SatisfactionPublicPage />} />
+      {/* Mobilink Driver: el conductor rellena lo que pide la central. Sin
+          sesión; el token va en el fragmento (#), no en la ruta. */}
+      {DRIVER_UI && <Route path="/conductor" element={<DriverPortalPage />} />}
       {/* Alta de un operario: el enlace que recibe por SMS. Sin sesión. */}
       <Route path="/alta/:token" element={<AltaOperarioPage />} />
       <Route path="/flota" element={<FlotaMapPage />} />
@@ -195,6 +202,8 @@ export default function App() {
       <Route path="/asistencias/talleres" element={<TalleresPage />} />
       <Route path="/asistencias/bandeja" element={<BandejaExcepcionesPage />} />
       <Route path="/asistencias/calidad" element={<BandejaCalidadPage />} />
+      {/* F2-5: bandeja de validación de ruedas. Sin la llave, la página lo dice y el menú no la enseña. */}
+      <Route path="/asistencias/ruedas-validar" element={<RuedasValidacionPage />} />
       <Route path="/asistencias/satisfaccion" element={<SatisfaccionPage />} />
       <Route path="/asistencias/estadisticas" element={<EstadisticasAsistenciasPage />} />
       <Route path="/asistencias/estadisticas/cliente" element={<EstadisticasClientePage />} />

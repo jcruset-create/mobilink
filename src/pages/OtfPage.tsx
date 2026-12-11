@@ -153,14 +153,16 @@ export default function OtfPage() {
       </header>
 
       <div className="mx-auto w-full max-w-[1400px] p-4">
-        <div className="grid gap-4 lg:grid-cols-[380px_minmax(0,1fr)]">
+        {/* grid-cols-1 = minmax(0,1fr): sin ella la columna del móvil crecía hasta
+            la fila de botones del detalle y la página quedaba más ancha que la pantalla. */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[380px_minmax(0,1fr)]">
           {/* Lista */}
           <div className="space-y-2">
             {loading ? (
               <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-6 text-center text-sm text-slate-500">Cargando…</div>
             ) : visibles.length === 0 ? (
               <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-6 text-center text-sm text-slate-500">
-                {pestana && pestana !== "nueva" ? `Sin OTF en «${TITULO_PESTANA[pestana]}».` : "Sin OTF. Crea una nueva."}
+                {pestana && pestana !== "nueva" ? `Sin OTF en «${TITULO_PESTANA[pestana]}».` : "Sin OTF abiertas. Crea una nueva o mira «Últimas cerradas»."}
               </div>
             ) : (
               visibles.map((o) => (
@@ -356,7 +358,9 @@ function NewOtfModal({ otf, places, techs, vehicles, onPlaceCreated, onClose, on
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-12">
+    // El fondo es el que desplaza: en iPhone una ventana fija más alta que la
+    // pantalla no se podía bajar y no se llegaba al botón de crear.
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/60 p-4 pt-12 pb-[max(2rem,env(safe-area-inset-bottom))]">
       <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-800 p-5 text-slate-100 shadow-2xl">
         <h2 className="mb-3 text-lg font-black">{editando ? `Editar OTF · ${otf.clientName}` : "Nueva OTF"}</h2>
         <div className="space-y-3">
@@ -393,10 +397,10 @@ function NewOtfModal({ otf, places, techs, vehicles, onPlaceCreated, onClose, on
           </div>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Fecha programada">
-              <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className={inputCls} />
+              <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className={`${inputCls} ${inputFechaCls}`} />
             </Field>
             <Field label="Hora (opcional)">
-              <input type="time" value={hora} disabled={!fecha} onChange={(e) => setHora(e.target.value)} className={inputCls} />
+              <input type="time" value={hora} disabled={!fecha} onChange={(e) => setHora(e.target.value)} className={`${inputCls} ${inputFechaCls}`} />
             </Field>
           </div>
           <Field label="Notas">
@@ -730,8 +734,9 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
 
   return (
     <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-4">
-      <div className="flex items-center justify-between">
-        <div>
+      {/* En el móvil, datos arriba y botones debajo; desde sm, a los dos lados. */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
           <h2 className="text-lg font-black text-slate-100">{otf.clientName}</h2>
           <div className="text-sm text-slate-400">{otf.baseName || otf.direccion || "—"}{otf.assignedTechName ? ` · ${otf.assignedTechName}` : ""}</div>
           {(otf.contactoNombre || otf.contactoTelefono) && (
@@ -743,7 +748,7 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
             </div>
           )}
         </div>
-        <div className="text-right">
+        <div className="sm:text-right">
           {otf.enEspera ? (
             <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-xs font-bold text-amber-300">
               Pendiente · empieza al cerrar la asistencia #{otf.esperaAsistenciaId}
@@ -1042,7 +1047,7 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
               onChange={(n, falta) => { setNeumaticos(n); setFaltaNeumaticos(falta); }}
             />
           ) : (
-            <TyreControlVehiculo plate={plate} modo="completo" />
+            <TyreControlVehiculo plate={plate} otfId={otf.id} modo="completo" />
           )}
         </div>
         {/*
@@ -1165,11 +1170,14 @@ function PlantillasModal({ onClose, onChanged }: { onClose: () => void; onChange
   );
 }
 
+// En iOS Safari los <input type="date|time"> traen un ancho mínimo propio y una
+// altura distinta: sin esto se salen de la columna (se veía en la Nueva OTF).
+const inputFechaCls = "min-w-0 max-w-full appearance-none min-h-[2.5rem]";
 const inputCls = "w-full rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500/40";
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <label className="block">
+    <label className="block min-w-0">
       <span className="mb-1 block text-xs font-bold text-slate-400">{label}</span>
       {children}
     </label>

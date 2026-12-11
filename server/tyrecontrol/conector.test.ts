@@ -18,7 +18,15 @@ vi.mock("./sesion.ts", () => ({
   olvidarSesionTc: () => {},
 }));
 
-const { escrituraHabilitada, llamarRpc } = await import("./conector.ts");
+const { entornoEscrituraPermitido, escrituraHabilitada, llamarRpc } = await import("./conector.ts");
+
+const URL_PRUEBAS = "https://ficticio-de-pruebas.supabase.co";
+let urlAntes: string | undefined;
+beforeEach(() => { urlAntes = process.env.SUPABASE_URL; process.env.SUPABASE_URL = URL_PRUEBAS; });
+afterEach(() => {
+  if (urlAntes === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = urlAntes;
+  delete process.env.TC_ESCRITURA_EMPRESAS; delete process.env.VITE_SUPABASE_URL;
+});
 
 beforeEach(() => { rpcLlamados = []; respuestaRpc = { data: { ok: true }, error: null }; });
 afterEach(() => { delete process.env.TYRE_CONTROL_WRITE_ENABLED; });
@@ -83,5 +91,53 @@ describe("Errores normalizados", () => {
     respuestaRpc = { data: null, error: { message: "JWT expired" } };
     await llamarRpc("TC_VEHICLE_STATE", "tc_revision_estado");
     expect(rpcLlamados).toEqual(["tc_revision_estado", "tc_revision_estado"]);
+  });
+});
+
+describe("Puerta de escritura (F2 · unidad 6): entorno y lista blanca de empresas", () => {
+  beforeEach(() => { process.env.TYRE_CONTROL_WRITE_ENABLED = "true"; });
+
+  it("con la URL de producción no escribe, aunque todo lo demás esté encendido", async () => {
+    process.env.SUPABASE_URL = "https://qhbtpebfkckzmtdcutvv.supabase.co";
+    const r = await llamarRpc("TC_TYRE_REMOVE", "tc_desmontar_neumatico", {}, { empresaId: "e1" });
+    expect(r).toMatchObject({ ok: false, codigo: "tc_entorno_produccion", reintentable: false });
+    expect(rpcLlamados).toEqual([]);
+  });
+
+  it("la referencia de producción en VITE_SUPABASE_URL también cierra", () => {
+    process.env.VITE_SUPABASE_URL = "https://QHBTPEBFKCKZMTDCUTVV.supabase.co";
+    expect(entornoEscrituraPermitido()).toEqual({ ok: false, codigo: "tc_entorno_produccion" });
+  });
+
+  it("falla cerrado: sin URL o con una URL que no se entiende, no escribe", async () => {
+    delete process.env.SUPABASE_URL;
+    expect((await llamarRpc("TC_TYRE_REPAIR", "tc_registrar_reparacion")).ok).toBe(false);
+    process.env.SUPABASE_URL = "esto no es una url";
+    expect(await llamarRpc("TC_TYRE_REPAIR", "tc_registrar_reparacion")).toMatchObject({ codigo: "tc_entorno_desconocido" });
+    expect(rpcLlamados).toEqual([]);
+  });
+
+  it("la lectura no pasa por la puerta: con la URL de producción sigue leyendo", async () => {
+    process.env.SUPABASE_URL = "https://qhbtpebfkckzmtdcutvv.supabase.co";
+    expect((await llamarRpc("TC_VEHICLE_STATE", "tc_revision_estado")).ok).toBe(true);
+  });
+
+  it("TC_ESCRITURA_EMPRESAS puesta: solo escribe en las empresas de la lista", async () => {
+    process.env.TC_ESCRITURA_EMPRESAS = " AAAA-1 , bbbb-2 ";
+    expect(await llamarRpc("TC_TYRE_REMOVE", "x", {}, { empresaId: "cccc-3" }))
+      .toMatchObject({ ok: false, codigo: "empresa_no_autorizada", reintentable: false });
+    expect(await llamarRpc("TC_TYRE_REMOVE", "x", {})).toMatchObject({ ok: false, codigo: "empresa_no_autorizada" });
+    expect(rpcLlamados).toEqual([]);
+    expect((await llamarRpc("TC_TYRE_REMOVE", "x", {}, { empresaId: "aaaa-1" })).ok).toBe(true);
+    expect(rpcLlamados).toEqual(["x"]);
+  });
+
+  it("TC_ESCRITURA_EMPRESAS puesta y vacía: ninguna empresa", async () => {
+    process.env.TC_ESCRITURA_EMPRESAS = "";
+    expect(await llamarRpc("TC_TYRE_REMOVE", "x", {}, { empresaId: "aaaa-1" })).toMatchObject({ codigo: "empresa_no_autorizada" });
+  });
+
+  it("sin TC_ESCRITURA_EMPRESAS, el comportamiento de antes: no filtra por empresa", async () => {
+    expect((await llamarRpc("TC_TYRE_REMOVE", "x", {})).ok).toBe(true);
   });
 });
