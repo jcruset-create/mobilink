@@ -63,16 +63,27 @@ async function vehiculosEnlazados(db: Consultable, imeis: string[]): Promise<Map
   const salida = new Map<string, VehiculoEnlazado>();
   if (imeis.length === 0) return salida;
   const { rows: hay } = await db.query(
-    `select to_regclass('public.integration_mappings') is not null as mapeos,
-            to_regclass('public.tc_vehiculos') is not null as vehiculos,
-            to_regclass('public.tc_tipos_vehiculo') is not null as tipos`,
+    `select to_regclass('public.integration_mappings') is not null as mapeos`,
   );
   if (!hay[0]?.mapeos) return salida;
-  const conFicha = Boolean(hay[0].vehiculos);
-  const conTipo = conFicha && Boolean(hay[0].tipos);
+  // La ficha del vehículo no tiene las mismas columnas en todas las bases (en
+  // producción hay bastidor; en la base de pruebas, no). Solo se piden las que
+  // existen, de una lista cerrada, para que una columna que falta no tumbe el
+  // panel. Sin empresa_id no se cruza: el aislamiento entre empresas va antes.
+  const { rows: cols } = await db.query(
+    `select table_name, column_name from information_schema.columns
+      where table_schema = 'public' and table_name in ('tc_vehiculos', 'tc_tipos_vehiculo')`,
+  );
+  const tiene = (t: string, c: string) => cols.some((r) => r.table_name === t && r.column_name === c);
+  const conFicha = tiene("tc_vehiculos", "id") && tiene("tc_vehiculos", "empresa_id");
+  const conTipo =
+    conFicha && tiene("tc_vehiculos", "tipo_vehiculo_id") && tiene("tc_tipos_vehiculo", "id") && tiene("tc_tipos_vehiculo", "nombre");
+  const camposFicha = conFicha
+    ? ["matricula", "bastidor", "numero_unidad", "marca", "modelo"].filter((c) => tiene("tc_vehiculos", c))
+    : [];
   const { rows } = await db.query(
     `select m.tenant_id, m.external_code as imei, m.mobilink_id
-            ${conFicha ? ", v.matricula, v.bastidor, v.numero_unidad, v.marca, v.modelo" : ""}
+            ${camposFicha.map((c) => `, v.${c}`).join("")}
             ${conTipo ? ", t.nombre as tipo" : ""}
        from integration_mappings m
        ${conFicha ? "left join tc_vehiculos v on v.id::text = m.mobilink_id and v.empresa_id::text = m.tenant_id" : ""}
