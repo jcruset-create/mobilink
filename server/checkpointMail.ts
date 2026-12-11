@@ -20,6 +20,7 @@
  *   CHECKPOINT_AVISO_A        a quién avisar cuando algo no cuadre
  */
 import { ImapFlow } from "imapflow";
+import { nuevoClienteImap } from "./imapCliente";
 import { simpleParser } from "mailparser";
 import { supabase } from "./supabase.ts";
 import { getMailTransport } from "./mail.ts";
@@ -84,11 +85,11 @@ export async function revisarBuzonCheckpoint(): Promise<PasadaCheckpoint | { err
   const cfg = config();
   if (!cfg) return { error: "Sin configurar (faltan CHECKPOINT_IMAP_HOST/USER/PASS)" };
 
-  const cliente = new ImapFlow({
+  const cliente = nuevoClienteImap({
     host: cfg.host, port: cfg.port, secure: true,
     auth: { user: cfg.user, pass: cfg.pass },
     logger: false,
-  });
+  }, "checkpoint");
 
   const out: PasadaCheckpoint = {
     correos: 0, importados: 0, errores: 0,
