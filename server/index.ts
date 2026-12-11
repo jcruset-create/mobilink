@@ -7,6 +7,7 @@ import fs from "fs";
 import crypto from "crypto";
 import multer from "multer";
 import PDFDocument from "pdfkit";
+import { dibujarMovimientos, movimientosDeViajes, type LugarConocido } from "./webfleet/movimientos.ts";
 import sharp from "sharp";
 import nodemailer from "nodemailer";
 import { fileURLToPath } from "url";
@@ -1867,29 +1868,6 @@ async function getWebfleetTracks(objectno: string, fromMs: number, toMs: number)
 }
 
 // Paradas = huecos entre el fin de un viaje y el inicio del siguiente (umbral en segundos)
-type VehicleStop = { n: number; lat: number; lng: number; place: string; arrival: number; departure: number; durationSec: number };
-function computeStops(trips: WebfleetTrip[], minSec: number): VehicleStop[] {
-  const stops: VehicleStop[] = [];
-  let n = 0;
-  for (let i = 0; i < trips.length - 1; i++) {
-    const endMs = new Date(trips[i].end_time).getTime();
-    const nextStartMs = new Date(trips[i + 1].start_time).getTime();
-    const gap = Math.round((nextStartMs - endMs) / 1000);
-    if (gap >= minSec) {
-      n++;
-      stops.push({
-        n,
-        lat: Number(trips[i].end_latitude) / 1_000_000,
-        lng: Number(trips[i].end_longitude) / 1_000_000,
-        place: trips[i].end_postext || "Parada",
-        arrival: endMs,
-        departure: nextStartMs,
-        durationSec: gap,
-      });
-    }
-  }
-  return stops;
-}
 
 function fmtDuration(sec: number): string {
   const m = Math.round(sec / 60);
@@ -12028,11 +12006,16 @@ async function buildVehicleTrackingPdfBuffer(
     getWebfleetTrips(objectno, fromMs, toMs),
     getWebfleetTracks(objectno, fromMs, toMs).catch(() => [] as { lat: number; lng: number }[]),
   ]);
-  const stops = computeStops(trips, minStopSec);
+  // Los lugares conocidos (taller, base, clientes) dan nombre a salidas y llegadas.
+  const lugares = await db
+    .query(`SELECT nombre, lat, lng FROM roadside_known_places WHERE active = true`)
+    .then((r) => r.rows.map((l: any) => ({ nombre: String(l.nombre), lat: Number(l.lat), lng: Number(l.lng) })))
+    .catch(() => [] as LugarConocido[]);
+  const movs = movimientosDeViajes(trips, { minParadaSec: minStopSec, lugares });
 
   const totalKm = trips.reduce((s, t) => s + (t.distance || 0), 0) / 1000;
   const driveSec = trips.reduce((s, t) => s + (t.duration || 0), 0);
-  const stoppedSec = stops.reduce((s, st) => s + st.durationSec, 0);
+  const stoppedSec = movs.reduce((s, m) => s + (m.paradoSec ?? 0), 0);
   const driver = trips.find((t) => t.drivername)?.drivername || "-";
   const firstStart = trips.length ? new Date(trips[0].start_time).getTime() : null;
   const lastEnd = trips.length ? new Date(trips[trips.length - 1].end_time).getTime() : null;
@@ -12062,7 +12045,7 @@ async function buildVehicleTrackingPdfBuffer(
   row("Km recorridos:", `${totalKm.toFixed(1)} km`);
   row("Tiempo en marcha:", fmtDuration(driveSec));
   row("Tiempo parado total:", fmtDuration(stoppedSec));
-  row("Nº de paradas:", String(stops.length));
+  row("Nº de movimientos:", String(movs.length));
   row("Primera salida:", firstStart ? formatDateEs(firstStart) : "-");
   row("Última llegada:", lastEnd ? formatDateEs(lastEnd) : "-");
   if (opts.fases?.length) {
@@ -12072,47 +12055,29 @@ async function buildVehicleTrackingPdfBuffer(
     for (const f of opts.fases) row(`${f.etiqueta}:`, f.ms ? formatDateEs(f.ms) : "-");
   }
 
-  if (track.length > 0 || stops.length > 0) {
+  // En el mapa, el número de cada movimiento en su lugar de llegada.
+  const marcas = movs.map((m) => ({ n: m.n, lat: m.llegadaLat, lng: m.llegadaLng }));
+  if (track.length > 0 || marcas.length > 0) {
     doc.moveDown(0.8);
     doc.fontSize(13).font("Helvetica-Bold").text("Recorrido");
     doc.moveDown(0.3);
     try {
-      const mapBuf = await buildTrackMapImage(track, stops);
+      const mapBuf = await buildTrackMapImage(track, marcas);
       // Sin "align": pdfkit solo admite center/right y la izquierda ya es el
       // valor por defecto, así que la opción anterior no hacía nada.
       if (mapBuf) doc.image(mapBuf, { fit: [480, 380] as [number, number] });
     } catch { /* sin mapa */ }
   }
 
-  doc.moveDown(0.8);
-  doc.fontSize(13).font("Helvetica-Bold").text("Paradas");
-  doc.moveDown(0.3);
-  if (stops.length === 0) {
-    doc.fontSize(10).font("Helvetica").text("Sin paradas registradas en el periodo.");
-  } else {
-    for (const s of stops) {
-      doc.fontSize(10).font("Helvetica-Bold").text(`${s.n}. ${s.place}`);
-      doc.fontSize(9).font("Helvetica").text(
-        `   Llegada: ${formatDateEs(s.arrival)}  ·  Salida: ${formatDateEs(s.departure)}  ·  Parado: ${fmtDuration(s.durationSec)}`
-      );
-      doc.moveDown(0.2);
-    }
-  }
-
-  doc.moveDown(0.6);
-  doc.fontSize(13).font("Helvetica-Bold").text("Trayectos");
-  doc.moveDown(0.3);
-  if (trips.length === 0) {
-    doc.fontSize(10).font("Helvetica").text("Sin trayectos en el periodo.");
-  } else {
-    for (const t of trips) {
-      doc.fontSize(9).font("Helvetica").text(
-        `${formatDateEs(new Date(t.start_time).getTime())} → ${formatDateEs(new Date(t.end_time).getTime())}  ·  ` +
-        `${((t.distance || 0) / 1000).toFixed(1)} km  ·  ${fmtDuration(t.duration || 0)}  ·  ` +
-        `máx ${t.max_speed ?? "-"} km/h  ·  ${t.end_postext || ""}`
-      );
-    }
-  }
+  // Una fila por movimiento: salida, viaje, llegada y tiempo parado.
+  doc.addPage();
+  doc.fontSize(13).font("Helvetica-Bold").fillColor("#000000").text("Movimientos", doc.page.margins.left, doc.page.margins.top);
+  doc.fontSize(8).font("Helvetica").fillColor("#64748b").text(
+    `Hora y lugar de salida, tiempo de viaje y km, hora y lugar de llegada, y tiempo parado allí hasta la salida siguiente. ` +
+    `Las paradas de menos de ${Math.round(minStopSec / 60)} min no cortan el movimiento: se indican como «paradas cortas».`
+  );
+  doc.fillColor("#000000").moveDown(0.5);
+  dibujarMovimientos(doc, movs);
 
   doc.end();
   return finished;
