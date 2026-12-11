@@ -859,15 +859,28 @@ export async function historialOperacion(opId: number): Promise<EntradaHistorial
   return [...au, ...ev].sort((a, b) => a.momentoMs - b.momentoMs);
 }
 
+/** La fecha más reciente de las que haya (ms); null si no hay ninguna. */
+function ultimoCambio(...xs: unknown[]): number | null {
+  const ns = xs.map((x) => (x == null ? NaN : Number(x))).filter((n) => Number.isFinite(n) && n > 0);
+  return ns.length ? Math.max(...ns) : null;
+}
+
 export async function resumenSincronizacion(assistanceId: number, ve: (op: Operacion) => boolean): Promise<{
   porEstadoSync: Record<string, number>;
   operaciones: { id: number; tipo: string; rol: string; codigoPosicion: string; secuencia: number; estado: string; estadoSync: string | null;
     syncDetalle: string | null; requiereRectificacion: boolean; intentos: number | null; colaEstado: string | null;
-    enviadoAtMs: number | null; confirmadoAtMs: number | null; ultimoEvento: { evento: string; momentoMs: number } | null }[];
+    enviadoAtMs: number | null; confirmadoAtMs: number | null; ultimoEvento: { evento: string; momentoMs: number } | null;
+    /** F2-8: fecha del último cambio de la operación (la mayor entre la operación y su fila de cola). */
+    updatedAtMs: number | null;
+    /** F2-8: por qué falló o se paró el envío (código y mensaje de la cola, recortado). Sin datos del neumático. */
+    errorCodigo: string | null; errorMensaje: string | null;
+    /** F2-8: si con las llaves de AHORA esta operación se escribiría de verdad en TC (si no, queda en simulacro). */
+    escrituraActiva: boolean }[];
   rectificacionesPendientes: number;
 }> {
   const r = await db.query(
-    `SELECT o.*, q.status AS cola_estado, q.retry_count AS cola_intentos, s.enviado_at_ms, s.confirmado_at_ms,
+    `SELECT o.*, q.status AS cola_estado, q.retry_count AS cola_intentos, q.error_code AS cola_error_codigo,
+            q.error_message AS cola_error_mensaje, q.updated_at_ms AS cola_updated_at_ms, s.enviado_at_ms, s.confirmado_at_ms,
             (SELECT row_to_json(e) FROM (SELECT evento, momento_ms FROM asistencia_tc_op_eventos WHERE operacion_id = o.id ORDER BY id DESC LIMIT 1) e) AS ultimo
        FROM asistencia_tc_operaciones o
        LEFT JOIN integration_operations q ON q.id = o.integration_operation_id
@@ -888,6 +901,10 @@ export async function resumenSincronizacion(assistanceId: number, ve: (op: Opera
       intentos: x.cola_intentos == null ? null : Number(x.cola_intentos), colaEstado: x.cola_estado ?? null,
       enviadoAtMs: x.enviado_at_ms == null ? null : Number(x.enviado_at_ms), confirmadoAtMs: x.confirmado_at_ms == null ? null : Number(x.confirmado_at_ms),
       ultimoEvento: x.ultimo ? { evento: x.ultimo.evento, momentoMs: Number(x.ultimo.momento_ms) } : null,
+      updatedAtMs: ultimoCambio(x.updated_at_ms, x.cola_updated_at_ms, x.ultimo?.momento_ms),
+      errorCodigo: x.cola_error_codigo ?? null,
+      errorMensaje: x.cola_error_mensaje == null ? null : String(x.cola_error_mensaje).slice(0, 200),
+      escrituraActiva: estadoSyncAlValidar(op) === "PENDIENTE",
     });
   }
   const rect = (await db.query(`SELECT operacion_id FROM asistencia_tc_rectificaciones WHERE assistance_id = $1 AND estado = 'PENDIENTE'`, [assistanceId])).rows;

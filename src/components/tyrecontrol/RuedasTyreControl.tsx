@@ -13,38 +13,27 @@
  * vehículo de una empresa que quien mira no puede consultar llega sin plano.
  * Si la ruta no existe (llaves TC_VINCULO_EMPRESA / TC_RUEDAS apagadas) o no
  * hay ningún vehículo vinculado, el bloque no se pinta.
+ *
+ * F2-8: los datos salen del contexto (`useHojaApi`). En la web del técnico
+ * (`RuedasOperario`) es el mismo bloque con las rutas `/api/roadside-operator`
+ * y lo que él puede hacer. En móvil (390 px) no desborda: `min-w-0`, recorte
+ * horizontal y las cajas de la rejilla a la medida del ancho real.
  */
 import { useCallback, useEffect, useState } from "react";
 
-import { apiFetch } from "../../modules/apiFetch";
-import { API_BASE, getAdminHeaders } from "../../modules/workshopApi";
 import { LETRA_TIPO, VERBO_TIPO, type OperacionHoja, type TipoOperacion } from "../../../shared/hojaRuedas";
 import { decorarCaja } from "./CajaRueda";
 import HojaRueda from "./HojaRueda";
-import { hojaApi } from "./hojaApi";
+import { useHojaApi, type RespuestaRuedas } from "./hojaApi";
 import OperacionesRuedas from "./OperacionesRuedas";
 import { PlanoTc } from "./PlanoTc";
 import {
-  ANCHO_MAX_PLANO, COLOR_GOMA, TEXTO_GOMA, alternar, alternarEje, etiquetaEje, formatoMm, modoPlano, nombreCorto,
+  ANCHO_MAX_PLANO, COLOR_GOMA, TEXTO_GOMA, alternar, alternarEje, anchoCajaRejilla, etiquetaEje, formatoMm, maxPorLado, modoPlano, nombreCorto,
   type EstadoGoma, type RuedaPanel,
 } from "./ruedasLogica";
 
 type Rol = "tractora" | "remolque";
-type PlanoPanel = {
-  imagenUrl: string | null; configuracion: string | null; coordenadas: "tc" | "configuracion" | "ninguna";
-  calibrado: boolean; cuadra: boolean; faltan: string[]; sobran: string[]; posiciones: RuedaPanel[];
-};
-type VehiculoRuedas = {
-  rol: Rol; matricula: string;
-  vinculo: { estado: string; restringido: boolean };
-  vehiculo: {
-    matricula: string; marca: string | null; modelo: string | null; tipo: string | null;
-    kmTc?: number | null; kmTcActualizadoAt?: string | null;
-  } | null;
-  plano: PlanoPanel | null;
-  error?: string;
-};
-type Respuesta = { vehiculos: VehiculoRuedas[]; operaciones: unknown[]; hoja?: boolean };
+type Respuesta = RespuestaRuedas;
 
 /** La hoja abierta: ruedas nuevas de un tipo, o una operación existente. */
 type HojaAbierta = { tipo: TipoOperacion; codigos: string[]; existente?: OperacionHoja };
@@ -60,7 +49,7 @@ function fecha(f: string | null): string {
 }
 
 /** Ancho real del bloque: por debajo de 480 px el plano va por ejes. */
-function useAncho() {
+export function useAncho() {
   const [el, ref] = useState<HTMLElement | null>(null);
   const [ancho, setAncho] = useState<number | null>(null);
   useEffect(() => {
@@ -75,7 +64,8 @@ function useAncho() {
   return { ref, ancho };
 }
 
-export default function RuedasTyreControl({ assistanceId }: { assistanceId: number }) {
+export default function RuedasTyreControl({ assistanceId, titulo = "🛞 Ruedas · TyreControl" }: { assistanceId: number; titulo?: string }) {
+  const api = useHojaApi();
   // Lo cargado, con la asistencia de la que es: al cambiar de asistencia no se enseña la anterior.
   const [carga, setCarga] = useState<{ id: number; datos: Respuesta | null } | null>(null);
   const [rol, setRol] = useState<Rol | null>(null);
@@ -86,9 +76,8 @@ export default function RuedasTyreControl({ assistanceId }: { assistanceId: numb
 
   useEffect(() => {
     let vivo = true;
-    apiFetch(`${API_BASE}/api/tyrecontrol/asistencias/${assistanceId}/ruedas`, { headers: getAdminHeaders() })
-      .then(async (r) => (r.ok ? ((await r.json()) as Respuesta) : null))
-      .catch(() => null)
+    void api.ruedas(assistanceId)
+      .then((r): Respuesta | null => (r.ok ? r.body : null))
       .then((x) => {
         if (!vivo) return;
         setCarga({ id: assistanceId, datos: x });
@@ -96,14 +85,14 @@ export default function RuedasTyreControl({ assistanceId }: { assistanceId: numb
         setRol((actual) => (x?.vehiculos.some((v) => v.rol === actual) ? actual : x?.vehiculos[0]?.rol ?? null));
       });
     return () => { vivo = false; };
-  }, [assistanceId]);
+  }, [api, assistanceId]);
 
   const hojaOn = carga?.id === assistanceId && carga.datos?.hoja === true;
   const recargarOperaciones = useCallback(() => {
-    void hojaApi.listar(assistanceId).then((r) => {
+    void api.listar(assistanceId).then((r) => {
       if (r.ok) setOperaciones({ id: assistanceId, lista: r.body.operaciones ?? [] });
     });
-  }, [assistanceId]);
+  }, [api, assistanceId]);
   // F2-4: las operaciones solo se piden con la hoja encendida.
   useEffect(() => { if (hojaOn) recargarOperaciones(); }, [hojaOn, recargarOperaciones]);
 
@@ -119,16 +108,19 @@ export default function RuedasTyreControl({ assistanceId }: { assistanceId: numb
   const delRol = todas.filter((o) => o.rol === v.rol);
   const vivasEn = (codigo: string) => delRol.filter((o) => o.codigoPosicion === codigo && VIVA(o));
   const porValidar = todas.filter((o) => o.estado === "PENDIENTE_VALIDAR").length;
-  const sinNeumatico = elegidas.some((p) => !p.neumatico || !p.montajeActualId);
+  // El técnico no recibe el testigo de montaje: basta con que haya neumático (el servidor lo comprueba en TC).
+  const sinNeumatico = elegidas.some((p) => !p.neumatico || (api.capacidades.testigo && !p.montajeActualId));
+  // Cajas de la rejilla a la medida del ancho real (390 px: sin desborde con gemelas).
+  const cajaW = estrecho && ancho != null && plano ? anchoCajaRejilla(ancho, maxPorLado(plano.posiciones)) : 64;
   const kmTc = v.vehiculo?.kmTc != null
     ? { km: v.vehiculo.kmTc, atMs: v.vehiculo.kmTcActualizadoAt ? Date.parse(v.vehiculo.kmTcActualizadoAt) || 0 : 0 } : null;
 
   const cambiarRol = (r: Rol) => { setRol(r); setSeleccion([]); };
 
   return (
-    <section ref={ref} className="rounded-xl border border-cyan-500/30 bg-slate-900/60 p-3 text-sm text-slate-100" aria-label="Ruedas · TyreControl">
+    <section ref={ref} className="min-w-0 max-w-full overflow-x-clip rounded-xl border border-cyan-500/30 bg-slate-900/60 p-2 text-sm text-slate-100 sm:p-3" aria-label={titulo.replace(/^\S+\s/, "")}>
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h4 className="font-black text-cyan-200">🛞 Ruedas · TyreControl</h4>
+        <h4 className="font-black text-cyan-200">{titulo}</h4>
         {plano && (
           <span className="text-xs text-slate-400">
             {plano.posiciones.length} posiciones · {montadas} con neumático
@@ -186,8 +178,8 @@ export default function RuedasTyreControl({ assistanceId }: { assistanceId: numb
             escalaCaja={modo.escala}
             maxWidth={ANCHO_MAX_PLANO}
             huecoPx={2}
-            cajaRejilla={estrecho ? { width: 64, minHeight: 64 } : { width: 92, minHeight: 84 }}
-            claseRejilla="flex flex-col items-center gap-2.5 rounded-lg bg-slate-950/70 p-2 sm:p-3"
+            cajaRejilla={estrecho ? { width: cajaW, minHeight: 64 } : { width: 92, minHeight: 84 }}
+            claseRejilla={`flex max-w-full flex-col items-center gap-2.5 overflow-x-auto rounded-lg bg-slate-950/70 ${estrecho ? "p-1" : "p-2 sm:p-3"}`}
             cabeceraRejilla={
               <div className="rounded-md border border-dashed border-slate-600 px-6 py-1 text-[11px] text-slate-400">
                 {v.rol === "tractora" ? "cabina" : "enganche"}
@@ -209,8 +201,8 @@ export default function RuedasTyreControl({ assistanceId }: { assistanceId: numb
           {elegidas.length > 0 && <DetalleSeleccion ruedas={elegidas} />}
 
           {elegidas.length > 0 && (
-            <div className="sticky bottom-2 z-10 mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-cyan-500/40 bg-slate-800/95 p-2 shadow-lg backdrop-blur" role="toolbar" aria-label="Acciones sobre las ruedas seleccionadas">
-              <span className="w-full px-1 text-sm font-black text-cyan-100 sm:mr-auto sm:w-auto">
+            <div className="sticky bottom-2 z-10 mt-3 grid grid-cols-3 items-center gap-1.5 rounded-xl sm:flex sm:flex-wrap border border-cyan-500/40 bg-slate-800/95 p-2 shadow-lg backdrop-blur" role="toolbar" aria-label="Acciones sobre las ruedas seleccionadas">
+              <span className="col-span-2 row-start-1 px-1 text-sm font-black text-cyan-100 sm:mr-auto">
                 {elegidas.length} {elegidas.length === 1 ? "rueda" : "ruedas"}
               </span>
               {(["REPARACION", "SUSTITUCION", "DESMONTAJE"] as TipoOperacion[]).map((t) => {
@@ -219,13 +211,13 @@ export default function RuedasTyreControl({ assistanceId }: { assistanceId: numb
                   <button key={t} type="button" disabled={!activo}
                     title={!hojaOn ? "Llega con la hoja de operación" : sinNeumatico ? "Hay ruedas sin neumático montado en TyreControl" : undefined}
                     onClick={() => setHoja({ tipo: t, codigos: elegidas.map((p) => p.codigo) })}
-                    className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-slate-600 bg-slate-900 px-1 text-xs font-bold text-slate-300 enabled:border-cyan-500/70 enabled:text-cyan-100 enabled:hover:bg-cyan-950 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none sm:px-3 sm:text-sm">
+                    className="min-h-[40px] min-w-0 rounded-lg border border-slate-600 bg-slate-900 px-1 text-xs font-bold text-slate-300 enabled:border-cyan-500/70 enabled:text-cyan-100 enabled:hover:bg-cyan-950 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none sm:px-3 sm:text-sm">
                     {VERBO_TIPO[t]}
                   </button>
                 );
               })}
               <button type="button" onClick={() => setSeleccion([])} aria-label="Quitar la selección"
-                className="min-h-[40px] min-w-[40px] flex-none rounded-lg border border-slate-600 bg-slate-900 px-2 text-sm font-black text-slate-200 hover:border-cyan-400 sm:px-3">
+                className="col-start-3 row-start-1 min-h-[40px] min-w-[40px] justify-self-end rounded-lg border border-slate-600 bg-slate-900 px-2 text-sm font-black text-slate-200 hover:border-cyan-400 sm:px-3">
                 ✕
               </button>
             </div>
@@ -278,7 +270,7 @@ function DetalleSeleccion({ ruedas }: { ruedas: RuedaPanel[] }) {
       {ruedas.map((p) => {
         const n = p.neumatico, r = p.revision;
         return (
-          <li key={p.codigo} className="flex flex-wrap gap-x-3 gap-y-0.5 px-3 py-2">
+          <li key={p.codigo} className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 break-words px-3 py-2">
             <b className="text-cyan-100">{nombreCorto(p)}</b>
             {n ? (
               <>

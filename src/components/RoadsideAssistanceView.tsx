@@ -100,6 +100,7 @@ import TimelineAsistencia from "./TimelineAsistencia";
 import DatosConductor from "./driver/DatosConductor";
 import VinculosTyreControl from "./tyrecontrol/VinculosTyreControl";
 import RuedasTyreControl from "./tyrecontrol/RuedasTyreControl";
+import SincronizacionRuedas from "./tyrecontrol/SincronizacionRuedas";
 import EnlaceRuedasValidar from "./tyrecontrol/EnlaceRuedasValidar";
 import { DRIVER_UI } from "../modules/driver/activo";
 import { llamarDriver } from "../modules/driver/llamar";
@@ -3992,7 +3993,10 @@ export default function RoadsideAssistanceView({
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-              <div className="grid gap-4 md:grid-cols-2">
+              {/* F2-8: `grid-cols-1` (minmax(0, 1fr)) en móvil. Sin él, la única columna es `auto` y la ensancha
+                  el contenido mínimo más ancho (un <select> con un cliente de nombre largo): todo el bloque
+                  «Ruedas · TyreControl» se salía por la derecha en 390 px y el modal lo cortaba. */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-slate-400">
                     Estado
@@ -4511,8 +4515,14 @@ export default function RoadsideAssistanceView({
                 )}
                 {/* F2-1: plano real de ruedas de los vehículos vinculados. Solo con TC_RUEDAS=1 (si no, la ruta da 404 y no se pinta). */}
                 {editingAssistance && (editingAssistance.plate || editingAssistance.plateRemolque) && (
-                  <div className="md:col-span-2">
+                  <div className="min-w-0 md:col-span-2">
                     <RuedasTyreControl assistanceId={editingAssistance.id} />
+                  </div>
+                )}
+                {/* F2-8: sincronización con TyreControl de las operaciones de ruedas. Solo con TC_RUEDAS_COLA=1 (si no, 404 y no se pinta). */}
+                {editingAssistance && (editingAssistance.plate || editingAssistance.plateRemolque) && (
+                  <div className="min-w-0 md:col-span-2">
+                    <SincronizacionRuedas assistanceId={editingAssistance.id} />
                   </div>
                 )}
 

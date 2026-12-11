@@ -42,7 +42,7 @@ import {
   resolverRectificacion, resumenSincronizacion,
 } from "./cola.ts";
 import { convertirMarcasFase0, type AccesoConversion } from "./conversionFase0.ts";
-import { colaRuedasEncendida } from "./envio.ts";
+import { colaRuedasEncendida, envioTipoActivo } from "./envio.ts";
 import { ruedasOperacionesEncendido } from "./esquema.ts";
 import { puedeConvertirMarcas } from "./permisoConversion.ts";
 import {
@@ -245,7 +245,17 @@ function montarRutasCola(r: Router, g: RequestHandler[], h: {
       const ve = await h.filtroDe(v);
       const resumen = await resumenSincronizacion(v.id, (o) => ve(o));
       const ids = new Set(resumen.operaciones.map((o) => o.id));
-      res.json({ ...resumen, rectificaciones: (await listarRectificaciones(v.id)).filter((x) => ids.has(x.operacionId)) });
+      res.json({
+        ...resumen,
+        rectificaciones: (await listarRectificaciones(v.id)).filter((x) => ids.has(x.operacionId)),
+        // F2-8: lo que puede hacer quien mira (el servidor vuelve a comprobarlo en cada ruta).
+        permisos: {
+          encolar: puedeAutorizarEscrituras(v.perfil), reintentar: puedeAutorizarEscrituras(v.perfil),
+          resolverRectificacion: puedeValidarIntervenciones(v.quien), recomprobar: true,
+        },
+        // F2-8: con qué tipos se escribe de verdad en TC ahora mismo. Todo apagado = simulacro.
+        escrituras: Object.fromEntries((["REPARACION", "SUSTITUCION", "DESMONTAJE"] as const).map((t) => [t, envioTipoActivo(t)])),
+      });
     } catch (e) { fallo(res, e); }
   });
 

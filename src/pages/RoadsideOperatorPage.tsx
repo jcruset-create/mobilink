@@ -36,6 +36,7 @@ import {
 import type { Tech } from "../modules/workshopTypes";
 import { API_BASE } from "../modules/workshopApi";
 import { supabase } from "../modules/almacen-neumaticos/services/supabase";
+import RuedasOperario from "../components/tyrecontrol/RuedasOperario";
 
 const SESSION_KEY = "sea-roadside-operator-session";
 
@@ -640,7 +641,7 @@ export default function RoadsideOperatorPage() {
           const showDocs = assistance.status === "en_punto" || assistance.status === "finalizada";
 
           return (
-            <article key={assistance.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <article key={assistance.id} className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <span className={`inline-flex rounded-full border px-2 py-1 text-[11px] font-black ${STATUS_BADGES[assistance.status]}`}>
@@ -705,6 +706,9 @@ export default function RoadsideOperatorPage() {
               {showDocs && (
                 <FilesSection assistance={assistance} session={session} />
               )}
+
+              {/* F2-8: plano y hoja de ruedas de TyreControl. Si la ruta da 404 (llave apagada), no se pinta. */}
+              <RuedasOperario assistanceId={assistance.id} session={session} />
 
               {nextStatus && (
                 <button

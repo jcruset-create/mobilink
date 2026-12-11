@@ -166,3 +166,33 @@ export function modoPlano(plano: { calibrado: boolean; posiciones: ConCoords[] }
   if (caja < CAJA_MINIMA_PX) return { rejilla: true, compacta: false, escala: 1 };
   return { rejilla: false, compacta: caja < CAJA_COMPLETA_PX, escala };
 }
+
+/* ── Rejilla en móvil (F2-8) ─────────────────────────────────────────────── */
+
+/** El mayor número de ruedas de un mismo lado de un eje (2 con gemelas). */
+export function maxPorLado(posiciones: Geo[]): number {
+  const n = new Map<string, number>();
+  for (const p of posiciones) {
+    const k = `${p.eje ?? 0}-${ladoDe(p)}`;
+    n.set(k, (n.get(k) ?? 0) + 1);
+  }
+  return Math.max(1, ...n.values());
+}
+
+/** Ancho mínimo legible de una caja de la rejilla (código y mm). */
+export const CAJA_REJILLA_MIN_PX = 44;
+/** Ancho de la caja de la rejilla en móvil, como en la ficha hasta ahora. */
+export const CAJA_REJILLA_MOVIL_PX = 64;
+
+/**
+ * Ancho de cada caja de la rejilla para que un eje quepa en `ancho` px sin
+ * desbordar. En móvil el bloque lleva borde y p-2 (18), la rejilla p-1 (8),
+ * los huecos (gap-1 entre cajas y gap-1.5 a cada lado del centro: 12) y se
+ * guardan 16 px para el centro (E1). Nunca más de 64 ni menos de 44; si aun
+ * así no cabe (un plano raro), la rejilla tiene su propio scroll horizontal.
+ */
+export function anchoCajaRejilla(ancho: number, porLado: number): number {
+  const util = ancho - 18 - 8 - 12 - 16 - 2 * (porLado - 1) * 4;
+  const w = Math.floor(util / (2 * Math.max(1, porLado)));
+  return Math.max(CAJA_REJILLA_MIN_PX, Math.min(CAJA_REJILLA_MOVIL_PX, w));
+}

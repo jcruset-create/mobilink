@@ -507,6 +507,14 @@ describe.skipIf(!RUN)("F2 · unidad 6 · cola, estados y trazabilidad", () => {
     expect(r.status).toBe(200);
     expect(r.body.operaciones.find((x: { id: number }) => x.id === id)).toMatchObject({ estadoSync: "CONFIRMADA", colaEstado: "COMPLETED", intentos: 0 });
     expect(r.body.porEstadoSync.CONFIRMADA).toBeGreaterThanOrEqual(1);
+    // F2-8: fecha del último cambio, error de la cola, si escribe de verdad, permisos y llaves.
+    const fila = r.body.operaciones.find((x: { id: number }) => x.id === id);
+    expect(fila).toMatchObject({ updatedAtMs: expect.any(Number), errorCodigo: null, errorMensaje: null, escrituraActiva: true });
+    expect(r.body.permisos).toEqual({ encolar: false, reintentar: false, resolverRectificacion: true, recomprobar: true });
+    expect(r.body.escrituras).toMatchObject({ DESMONTAJE: true });
+    const rs = await api(`/api/tyrecontrol/asistencias/${A}/ruedas/sincronizacion`, SUPER);
+    expect(rs.body.permisos).toMatchObject({ encolar: true, reintentar: true });
+    expect(JSON.stringify(r.body.operaciones)).not.toMatch(/tcEmpresaId|tc_empresa_id|SER-/);
     expect((await api(`/api/tyrecontrol/asistencias/999999999/ruedas/operaciones/${id}/historial`, ADMIN)).status).toBe(404);
   });
 
