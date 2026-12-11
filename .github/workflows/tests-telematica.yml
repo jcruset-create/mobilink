@@ -98,7 +98,11 @@ jobs:
         if: matrix.postgres == '17'
         run: |
           echo "$GITHUB_SHA" > dist-telematica/COMMIT
-          (cd dist-telematica && sha256sum receptor.mjs > receptor.mjs.sha256)
+          # Los scripts del VPS van en el mismo paquete: lo que se instala sale
+          # todo del mismo commit, y la huella los cubre también.
+          mkdir -p dist-telematica/despliegue
+          cp server/telematica/despliegue/vps/* dist-telematica/despliegue/
+          (cd dist-telematica && sha256sum receptor.mjs despliegue/* > receptor.mjs.sha256)
           cat dist-telematica/receptor.mjs.sha256
 
       - uses: actions/upload-artifact@v4
@@ -109,6 +113,7 @@ jobs:
             dist-telematica/receptor.mjs
             dist-telematica/receptor.mjs.sha256
             dist-telematica/COMMIT
+            dist-telematica/despliegue/
           retention-days: 30
           if-no-files-found: error
 

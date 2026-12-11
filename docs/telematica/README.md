@@ -6,11 +6,13 @@ kilometraje automático y mantenimiento.
 Estado a 11 de diciembre de 2026: **preparada la primera conexión real del
 FMC650** (conector del Integration Hub, panel de diagnóstico, Codec 12 de
 lectura y despliegue en el VPS existente), probada con simulador y datos de
-prueba. **Nada validado todavía con el FMC650 real. Nada desplegado ni
-aplicado en producción**: falta la autorización de `PRIMERA_CONEXION_REAL.md` §4.
+prueba. **Autorizada la puesta en marcha** el 11 de diciembre, con
+condiciones; el avance, paso a paso, está en `PUESTA_EN_MARCHA.md`. **Nada
+validado todavía con el FMC650 real.**
 
 | Documento | Qué contiene |
 |---|---|
+| `PUESTA_EN_MARCHA.md` | Procedimiento autorizado en el VPS, paso a paso y con su estado: revisión, migraciones, credencial, arranque, puerto, prueba desde Internet, vuelta atrás y paso a TLS |
 | `PRIMERA_CONEXION_REAL.md` | **Empezar aquí.** Auditoría, alojamiento, autorizaciones, dominio y puerto, configuración del Configurator, validación, riesgos y costes |
 | `FASE_0_AUDITORIA.md` | Informe de la Fase 0, tal cual se entregó, con nota de correcciones |
 | `FASE_0_1_REVISION_TECNICA.md` | Odómetro, Bluetooth/TPMS, serie, EBS, seguridad CAN, cifras corregidas, almacenamiento medido, retención |

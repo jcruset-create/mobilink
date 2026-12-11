@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Instala (o actualiza) el receptor de Telemática en el VPS. Idempotente.
 #
-#   sudo PAQUETE=/ruta/a/la/carpeta/del/artefacto bash instalar.sh
+#   sudo PAQUETE=/tmp/receptor-paquete bash /tmp/receptor-paquete/despliegue/instalar.sh
 #
 # La carpeta es la del artefacto «receptor-telematica-<commit>» de la CI
-# (Actions → Tests Telemática): receptor.mjs, receptor.mjs.sha256 y COMMIT.
+# (Actions → Tests Telemática), descomprimido: receptor.mjs,
+# receptor.mjs.sha256, COMMIT y la carpeta despliegue/ con estos scripts. La
+# huella cubre el receptor y los scripts.
 #
 # Lo que HACE:
 #   - comprueba la huella SHA-256 del paquete y que Node ejecuta el receptor;

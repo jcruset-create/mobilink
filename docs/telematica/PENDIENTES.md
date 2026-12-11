@@ -3,8 +3,9 @@
 Actualizado el 11 de diciembre de 2026, al preparar la primera conexión real
 (`PRIMERA_CONEXION_REAL.md`).
 
-**Lo que bloquea ahora la primera conexión real**: las autorizaciones A a D de
-`PRIMERA_CONEXION_REAL.md` §4 y el IMEI del FMC650.
+**Autorizada el 11/12/2026** la puesta en marcha (A a D, con condiciones). El
+merge a `main` espera a validar la primera recepción real. Avance paso a paso:
+`PUESTA_EN_MARCHA.md`.
 
 ## 1. Decisiones que necesito de vosotros
 
@@ -17,8 +18,8 @@ Actualizado el 11 de diciembre de 2026, al preparar la primera conexión real
 | D5 | Dónde se ejecuta el receptor | VPS existente, Fly.io, otro VPS | **VPS de OVH existente** (0 € más); Fly.io o un segundo VPS al crecer | `PRIMERA_CONEXION_REAL.md` §3 |
 | D6 | Autorizar las 5 migraciones en producción, el usuario del receptor, la instalación en el VPS con el 5027 abierto y el merge a `main` | Bloques A a D | Ya: es lo que falta para la primera conexión | `PRIMERA_CONEXION_REAL.md` §4 |
 | D10 | Encender los comandos de lectura (`TEL_COMANDOS=1`) para leer `getver` del equipo | Sí o no | Sí, tras validar la recepción | `PROTOCOLO_TCP.md`, «Codec 12» |
-| D11 | Actualizar el firmware a ≥ 03.01.00.Rev.09 para tener TLS | Antes o después de la primera prueba | Después: primero validar la recepción con el firmware actual | `PRIMERA_CONEXION_REAL.md` §8 |
-| D7 | Proveedor de TPMS para la etapa D | Continental o ARVOV | Continental primero (documentación completa); ARVOV cuando lleguen sus documentos | `INTEGRACION_TPMS.md` |
+| D11 | Actualizar el firmware a ≥ 03.01.00.Rev.09 para tener TLS | Antes o después de la primera prueba | Después: la conexión sin TLS queda limitada al piloto (decidido el 11/12/2026). Plan comercial en `PUESTA_EN_MARCHA.md`, último apartado | `PRIMERA_CONEXION_REAL.md` §8 |
+| D7 | Proveedor de TPMS para la etapa D | Continental o ARVOV | Continental primero (documentación completa). **ARVOV en espera** (decidido el 11/12/2026) hasta que el fabricante dé la configuración y confirme la compatibilidad | `INTEGRACION_TPMS.md` |
 | D8 | Enviar las consultas a fabricantes | — | Teltonika, cuanto antes: condiciona el odómetro y la seguridad CAN | `CONSULTAS_FABRICANTES.md` |
 | D9 | Rol de lectura para el diagnóstico (migración 0006) | Crearlo o usar `consulta-prod.sh` | `consulta-prod.sh` basta para la primera prueba | `DESPLIEGUE.md` §4.4 |
 
