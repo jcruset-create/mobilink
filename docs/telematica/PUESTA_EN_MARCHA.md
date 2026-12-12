@@ -21,6 +21,14 @@ la base, el contenido de `receptor.env` ni el `.cfg` del equipo.
 | Proyecto Supabase | `qhbtpebfkckzmtdcutvv` (producción) |
 | Comandos Codec 12 | **Apagados** (`TEL_COMANDOS=0`) |
 
+## Decisión del 12/12/2026: piloto en Singapur, después todo a la UE
+
+El VPS de OVH está en Singapur. El piloto, con un solo equipo en banco, se hace
+allí para no retrasar la primera conexión. Después se pasará **todo** a un VPS
+en la UE, el receptor y la pasarela de Accesos, con su propia autorización de
+contratación y su procedimiento (`mobilink-access-server/docs/MIGRACION-UE.md`
+para Accesos). Ningún cliente se conecta al receptor de Singapur.
+
 ## Condiciones que se mantienen en todos los pasos
 
 - No se modifica ni se reinicia `mobilink-access-server`. El receptor es un
@@ -36,7 +44,7 @@ la base, el contenido de `receptor.env` ni el `.cfg` del equipo.
 
 | # | Paso | Hace | Comprueba | Estado |
 |---|---|---|---|---|
-| 1 | Revisar el VPS (solo lectura) | Tú | Claude, con tu salida | En curso: recursos de sobra (12/12/2026). **El VPS está en Singapur**: decidir si vale para el piloto |
+| 1 | Revisar el VPS (solo lectura) | Tú | Claude, con tu salida | **Hecho** el 12/12/2026: 4 CPU, 7 GiB libres, 69 GB de disco libres, 5027 y 9090 libres, UFW activo con el 22 en LIMIT, Node 24.23, sin `unzip` (se usa `python3`). **El VPS está en Singapur**: decidido usarlo **solo para el piloto**. Después, todo a la UE (receptor y Accesos) |
 | 2 | Migraciones 0001–0005 en producción | Tú | Claude | **Hecho** el 12/12/2026 (08:51 UTC), comprobado |
 | 3 | Instalar el receptor, sin arrancarlo | Tú | Tú y Claude | Pendiente |
 | 4 | Credencial del receptor y rol en Supabase | Tú | Claude | Pendiente |
