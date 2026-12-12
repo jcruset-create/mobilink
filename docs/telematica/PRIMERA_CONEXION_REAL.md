@@ -174,7 +174,7 @@ Cada bloque es independiente, va en este orden y tiene su vuelta atrás.
 |---|---|---|---|---|
 | **A** | Pegar las migraciones `0001` a `0005` en el SQL Editor de Supabase (producción) | Tú | Ninguno: solo crea tablas `tel_*`, funciones `tel_*` y el rol sin login `tel_receptor`. No altera ninguna tabla existente; solo añade una clave ajena de `tel_dispositivos` hacia `tc_empresas` | Borrar las tablas y funciones `tel_*` y el rol (DESPLIEGUE.md §4.6) |
 | **B** | Crear el usuario del receptor: `create role tel_receptor_produccion login password '…' in role tel_receptor;`. La contraseña la generas tú y **no pasa por el chat** | Tú | Ninguno | `drop role tel_receptor_produccion` |
-| **C** | Instalar y arrancar el receptor en el VPS y abrir el **5027/tcp** en UFW | Tú, por SSH (yo no tengo acceso) | Ninguno sobre Accesos si se respetan los topes; hay que mirar antes los recursos | `systemctl disable --now mobilink-telematica` y `ufw delete allow 5027/tcp` |
+| **C** | Instalar y arrancar el receptor en el VPS y abrir el **5027/tcp** en UFW | Tú, por SSH (yo no tengo acceso) | Ninguno sobre Accesos si se respetan los topes; hay que mirar antes los recursos | `systemctl disable --now mobilink-telematica` y `ufw delete limit 5027/tcp` |
 | **D** | Merge a `main` de esta rama, que despliega en Render el conector y la pestaña | PR y merge | Ninguno visible: la pestaña es solo de super-admin y el conector no se activa solo | Revertir el merge |
 
 Además necesito el **IMEI** del FMC650 (15 dígitos, está en la etiqueta y en

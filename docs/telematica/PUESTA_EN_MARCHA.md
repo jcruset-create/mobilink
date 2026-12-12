@@ -46,7 +46,7 @@ para Accesos). Ningún cliente se conecta al receptor de Singapur.
 |---|---|---|---|---|
 | 1 | Revisar el VPS (solo lectura) | Tú | Claude, con tu salida | **Hecho** el 12/12/2026: 4 CPU, 7 GiB libres, 69 GB de disco libres, 5027 y 9090 libres, UFW activo con el 22 en LIMIT, Node 24.23, sin `unzip` (se usa `python3`). **El VPS está en Singapur**: decidido usarlo **solo para el piloto**. Después, todo a la UE (receptor y Accesos) |
 | 2 | Migraciones 0001–0005 en producción | Tú | Claude | **Hecho** el 12/12/2026 (08:51 UTC), comprobado |
-| 3 | Instalar el receptor, sin arrancarlo | Tú | Tú y Claude | Pendiente |
+| 3 | Instalar el receptor, sin arrancarlo | Tú | Tú y Claude | **Hecho** el 12/12/2026 (14:19 UTC): paquete `3ae403bc` con huellas comprobadas, versión `20261212-141909-3ae403bc7de7`, habilitado y sin arrancar |
 | 4 | Credencial del receptor y rol en Supabase | Tú | Claude | Pendiente |
 | 5 | Certificado de Supabase en el VPS | Tú | Paso 7 | Pendiente |
 | 6 | Autorizar el IMEI del piloto | Tú | Claude | **Hecho** el 12/12/2026 (09:53 UTC), comprobado: único equipo, `autorizado`, no simulado, sin empresa |

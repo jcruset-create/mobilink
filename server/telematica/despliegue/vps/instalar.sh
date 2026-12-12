@@ -94,5 +94,5 @@ Siguiente (cada paso, con autorización):
 Volver a la versión anterior:
   sudo ln -sfn <carpeta anterior> $DESTINO/actual && sudo systemctl restart mobilink-telematica
 Retirarlo del todo (no borra datos de la base):
-  sudo systemctl disable --now mobilink-telematica && sudo ufw delete allow 5027/tcp
+  sudo systemctl disable --now mobilink-telematica && sudo ufw delete limit 5027/tcp
 FIN
