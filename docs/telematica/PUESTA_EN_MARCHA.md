@@ -51,7 +51,7 @@ para Accesos). Ningún cliente se conecta al receptor de Singapur.
 | 5 | Certificado de Supabase en el VPS | Tú | Paso 7 | **Hecho** el 12/12/2026: «Supabase Root 2021 CA», caduca el 26/04/2031, 640 root:mobilink-tel |
 | 6 | Autorizar el IMEI del piloto | Tú | Claude | **Hecho** el 12/12/2026 (09:53 UTC), comprobado: único equipo, `autorizado`, no simulado, sin empresa |
 | 7 | Arrancar el receptor | Tú | Tú y Claude | **Hecho** el 12/12/2026 (14:38 UTC): `/salud` ok con esquema 5; base lista en 2,4 s con el certificado verificado; escucha en 0.0.0.0:5027 y 127.0.0.1:9090; 19 MB; Accesos activo. En Supabase, sesión de `tel_receptor_produccion` por Supavisor |
-| 8 | Abrir el 5027 | Tú | Tú | Pendiente |
+| 8 | Abrir el 5027 | Tú | Tú | **Hecho** el 12/12/2026: `ufw limit 5027/tcp` (IPv4 e IPv6), reglas del 22 intactas. Network Firewall de OVH sin comprobar (se verá en el paso 9) |
 | 9 | Prueba desde Internet | Tú | Claude | Pendiente |
 | 10 | Configurar el FMC650 | Tú | Claude | **Solo con el 9 en verde** |
 
