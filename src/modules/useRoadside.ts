@@ -212,7 +212,21 @@ export function useRoadside({
 
     let assistanceToStore = created;
 
-    if (draft.sendTrackingWhatsapp && created.customerPhone) {
+    /*
+     * Con los avisos por outbox activos, el servidor ya ha encolado el
+     * seguimiento dentro del alta: aquí solo se cuenta en qué estado quedó.
+     * Sin outbox (modo legado) la respuesta no trae `avisoSeguimiento` y todo
+     * sigue como antes.
+     */
+    const avisoSeguimiento = (created as { avisoSeguimiento?: { etiqueta: string; motivo: string | null } })
+      .avisoSeguimiento;
+    if (avisoSeguimiento) {
+      appendLog(
+        `WhatsApp de seguimiento: ${avisoSeguimiento.etiqueta}${
+          avisoSeguimiento.motivo ? ` (${avisoSeguimiento.motivo})` : ""
+        } · ${created.plate || created.customerName || created.id}.`
+      );
+    } else if (draft.sendTrackingWhatsapp && created.customerPhone) {
       try {
         const result = await sendRoadsideTrackingWhatsappInBackend(created.id);
         assistanceToStore = result.assistance;
