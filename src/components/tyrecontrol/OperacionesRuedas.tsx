@@ -4,12 +4,16 @@
  * (`vehiculo_cambiado`, `destino_por_confirmar`, sin testigo…), con las
  * acciones que permite su estado: editar, enviar a validar, recomprobar y
  * anular (con motivo). La validación de oficina es de la unidad 5; aquí no.
+ *
+ * F2-8: en la web del técnico (contexto `useHojaApi` del operario) solo se
+ * ofrece editar y enviar su BORRADOR, y no se avisa de «sin testigo» (el
+ * técnico no recibe el testigo de montaje ni puede recomprobar).
  */
 import { useState } from "react";
 
 import { ROTULO_TIPO, accionesOperacion, avisosOperacion, errorEnClaro, type OperacionHoja, type Tono } from "../../../shared/hojaRuedas";
 import { ChipEstado } from "./HojaRueda";
-import { hojaApi } from "./hojaApi";
+import { accionesSegun, useHojaApi } from "./hojaApi";
 import { nombreCorto, type RuedaPanel } from "./ruedasLogica";
 
 const TONO_AVISO: Partial<Record<Tono, string>> = {
@@ -24,6 +28,8 @@ export default function OperacionesRuedas({ assistanceId, operaciones, posicione
   onEditar: (op: OperacionHoja) => void;
   onCambio: () => void;
 }) {
+  const hojaApi = useHojaApi();
+  const cap = hojaApi.capacidades;
   const [anulando, setAnulando] = useState<{ id: number; motivo: string } | null>(null);
   const [ocupada, setOcupada] = useState<number | null>(null);
   const [error, setError] = useState<{ id: number; texto: string } | null>(null);
@@ -58,8 +64,8 @@ export default function OperacionesRuedas({ assistanceId, operaciones, posicione
       <ul className="divide-y divide-slate-800 rounded-lg border border-slate-700 bg-slate-950/60">
         {orden.map((op) => {
           const p = rueda(op.codigoPosicion);
-          const acc = accionesOperacion(op);
-          const avisos = avisosOperacion(op);
+          const acc = accionesSegun(cap, accionesOperacion(op), op);
+          const avisos = avisosOperacion(op).filter((a) => cap.testigo || a.codigo !== "sin_testigo");
           const muerta = op.estado === "ANULADA" || op.estado === "RECHAZADA";
           return (
             <li key={op.id} className={`px-3 py-2 ${muerta ? "opacity-60" : ""}`}>
@@ -68,7 +74,7 @@ export default function OperacionesRuedas({ assistanceId, operaciones, posicione
                 <span className="text-xs text-slate-200">{ROTULO_TIPO[op.tipo]}</span>
                 <span className="rounded bg-slate-800 px-1.5 text-[11px] font-bold text-slate-300" title="Número de la operación en esta rueda">#{op.secuencia}</span>
                 <ChipEstado op={op} />
-                <span className="ml-auto text-[11px] text-slate-500">nº {op.id}{op.creadoPor ? ` · ${op.creadoPor}` : ""}</span>
+                <span className="ml-auto min-w-0 truncate text-[11px] text-slate-500">nº {op.id}{op.creadoPor ? ` · ${op.creadoPor}` : ""}</span>
               </div>
               {avisos.length > 0 && (
                 <div className="mt-1 flex flex-wrap gap-1">
