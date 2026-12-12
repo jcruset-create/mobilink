@@ -137,10 +137,24 @@ página oficial no cargó.
 que contratar nada, Node 24 ya está instalado, tiene IP fija y ya se administra
 con el mismo método. Lo que hay que aceptar:
 
+- **El VPS está en Singapur** (`mobilink-access-server/docs/LATENCIA.md`).
+  Esto se omitió en la primera versión de esta comparativa y se corrigió el
+  12/12/2026. Tiene dos consecuencias:
+  - **Protección de datos**: las posiciones de los vehículos pasarían por un
+    país sin decisión de adecuación de la UE. Para el piloto, con un equipo en
+    banco y sin conductor, el impacto es mínimo. **Para clientes, el receptor
+    tiene que estar en la UE** (lo mismo que propone `MIGRACION-UE.md` para
+    Accesos).
+  - **Latencia**: hay dos travesías intercontinentales por paquete, del equipo
+    al VPS y del VPS a Supabase (Irlanda). El ACK tardará del orden de un
+    segundo, muy por debajo de los 30 s que espera el equipo. Es suficiente
+    para el piloto y no lo es para una flota.
 - Comparte máquina con la pasarela de Accesos (puertas en producción). El
   receptor corre con su usuario, con tope de memoria y de procesos, sin
   escribir en disco y en otro puerto. Antes de instalar hay que mirar los
-  recursos: `nproc; free -h; df -h /` (no los conozco).
+  recursos. Revisados el 12/12/2026: 4 CPU, 7,6 GiB de RAM (7,0 libres),
+  69 GB de disco libres, carga 0,08; Accesos usa 60 MB y no se ha reiniciado
+  nunca.
 - El 5027 queda abierto a todo Internet: los FMC650 salen por la red móvil con
   IP dinámica y no hay lista de orígenes posible. Defensa: solo IMEI
   autorizados, límites por IP, por tamaño y por caudal.

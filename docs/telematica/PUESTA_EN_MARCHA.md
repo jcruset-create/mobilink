@@ -36,7 +36,7 @@ la base, el contenido de `receptor.env` ni el `.cfg` del equipo.
 
 | # | Paso | Hace | Comprueba | Estado |
 |---|---|---|---|---|
-| 1 | Revisar el VPS (solo lectura) | Tú | Claude, con tu salida | Pendiente |
+| 1 | Revisar el VPS (solo lectura) | Tú | Claude, con tu salida | En curso: recursos de sobra (12/12/2026). **El VPS está en Singapur**: decidir si vale para el piloto |
 | 2 | Migraciones 0001–0005 en producción | Tú | Claude | **Hecho** el 12/12/2026 (08:51 UTC), comprobado |
 | 3 | Instalar el receptor, sin arrancarlo | Tú | Tú y Claude | Pendiente |
 | 4 | Credencial del receptor y rol en Supabase | Tú | Claude | Pendiente |
