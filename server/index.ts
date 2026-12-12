@@ -76,6 +76,7 @@ import {
 } from "./mensajes/mensajesAsistencia.ts";
 import { guardarCodigoErp, SISTEMAS_NO_ERP } from "./clientes/codigoErp.ts";
 import { OTF_EN_ESPERA_SQL } from "./otf/espera.ts";
+import { duplicarOtf } from "./otf/duplicar.ts";
 import {
   autorizacionParaTaller,
   puedeMarcarSinSeguimiento,
@@ -20764,6 +20765,54 @@ app.post("/api/otf/:id/cancelar", requireSupervisorRole, async (req, res) => {
   } catch (e) {
     console.error("POST /api/otf/:id/cancelar error:", e);
     res.status(500).json({ error: "Error cancelando OTF" });
+  }
+});
+
+/*
+ * Duplicar una OTF: una orden nueva, «planificada» y sin fecha, con la misma
+ * planificación y sin nada de la ejecución (ver server/otf/duplicar.ts).
+ *
+ * El operario se copia si puede llevarla, con la misma regla que al crear una
+ * OTF. Si no puede (tiene otra abierta en otra base), la copia se crea sin
+ * operario y se dice por qué: duplicar no debe fallar por eso.
+ */
+app.post("/api/otf/:id/duplicar", requireSupervisorRole, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: "ID no valido" });
+  let tx: PoolClient | null = null;
+  try {
+    const orig = await db.query(`SELECT "assignedTechName", "knownPlaceId" FROM otf WHERE id = $1`, [id]);
+    if (!orig.rows.length) return res.status(404).json({ error: "La OTF no existe" });
+    const tecnico = String(orig.rows[0].assignedTechName ?? "").trim() || null;
+    let operario: string | null = null;
+    let esperaAsistenciaId: number | null = null;
+    let avisoOperario: string | null = null;
+    if (tecnico) {
+      const disp = await checkTechDisponibleParaOtf(
+        tecnico, orig.rows[0].knownPlaceId != null ? Number(orig.rows[0].knownPlaceId) : null,
+      );
+      if (disp.ok) {
+        operario = tecnico;
+        esperaAsistenciaId = disp.esperaAsistenciaId ?? null;
+      } else {
+        avisoOperario = `Se ha duplicado sin operario: ${disp.error}`;
+      }
+    }
+    tx = await db.connect();
+    await tx.query("BEGIN");
+    const r = await duplicarOtf(tx, id, { operario, esperaAsistenciaId, ahora: Date.now() });
+    if (!r) {
+      await tx.query("ROLLBACK");
+      return res.status(404).json({ error: "La OTF no existe" });
+    }
+    await tx.query("COMMIT");
+    res.json({ ...(await otfWithDetails(r.id)), avisoOperario });
+  } catch (e) {
+    if (tx) await tx.query("ROLLBACK").catch(() => {});
+    console.error("POST /api/otf/:id/duplicar error:", e);
+    res.status(500).json({ error: "Error duplicando la OTF" });
+  } finally {
+    tx?.release();
   }
 });
 
