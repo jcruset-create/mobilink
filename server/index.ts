@@ -82,6 +82,7 @@ import {
 } from "./mensajes/mensajesAsistencia.ts";
 import { guardarCodigoErp, SISTEMAS_NO_ERP } from "./clientes/codigoErp.ts";
 import { OTF_EN_ESPERA_SQL } from "./otf/espera.ts";
+import { matriculasPorOtf, SQL_MATRICULAS_OTF } from "./otf/matriculas.ts";
 import {
   autorizacionParaTaller,
   puedeMarcarSinSeguimiento,
@@ -20368,7 +20369,13 @@ app.get("/api/otf", requireAdminRole, async (req, res) => {
       );
       for (const row of p.rows) prog.set(Number(row.otfId), { hechos: Number(row.hechos), total: Number(row.total) });
     }
-    res.json(r.rows.map((x: any) => ({ ...normalizeOtf(x), progreso: prog.get(Number(x.id)) ?? { hechos: 0, total: 0 } })));
+    // Matrículas de los trabajos, para buscar por matrícula en la lista.
+    const matriculas = ids.length ? matriculasPorOtf((await db.query(SQL_MATRICULAS_OTF, [ids])).rows) : new Map<number, string[]>();
+    res.json(r.rows.map((x: any) => ({
+      ...normalizeOtf(x),
+      progreso: prog.get(Number(x.id)) ?? { hechos: 0, total: 0 },
+      matriculas: matriculas.get(Number(x.id)) ?? [],
+    })));
   } catch (e) {
     console.error("GET /api/otf error:", e);
     res.status(500).json({ error: "Error obteniendo OTF" });
