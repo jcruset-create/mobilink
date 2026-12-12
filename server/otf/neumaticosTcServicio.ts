@@ -14,9 +14,10 @@ import { supabase } from "../supabase.ts";
 import { clienteTyreControl } from "../tyrecontrol/sesion.ts";
 import { resolverEnContexto, type Alcance } from "../tyrecontrol/contextoVehiculo.ts";
 import {
-  etiquetaOtf, montajeOtfActivo, planMontaje,
+  codigosCambio, etiquetaOtf, intervencionesDe, montajeOtfActivo, planMontaje,
   type MontajeActual, type NeumaticosTrabajo, type PosicionPlano,
 } from "./neumaticosTc.ts";
+import { accionesPlanTc, lineasIntervenciones } from "../../src/modules/intervencionesRuedas.ts";
 
 export type TipoTc = { id: string; nombre: string; config: string | null; imagenUrl: string | null };
 
@@ -185,7 +186,10 @@ export type ResultadoMontaje = {
   motivo: string | null;
   atMs: number;
   vehiculoCreado?: boolean;
-  ruedas?: { codigo: string; ok: boolean; error?: string }[];
+  /** Una entrada por rueda y cosa registrada: `que` es «cambio» o lo demás (pinchazo, presión…). */
+  ruedas?: { codigo: string; ok: boolean; error?: string; que?: string }[];
+  /** La operación `plan_trabajo` de TyreControl con todo lo que no es cambio. */
+  planOperacionId?: string | null;
 };
 
 async function guardar(tid: number, r: ResultadoMontaje, neumaticos?: NeumaticosTrabajo): Promise<void> {
@@ -242,7 +246,14 @@ export async function montarTrabajoEnTc(tid: number): Promise<ResultadoMontaje |
       await guardar(tid, res);
       return res;
     }
-    if (!n.referenciaId) {
+    const hayCambios = codigosCambio(n).length > 0;
+    const enPlan = intervencionesDe(n).filter((i) => i.tipo !== "cambio" && i.tipo !== "revisar");
+    if (!hayCambios && enPlan.length === 0) {
+      const res: ResultadoMontaje = { estado: "hecho", atMs: ahora, motivo: "Nada que registrar en TyreControl (solo revisiones).", ruedas: [] };
+      await guardar(tid, res);
+      return res;
+    }
+    if (hayCambios && !n.referenciaId) {
       const res: ResultadoMontaje = { estado: "error", atMs: ahora, motivo: "El neumático no es del catálogo de TyreControl: no se puede registrar el montaje." };
       await guardar(tid, res);
       return res;
@@ -275,6 +286,16 @@ export async function montarTrabajoEnTc(tid: number): Promise<ResultadoMontaje |
     const cliente = await clienteTyreControl();
     let vehiculoId = n.tcVehiculoId;
     let vehiculoCreado = false;
+    if (!vehiculoId && !hayCambios) {
+      // Sin cambios no se monta nada: un vehículo recién dado de alta no tendría
+      // ruedas sobre las que apuntar el pinchazo o la presión.
+      const res: ResultadoMontaje = {
+        estado: "error", atMs: ahora,
+        motivo: "El vehículo no está en TyreControl: sin neumáticos montados allí no se pueden registrar las intervenciones.",
+      };
+      await guardar(tid, res);
+      return res;
+    }
     if (!vehiculoId) {
       if (!n.tcEmpresaId) {
         const res: ResultadoMontaje = { estado: "error", atMs: ahora, motivo: "El cliente no tiene empresa de TyreControl: no se puede dar de alta el vehículo." };
@@ -312,7 +333,7 @@ export async function montarTrabajoEnTc(tid: number): Promise<ResultadoMontaje |
     const etiqueta = etiquetaOtf(Number(fila.otfId), tid);
     const obs = `${etiqueta} OTF #${fila.otfId} · ${String(fila.trabajo ?? "").slice(0, 160)}`.trim();
 
-    const ruedas: { codigo: string; ok: boolean; error?: string }[] = [];
+    const ruedas: NonNullable<ResultadoMontaje["ruedas"]> = [];
     for (const paso of planMontaje(n, actuales, etiqueta)) {
       if (paso.hecho) { ruedas.push({ codigo: paso.codigo, ok: true }); continue; }
       const m = await cliente.rpc("tc_montar_desde_catalogo", {
@@ -322,12 +343,20 @@ export async function montarTrabajoEnTc(tid: number): Promise<ResultadoMontaje |
         p_montaje_actual: paso.montajeActualId,
         p_motivo_desmontaje: "desgaste", p_destino_retirado: n.destinoRetirado,
       });
-      ruedas.push(m.error ? { codigo: paso.codigo, ok: false, error: m.error.message } : { codigo: paso.codigo, ok: true });
+      ruedas.push(m.error ? { codigo: paso.codigo, ok: false, error: m.error.message, que: "cambio" } : { codigo: paso.codigo, ok: true, que: "cambio" });
     }
+
+    // Lo demás (pinchazo, rayar, presión, permutar…): UNA operación de plan de
+    // trabajo, sobre lo que está montado DESPUÉS de los cambios.
+    const plan = await registrarPlan(cliente, vehiculoId!, n, etiqueta, `${etiqueta} OTF #${fila.otfId}`,
+      new Set(ruedas.filter((x) => !x.ok).map((x) => x.codigo)));
+    ruedas.push(...plan.ruedas);
+
     const fallos = ruedas.filter((x) => !x.ok);
     const res: ResultadoMontaje = {
       estado: fallos.length ? "error" : "hecho", atMs: Date.now(), vehiculoCreado, ruedas,
-      motivo: fallos.length ? `${fallos.length} de ${ruedas.length} ruedas sin registrar: ${fallos[0].error}` : null,
+      planOperacionId: plan.operacionId,
+      motivo: fallos.length ? `${fallos.length} de ${ruedas.length} sin registrar: ${fallos[0].codigo}: ${fallos[0].error}` : null,
     };
     await guardar(tid, res, n);
     return res;
@@ -337,4 +366,58 @@ export async function montarTrabajoEnTc(tid: number): Promise<ResultadoMontaje |
     console.error(`[OTF] montaje en TyreControl del trabajo ${tid}:`, res.motivo);
     return res;
   }
+}
+
+/**
+ * Registra lo que no es cambio con `tc_aplicar_plan_trabajo`: todo junto, en
+ * una transacción de TyreControl. Si ya se registró desde este trabajo (la
+ * etiqueta está en una operación de plan de ese vehículo), no se repite.
+ * Las ruedas cuyo cambio falló se dejan fuera: lo que se les hiciera iría a
+ * parar al neumático viejo.
+ */
+export async function registrarPlan(
+  cliente: Awaited<ReturnType<typeof clienteTyreControl>>,
+  vehiculoId: string,
+  n: NeumaticosTrabajo,
+  etiqueta: string,
+  cabecera: string,
+  cambioFallido: Set<string>,
+): Promise<{ ruedas: NonNullable<ResultadoMontaje["ruedas"]>; operacionId: string | null }> {
+  const todas = intervencionesDe(n).filter((i) => i.tipo !== "cambio" && i.tipo !== "revisar");
+  if (todas.length === 0) return { ruedas: [], operacionId: null };
+  const fuera = todas.filter((i) => cambioFallido.has(i.codigo));
+  const intervenciones = todas.filter((i) => !cambioFallido.has(i.codigo));
+  const ruedas: NonNullable<ResultadoMontaje["ruedas"]> = fuera.map((i) => ({
+    codigo: i.codigo, ok: false, que: i.tipo, error: "no se registra porque el cambio de esa rueda falló",
+  }));
+  if (intervenciones.length === 0) return { ruedas, operacionId: null };
+
+  const ya = await supabase.from("operaciones_neumaticos").select("id")
+    .eq("vehiculo_id", vehiculoId).eq("tipo_operacion", "plan_trabajo")
+    .ilike("observaciones", `%${etiqueta}%`).limit(1);
+  if (ya.error) throw new Error(ya.error.message);
+  if (ya.data?.length) {
+    return { ruedas: [...ruedas, ...intervenciones.map((i) => ({ codigo: i.codigo, ok: true, que: i.tipo }))], operacionId: String(ya.data[0].id) };
+  }
+
+  const montados = await supabase.from("tc_montajes_actuales").select("id, posicion_id").eq("vehiculo_id", vehiculoId);
+  if (montados.error) throw new Error(montados.error.message);
+  const montajePorPosicion = new Map((montados.data ?? []).map((m: any) => [String(m.posicion_id), String(m.id)]));
+  const { acciones, sinMontaje } = accionesPlanTc(intervenciones, n.posiciones, (pid) => montajePorPosicion.get(pid) ?? null);
+  for (const i of intervenciones.filter((x) => sinMontaje.includes(x.codigo))) {
+    ruedas.push({ codigo: i.codigo, ok: false, que: i.tipo, error: "en TyreControl no hay neumático montado en esa posición" });
+  }
+  const conMontaje = intervenciones.filter((x) => !sinMontaje.includes(x.codigo));
+  if (acciones.length === 0) return { ruedas, operacionId: null };
+
+  const texto = lineasIntervenciones(conMontaje, n.posiciones).join(" · ");
+  const r = await cliente.rpc("tc_aplicar_plan_trabajo", {
+    p_vehiculo: vehiculoId, p_acciones: acciones, p_km: null, p_obs: `${cabecera} · ${texto}`.slice(0, 1000),
+  });
+  if (r.error) {
+    ruedas.push(...conMontaje.map((i) => ({ codigo: i.codigo, ok: false, que: i.tipo, error: r.error!.message })));
+    return { ruedas, operacionId: null };
+  }
+  ruedas.push(...conMontaje.map((i) => ({ codigo: i.codigo, ok: true, que: i.tipo })));
+  return { ruedas, operacionId: r.data ? String(r.data) : null };
 }

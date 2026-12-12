@@ -22,6 +22,7 @@ import TyreControlVehiculo from "../components/TyreControlVehiculo";
 import Matricula from "../components/Matricula";
 import { FUERA_UE, PAISES_MATRICULA } from "../modules/matriculaEs";
 import OtfNeumaticos, { PlanoRuedas, type NeumaticosTrabajo } from "../components/OtfNeumaticos";
+import { herramientaDeTexto } from "../modules/intervencionesRuedas";
 import AssistSidebar from "../components/AssistSidebar";
 import MensajesOperario from "../components/MensajesOperario";
 import { leerPestana, otfDeLaPestana, TITULO_PESTANA } from "../modules/otfPestanas";
@@ -673,8 +674,10 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
     setErrorAlta(null);
   }
   useEffect(() => {
-    if (/neum[aá]tic|rueda|cubierta/i.test(trabajoPlantilla)) setConNeumaticos(true);
+    if (/neum[aá]tic|rueda|cubierta|pinch|rayad|reescul|presi[oó]n|p[eé]rdida de aire/i.test(trabajoPlantilla)) setConNeumaticos(true);
   }, [trabajoPlantilla]);
+  // Qué queda elegido en el plano al abrirlo, según lo que diga el trabajo.
+  const herramientaInicial = herramientaDeTexto(`${trabajoPlantilla} ${detalle}`);
   // La consulta a TyreControl (y su antirrebote) vive ahora dentro de
   // TyreControlVehiculo: la hacían dos pantallas con dos copias del mismo
   // efecto.
@@ -695,7 +698,7 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
     ? "Indica la matrícula."
     : conNeumaticos && !neumaticos
       // Siempre con la salida: sin plano, el trabajo se puede añadir igual.
-      ? `${faltaNeumaticos ?? "Marca las ruedas y elige el neumático."} O desmarca «Cambio de neumáticos» para añadirlo sin plano.`
+      ? `${faltaNeumaticos ?? "Marca las ruedas en el plano."} O desmarca «Ruedas» para añadirlo sin plano.`
       : !trabajoPlantilla.trim() && !detalle.trim() && !neumaticos
         ? "Elige un trabajo de la plantilla o escribe el detalle manual."
         : null;
@@ -709,7 +712,9 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
       const datos = {
         plate,
         tipoVehiculo: tipo,
-        trabajoPlantilla: trabajoPlantilla || (conNeumaticos ? "Cambio de neumáticos" : ""),
+        trabajoPlantilla: trabajoPlantilla || (conNeumaticos
+          ? (neumaticos?.intervenciones?.some((i) => i.tipo !== "cambio") ? "Intervención en ruedas" : "Cambio de neumáticos")
+          : ""),
         detalleManual: detalle,
         observaciones: observaciones.trim() || null,
         neumaticos: conNeumaticos ? neumaticos : null,
@@ -893,7 +898,7 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
           <div key={t.id} className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-900/60 px-3 py-2">
             {t.neumaticos?.posiciones?.length > 0 && (
               <div className="w-[72px] shrink-0">
-                <PlanoRuedas plano={{ imagenUrl: t.neumaticos.imagenUrl, posiciones: t.neumaticos.posiciones }} seleccion={t.neumaticos.seleccion ?? []} compacto />
+                <PlanoRuedas plano={{ imagenUrl: t.neumaticos.imagenUrl, posiciones: t.neumaticos.posiciones }} seleccion={t.neumaticos.seleccion ?? []} intervenciones={t.neumaticos.intervenciones ?? null} compacto />
               </div>
             )}
             <div className="min-w-0 flex-1">
@@ -912,7 +917,7 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className={t.tcMontaje?.estado === "hecho" ? "font-bold text-emerald-300" : t.tcMontaje?.estado === "en_curso" ? "text-slate-400" : "font-bold text-amber-300"}>
                     TyreControl: {t.tcMontaje?.estado === "hecho"
-                      ? `montaje registrado${t.tcMontaje.vehiculoCreado ? " · vehículo dado de alta" : ""}`
+                      ? `registrado${t.tcMontaje.vehiculoCreado ? " · vehículo dado de alta" : ""}`
                       : t.tcMontaje?.estado === "en_curso" ? "registrando…"
                       : t.tcMontaje?.motivo ?? "montaje sin registrar"}
                   </span>
@@ -1035,7 +1040,7 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
           */}
         <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-slate-200">
           <input type="checkbox" checked={conNeumaticos} onChange={(e) => setConNeumaticos(e.target.checked)} className="h-4 w-4" />
-          Cambio de neumáticos: marcar las ruedas en el plano de TyreControl
+          Ruedas: marcar en el plano qué se hace en cada una (cambio, pinchazo, rayar, presión…)
         </label>
         <div className="mt-2">
           {conNeumaticos ? (
@@ -1044,6 +1049,7 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
               otfId={otf.id}
               plate={plate}
               inicial={editando?.neumaticos ?? null}
+              herramientaInicial={herramientaInicial}
               onChange={(n, falta) => { setNeumaticos(n); setFaltaNeumaticos(falta); }}
             />
           ) : (

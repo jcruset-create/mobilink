@@ -12,6 +12,10 @@
  * de hoy sigue enseñando lo que se pidió.
  */
 
+import {
+  limpiarIntervenciones, lineasIntervenciones, ruedasCambio, ruedasTocadas, type Intervencion,
+} from "../../src/modules/intervencionesRuedas.ts";
+
 export const CONDICIONES = ["nuevo", "usado"] as const;
 export type Condicion = (typeof CONDICIONES)[number];
 
@@ -50,12 +54,21 @@ export type NeumaticosTrabajo = {
   config: string | null;
   imagenUrl: string | null;
   posiciones: PosicionPlano[];
-  /** Códigos de las posiciones marcadas. */
+  /**
+   * Códigos de TODAS las ruedas marcadas, hagan lo que hagan: es lo que pintan
+   * la tablet y el informe. Lo que se hace en cada una, en `intervenciones`.
+   */
   seleccion: string[];
+  /**
+   * Qué se hace en cada rueda. Los trabajos de antes no lo tienen: entonces
+   * todas las de `seleccion` son un cambio (ver `intervencionesDe`).
+   */
+  intervenciones?: Intervencion[];
   /** Referencia del catálogo de TyreControl. Sin ella no se puede montar. */
   referenciaId: string | null;
   marca: string | null;
   modelo: string | null;
+  /** Vacía si no se cambia ninguna rueda. */
   medida: string;
   condicion: Condicion;
   destinoRetirado: Destino;
@@ -94,12 +107,25 @@ export function limpiarNeumaticos(b: any): NeumaticosTrabajo {
   if (posiciones.length === 0) throw new ErrorNeumaticos("El plano no tiene posiciones");
 
   const codigos = new Set(posiciones.map((p) => p.codigo));
-  const pedidas: string[] = (Array.isArray(b.seleccion) ? b.seleccion : []).map((c: any) => String(c));
-  const seleccion = [...new Set(pedidas)].filter((c) => codigos.has(c));
+  let intervenciones: Intervencion[] | undefined;
+  let seleccion: string[];
+  if (Array.isArray(b.intervenciones)) {
+    try {
+      intervenciones = limpiarIntervenciones(b.intervenciones, posiciones);
+    } catch (e) {
+      throw new ErrorNeumaticos((e as Error).message);
+    }
+    seleccion = ruedasTocadas(intervenciones);
+  } else {
+    // Como antes: todas las marcadas se cambian.
+    const pedidas: string[] = (Array.isArray(b.seleccion) ? b.seleccion : []).map((c: any) => String(c));
+    seleccion = [...new Set(pedidas)].filter((c) => codigos.has(c));
+  }
   if (seleccion.length === 0) throw new ErrorNeumaticos("Marca al menos una rueda en el plano");
+  const hayCambio = intervenciones ? ruedasCambio(intervenciones).length > 0 : true;
 
   const medida = txt(b.medida, 40);
-  if (!medida) throw new ErrorNeumaticos("Indica la medida del neumático");
+  if (!medida && hayCambio) throw new ErrorNeumaticos("Indica la medida del neumático");
   const condicion: Condicion = b.condicion === "usado" ? "usado" : "nuevo";
   const destinoRetirado: Destino = (DESTINOS as readonly string[]).includes(b.destinoRetirado)
     ? b.destinoRetirado : "descartado";
@@ -113,10 +139,11 @@ export function limpiarNeumaticos(b: any): NeumaticosTrabajo {
     imagenUrl: txt(b.imagenUrl, 500),
     posiciones,
     seleccion,
-    referenciaId: txt(b.referenciaId, 64),
-    marca: txt(b.marca, 60),
-    modelo: txt(b.modelo, 80),
-    medida: medida.toUpperCase(),
+    ...(intervenciones ? { intervenciones } : {}),
+    referenciaId: hayCambio ? txt(b.referenciaId, 64) : null,
+    marca: hayCambio ? txt(b.marca, 60) : null,
+    modelo: hayCambio ? txt(b.modelo, 80) : null,
+    medida: hayCambio && medida ? medida.toUpperCase() : "",
     condicion,
     destinoRetirado,
   };
@@ -130,8 +157,25 @@ export function nombreCorto(p: Pick<PosicionPlano, "eje" | "lado" | "interiorExt
   return `Eje ${p.eje} ${lado}${ie}`.trim();
 }
 
-/** «Eje 1: izq., der. · Eje 2: izq. ext., izq. int.» */
-export function resumenPosiciones(n: Pick<NeumaticosTrabajo, "posiciones" | "seleccion">): string {
+/** Lo que se hace en cada rueda; en los trabajos de antes, todas las marcadas se cambian. */
+export function intervencionesDe(n: Pick<NeumaticosTrabajo, "seleccion" | "intervenciones">): Intervencion[] {
+  return n.intervenciones ?? n.seleccion.map((codigo) => ({ codigo, tipo: "cambio" as const }));
+}
+
+/** Las ruedas que se cambian: las que se montan en TyreControl. */
+export function codigosCambio(n: Pick<NeumaticosTrabajo, "seleccion" | "intervenciones">): string[] {
+  return ruedasCambio(intervencionesDe(n));
+}
+
+/**
+ * Con intervenciones, una línea por rueda («E1 IZQ: reparar pinchazo en la
+ * banda · mecha-parche»). Sin ellas, como siempre: «Eje 1: izq., der. · …».
+ */
+export function resumenPosiciones(n: Pick<NeumaticosTrabajo, "posiciones" | "seleccion"> & Partial<Pick<NeumaticosTrabajo, "intervenciones" | "marca" | "modelo" | "medida" | "condicion">>): string {
+  if (n.intervenciones?.length) {
+    const neu = [n.marca, n.modelo, n.medida].filter(Boolean).join(" ");
+    return lineasIntervenciones(n.intervenciones, n.posiciones, neu ? `${neu}${n.condicion ? ` (${n.condicion})` : ""}` : undefined).join("\n");
+  }
   const marcadas = n.posiciones.filter((p) => n.seleccion.includes(p.codigo));
   const porEje = new Map<string, string[]>();
   for (const p of marcadas) {
@@ -143,9 +187,20 @@ export function resumenPosiciones(n: Pick<NeumaticosTrabajo, "posiciones" | "sel
 }
 
 /** «4 × Continental Conti Hybrid HD3 315/70R22.5 (nuevo)» */
-export function textoNeumaticos(n: Pick<NeumaticosTrabajo, "seleccion" | "marca" | "modelo" | "medida" | "condicion">): string {
+export function textoNeumaticos(n: Pick<NeumaticosTrabajo, "seleccion" | "marca" | "modelo" | "medida" | "condicion"> & Partial<Pick<NeumaticosTrabajo, "intervenciones">>): string {
+  const cambios = codigosCambio(n).length;
+  if (cambios === 0) return "";
   const nombre = [n.marca, n.modelo, n.medida].filter(Boolean).join(" ");
-  return `${n.seleccion.length} × ${nombre} (${n.condicion})`;
+  return `${cambios} × ${nombre} (${n.condicion})`;
+}
+
+/**
+ * El texto del trabajo cuando la oficina no escribe uno: el neumático que se
+ * monta y, si hay más cosas que cambios, lo que se hace en cada rueda.
+ */
+export function detalleNeumaticos(n: NeumaticosTrabajo): string {
+  if (!n.intervenciones?.length || n.intervenciones.every((i) => i.tipo === "cambio")) return textoNeumaticos(n);
+  return resumenPosiciones(n).split("\n").join(" · ");
 }
 
 /**
@@ -170,12 +225,13 @@ export type PasoMontaje = {
 
 /** Qué hay que hacer en cada rueda marcada, mirando lo que hay HOY en TyreControl. */
 export function planMontaje(
-  n: Pick<NeumaticosTrabajo, "posiciones" | "seleccion">,
+  n: Pick<NeumaticosTrabajo, "posiciones" | "seleccion" | "intervenciones">,
   actuales: Map<string, MontajeActual>,
   etiqueta: string,
 ): PasoMontaje[] {
+  const cambian = codigosCambio(n);
   return n.posiciones
-    .filter((p) => n.seleccion.includes(p.codigo))
+    .filter((p) => cambian.includes(p.codigo))
     .map((p) => {
       const m = actuales.get(p.id) ?? null;
       const hecho = !!m && String(m.observaciones ?? "").includes(etiqueta);

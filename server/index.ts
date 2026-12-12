@@ -47,7 +47,7 @@ import {
   textoMaterial,
 } from "./otf/mejoras.ts";
 import {
-  ErrorNeumaticos, limpiarNeumaticos, resumenPosiciones, textoNeumaticos, type NeumaticosTrabajo,
+  codigosCambio, detalleNeumaticos, ErrorNeumaticos, limpiarNeumaticos, resumenPosiciones, textoNeumaticos, type NeumaticosTrabajo,
 } from "./otf/neumaticosTc.ts";
 import { catalogoTc, montarTrabajoEnTc, planoTc, vehiculoParaOtf } from "./otf/neumaticosTcServicio.ts";
 import { alcanceDePanel, clienteDeOtf, resolverEnContexto } from "./tyrecontrol/contextoVehiculo.ts";
@@ -20045,7 +20045,7 @@ function normalizeOtfTrabajo(row: any) {
     // Cambio de neumáticos: el plano con las ruedas marcadas, el neumático y
     // si se registró en TyreControl. Los textos van hechos para la tablet.
     neumaticos: row.neumaticos ?? null,
-    neumaticosTexto: row.neumaticos ? textoNeumaticos(row.neumaticos as NeumaticosTrabajo) : null,
+    neumaticosTexto: row.neumaticos ? textoNeumaticos(row.neumaticos as NeumaticosTrabajo) || null : null,
     posicionesTexto: row.neumaticos ? resumenPosiciones(row.neumaticos as NeumaticosTrabajo) : null,
     tcMontaje: row.tcMontaje ?? null,
     createdAtMs: Number(row.createdAtMs ?? Date.now()),
@@ -20872,7 +20872,7 @@ app.post("/api/otf/:id/trabajos", requireSupervisorRole, async (req, res) => {
         throw e;
       }
     }
-    const detalle = (String(b.detalleManual ?? "").trim() || (neumaticos ? textoNeumaticos(neumaticos) : "")) || null;
+    const detalle = (String(b.detalleManual ?? "").trim() || (neumaticos ? detalleNeumaticos(neumaticos) : "")) || null;
     const trabajo = combineTrabajo(b.trabajoPlantilla, detalle);
     const now = Date.now();
     const r = await db.query(
@@ -20888,12 +20888,13 @@ app.post("/api/otf/:id/trabajos", requireSupervisorRole, async (req, res) => {
       await db.query(`UPDATE otf_trabajos SET "paisMatricula" = $2 WHERE id = $1`, [r.rows[0].id, r.rows[0].paisMatricula]);
     }
     // El neumático también es material del trabajo: sale en el informe y en el presupuesto.
-    if (neumaticos) {
+    // Solo las ruedas que se cambian: un pinchazo o un rayado no gastan neumático.
+    if (neumaticos && codigosCambio(neumaticos).length > 0) {
       await db.query(
         `INSERT INTO otf_trabajo_material ("trabajoId","otfId",tipo,descripcion,marca,estado,cantidad,"creadoPor","createdAtMs")
          VALUES ($1,$2,'neumatico',$3,$4,$5,$6,'oficina',$7)`,
         [r.rows[0].id, otfId, neumaticos.medida, [neumaticos.marca, neumaticos.modelo].filter(Boolean).join(" ") || null,
-         neumaticos.condicion, neumaticos.seleccion.length, now],
+         neumaticos.condicion, codigosCambio(neumaticos).length, now],
       );
     }
     res.json(normalizeOtfTrabajo(r.rows[0]));
@@ -20934,7 +20935,7 @@ app.put("/api/otf/trabajos/:tid", requireSupervisorRole, async (req, res) => {
     }
     const plantilla = b.trabajoPlantilla !== undefined ? (String(b.trabajoPlantilla ?? "").trim() || null) : previo.trabajoPlantilla;
     const detalle = tocaTexto
-      ? (String(b.detalleManual ?? "").trim() || (neumaticos ? textoNeumaticos(neumaticos) : "")) || null
+      ? (String(b.detalleManual ?? "").trim() || (neumaticos ? detalleNeumaticos(neumaticos) : "")) || null
       : previo.detalleManual;
     const trabajo = tocaTexto ? combineTrabajo(plantilla, detalle) : previo.trabajo;
     const ahora = Date.now();
@@ -20955,12 +20956,12 @@ app.put("/api/otf/trabajos/:tid", requireSupervisorRole, async (req, res) => {
     // El neumático que puso la oficina como material sigue al trabajo.
     if (b.neumaticos !== undefined) {
       await db.query(`DELETE FROM otf_trabajo_material WHERE "trabajoId" = $1 AND "creadoPor" = 'oficina' AND tipo = 'neumatico'`, [tid]);
-      if (neumaticos) {
+      if (neumaticos && codigosCambio(neumaticos).length > 0) {
         await db.query(
           `INSERT INTO otf_trabajo_material ("trabajoId","otfId",tipo,descripcion,marca,estado,cantidad,"creadoPor","createdAtMs")
            VALUES ($1,$2,'neumatico',$3,$4,$5,$6,'oficina',$7)`,
           [tid, previo.otfId, neumaticos.medida, [neumaticos.marca, neumaticos.modelo].filter(Boolean).join(" ") || null,
-           neumaticos.condicion, neumaticos.seleccion.length, ahora],
+           neumaticos.condicion, codigosCambio(neumaticos).length, ahora],
         );
       }
     }
