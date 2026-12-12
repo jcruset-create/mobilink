@@ -7,7 +7,7 @@
  */
 
 import crypto from "node:crypto";
-import { Router, json, type Request, type Response } from "express";
+import { Router, json, type Request, type RequestHandler, type Response } from "express";
 import multer from "multer";
 import sharp from "sharp";
 import db from "../db.ts";
@@ -63,6 +63,36 @@ function centroDe(req: { connectUser?: { role: string; controlCenterId: number |
   if (!u || u.role === "superadmin") return null;
   return u.controlCenterId;
 }
+
+/**
+ * Guarda para toda ruta que actúa sobre UNA asistencia por su id.
+ *
+ * Aplica la misma regla que ya usaba la ficha (`GET /assistances/:id`): el
+ * superadministrador atraviesa centros (`centroDe` = null) y el resto solo
+ * llega a las asistencias de su centro. Lo que no es suyo es 404, no 403:
+ * no se confirma que exista.
+ *
+ * Va DESPUÉS de `requireConnectRole`, que es quien deja `req.connectUser`.
+ * Un id que no es un entero positivo se deja pasar: la ruta ya respondía a
+ * eso como antes y aquí no hay nada que comprobar.
+ */
+const deMiCentro: RequestHandler = async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return next();
+    const centro = centroDe(req);
+    if (centro == null) return next();
+    const r = await db.query(
+      `SELECT 1 FROM connect_assistances WHERE id = $1 AND "controlCenterId" = $2`,
+      [id, centro],
+    );
+    if (!r.rows[0]) return err(res, 404, "not_found", "Asistencia no encontrada");
+    next();
+  } catch (e: any) {
+    console.error("[Connect] deMiCentro:", e?.message);
+    err(res, 500, "internal_error", "Error comprobando la asistencia");
+  }
+};
 
 /**
  * El centro sobre el que se está operando, para las rutas que necesitan uno
@@ -570,7 +600,7 @@ export function createConnectBackofficeRouter(): Router {
 
   // ── Centro de control operativo (Sprint 4) ────────────────
 
-  router.get("/control-center", ...requireConnectRole("operator"), async (_req, res) => {
+  router.get("/control-center", ...requireConnectRole("operator"), async (req, res) => {
     const now = Date.now();
     const r = await db.query(
       `SELECT ca.id, ca.uuid, ca.status, ca.priority, ca."serviceType", ca.address,
@@ -589,7 +619,11 @@ export function createConnectBackofficeRouter(): Router {
             WHERE "assistanceId" = ca.id AND status = 'sent' ORDER BY id DESC LIMIT 1
          ) asg ON true
         WHERE ca.status NOT IN ('finished', 'at_workshop', 'cancelled')
+          -- Solo las de su centro (el superadministrador, todas): las mismas
+          -- que deja abrir la ficha y que admiten las acciones (deMiCentro).
+          AND ($1::int IS NULL OR ca."controlCenterId" = $1)
         ORDER BY ca.priority = 'urgente' DESC, ca."createdAtMs" ASC`,
+      [centroDe(req)],
     );
 
     const colas: Record<Cola, any[]> = { pending: [], assigning: [], active: [], attention: [] };
@@ -601,7 +635,7 @@ export function createConnectBackofficeRouter(): Router {
   });
 
   // Mapa operativo: asistencias activas + talleres + posición de técnicos
-  router.get("/map", ...requireConnectRole("operator"), async (_req, res) => {
+  router.get("/map", ...requireConnectRole("operator"), async (req, res) => {
     const [assistances, workshops] = await Promise.all([
       db.query(
         // La posición de la unidad asignada puede venir de tres sitios, según
@@ -636,7 +670,11 @@ export function createConnectBackofficeRouter(): Router {
               LIMIT 1
            ) rv ON true
           WHERE ca.status NOT IN ('finished', 'at_workshop', 'cancelled', 'draft')
-            AND ca.latitude IS NOT NULL`,
+            AND ca.latitude IS NOT NULL
+            -- Solo las de su centro (el superadministrador, todas). Los
+            -- talleres de abajo son la red común y se siguen viendo todos.
+            AND ($1::int IS NULL OR ca."controlCenterId" = $1)`,
+        [centroDe(req)],
       ),
       db.query(
         `SELECT w.id, w.name, w.latitude, w.longitude, w."radiusKm", w."connectStatus",
@@ -653,7 +691,7 @@ export function createConnectBackofficeRouter(): Router {
    * Devuelve `route: null` cuando no hay clave de Google o no hay ruta: el mapa
    * cae a la línea recta y lo dice, en vez de fingir un trazado.
    */
-  router.get("/assistances/:id/route", ...requireConnectRole("operator"), async (req, res) => {
+  router.get("/assistances/:id/route", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     const r = await db.query(
       `SELECT ca.latitude, ca.longitude,
@@ -1801,7 +1839,7 @@ export function createConnectBackofficeRouter(): Router {
   });
 
   /** Todo lo que el taller ha reportado: rastro GPS, evidencias, firma y KPIs. */
-  router.get("/assistances/:id/lite", ...requireConnectRole("analyst"), async (req, res) => {
+  router.get("/assistances/:id/lite", ...requireConnectRole("analyst"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     const a = await db.query(
       `SELECT ca.id, ca.status, ca."liteUserId", ca."liteUserName", ca."resultCode", ca."resolutionNotes",
@@ -1937,7 +1975,7 @@ export function createConnectBackofficeRouter(): Router {
   });
 
   // Estados manuales para asistencias en talleres externos (sin Mobilink Assist)
-  router.post("/assistances/:id/manual-status", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assistances/:id/manual-status", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const u = req.connectUser!;
     const id = Number(req.params.id);
     const target = String(req.body?.status || "");
@@ -2021,13 +2059,13 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
    * Datos de back office. Si la asistencia está en un taller con Mobilink
    * Assist, son LOS MISMOS que ve y edita el back office de Assist.
    */
-  router.get("/assistances/:id/backoffice", ...requireConnectRole("analyst"), async (req, res) => {
+  router.get("/assistances/:id/backoffice", ...requireConnectRole("analyst"), deMiCentro, async (req, res) => {
     const r = await leerBackoffice(Number(req.params.id));
     if (!r) return err(res, 404, "not_found", "Asistencia no encontrada");
     res.json({ data: r.data, origen: r.origen });
   });
 
-  router.put("/assistances/:id/backoffice", ...requireConnectRole("operator"), async (req, res) => {
+  router.put("/assistances/:id/backoffice", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     const data = await guardarBackoffice(id, req.body ?? {});
     await auditConnect({
@@ -2038,7 +2076,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   /** Extracción por IA con los campos del back office (texto y/o capturas). */
-  router.post("/assistances/:id/backoffice/ai-extract", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assistances/:id/backoffice/ai-extract", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const text = String(req.body?.text ?? "").trim();
     const images: string[] = Array.isArray(req.body?.images)
       ? req.body.images.filter((u: any) => typeof u === "string" && u.startsWith("data:image")).slice(0, 6)
@@ -2059,7 +2097,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   // ── Informe de la asistencia ─────────────────────────────────────────────
 
   /** Informe PDF de la asistencia (se abre en el navegador). */
-  router.get("/assistances/:id/report.pdf", ...requireConnectRole("analyst"), async (req, res) => {
+  router.get("/assistances/:id/report.pdf", ...requireConnectRole("analyst"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     try {
       /*
@@ -2081,7 +2119,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   /** Regenera el informe y lo archiva en la ficha. */
-  router.post("/assistances/:id/report", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assistances/:id/report", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     const url = await generarYGuardarInforme(id);
     if (!url) return err(res, 500, "report_failed", "No se pudo generar el informe");
@@ -2267,7 +2305,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
     res.json({ data: r.rows });
   });
 
-  router.get("/assistances/:id", ...requireConnectRole("analyst"), async (req, res) => {
+  router.get("/assistances/:id", ...requireConnectRole("analyst"), deMiCentro, async (req, res) => {
     const r = await db.query(
       // La trazabilidad de connect_assistances manda; el core solo rellena
       // los huecos de las asistencias antiguas, anteriores a esas columnas.
@@ -2305,7 +2343,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
     res.json(r.rows[0]);
   });
 
-  router.get("/assistances/:id/timeline", ...requireConnectRole("analyst"), async (req, res) => {
+  router.get("/assistances/:id/timeline", ...requireConnectRole("analyst"), deMiCentro, async (req, res) => {
     const r = await db.query(
       `SELECT * FROM connect_status_history WHERE "assistanceId" = $1 ORDER BY id`,
       [Number(req.params.id)],
@@ -2432,7 +2470,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
    * `odometerKm`, y para ponerlo hay que confirmarlo abajo. Un número que
    * aparece solo en una factura no lo mira nadie.
    */
-  router.get("/assistances/:id/recorrido", ...requireConnectRole("operator"), async (req, res) => {
+  router.get("/assistances/:id/recorrido", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     const a = await db.query(`SELECT id FROM connect_assistances WHERE id = $1`, [id]);
     if (!a.rows[0]) return err(res, 404, "not_found", "Asistencia no encontrada");
@@ -2448,7 +2486,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
    * ha declarado quien hizo el servicio no es cosa de un botón; para eso está
    * el ajuste manual, que queda auditado.
    */
-  router.post("/assistances/:id/recorrido/aplicar", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assistances/:id/recorrido/aplicar", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     const km = Number(req.body?.km);
     if (!Number.isFinite(km) || km < 0 || km > 2000) {
@@ -2471,7 +2509,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
     res.json({ ok: true, odometerKm: Math.round(km) });
   });
 
-  router.patch("/assistances/:id", ...requireConnectRole("operator"), async (req, res) => {
+  router.patch("/assistances/:id", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     const cur = await db.query(`SELECT status FROM connect_assistances WHERE id = $1`, [id]);
     if (!cur.rows[0]) return err(res, 404, "not_found", "Asistencia no encontrada");
@@ -3411,7 +3449,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
    * descripción se actualizan también allí, que es de donde beben el taller
    * FULL y el informe. La matrícula del remolque, solo si viene en la petición.
    */
-  router.patch("/assistances/:id/vehicle", ...requireConnectRole("operator"), async (req, res) => {
+  router.patch("/assistances/:id/vehicle", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     const cur = await db.query(
       `SELECT status, vehicle, "coreAssistanceId" FROM connect_assistances WHERE id = $1`, [id],
@@ -3455,7 +3493,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   // Enviar borrador
-  router.post("/assistances/:id/submit", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assistances/:id/submit", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     try {
       await submitDraft(id);
@@ -3469,7 +3507,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   // Buscar y asignar proveedor automáticamente (la selección manual llega en S3)
-  router.post("/assistances/:id/search-provider", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assistances/:id/search-provider", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     try {
       await assignAssistance(id);
@@ -3482,7 +3520,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   // Comparador: candidatos ordenados con score y explicación
-  router.get("/assistances/:id/candidates", ...requireConnectRole("operator"), async (req, res) => {
+  router.get("/assistances/:id/candidates", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     const a = await db.query(`SELECT * FROM connect_assistances WHERE id = $1`, [id]);
     if (!a.rows[0]) return err(res, 404, "not_found", "Asistencia no encontrada");
@@ -3561,7 +3599,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   // Historial de ofertas/asignaciones de la asistencia
-  router.get("/assistances/:id/assignments", ...requireConnectRole("analyst"), async (req, res) => {
+  router.get("/assistances/:id/assignments", ...requireConnectRole("analyst"), deMiCentro, async (req, res) => {
     const r = await db.query(
       `SELECT asg.*, w.name AS "workshopName", pc.name AS "providerName",
               rej."reasonCode", rej.comment AS "rejectionComment"
@@ -3576,7 +3614,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   // Asignación manual a un taller (directa u oferta según autorización o forzado)
-  router.post("/assistances/:id/assign", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assistances/:id/assign", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const u = req.connectUser!;
     const id = Number(req.params.id);
     const workshopId = Number(req.body?.workshopId);
@@ -3615,7 +3653,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   // Reasignación
-  router.post("/assistances/:id/reassign", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assistances/:id/reassign", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const u = req.connectUser!;
     const reason = String(req.body?.reason || "").trim();
     if (!reason) return err(res, 422, "validation_failed", "El motivo de la reasignación es obligatorio");
@@ -3676,7 +3714,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
   });
 
   // Cancelar
-  router.post("/assistances/:id/cancel", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assistances/:id/cancel", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const id = Number(req.params.id);
     const reason = String(req.body?.reason || "").trim();
     if (!reason) return err(res, 422, "validation_failed", "El motivo de cancelación es obligatorio");
@@ -3990,7 +4028,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
 
 
   // Coste final de la asistencia (cierre administrativo)
-  router.patch("/assistances/:id/costs", ...requireConnectRole("operator"), async (req, res) => {
+  router.patch("/assistances/:id/costs", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const { finalCost } = req.body ?? {};
     if (finalCost == null || Number.isNaN(Number(finalCost))) {
       return err(res, 422, "validation_failed", "finalCost numérico es obligatorio");
@@ -4580,7 +4618,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
 
   // ── Comunicaciones / notas de la asistencia ───────────────
 
-  router.get("/assistances/:id/communications", ...requireConnectRole("analyst"), async (req, res) => {
+  router.get("/assistances/:id/communications", ...requireConnectRole("analyst"), deMiCentro, async (req, res) => {
     const r = await db.query(
       `SELECT * FROM connect_communications WHERE "assistanceId" = $1 ORDER BY id DESC LIMIT 200`,
       [Number(req.params.id)],
@@ -4598,7 +4636,7 @@ Responde SOLO con un objeto JSON, sin markdown, y omite las claves que no conozc
     });
   });
 
-  router.post("/assistances/:id/communications", ...requireConnectRole("operator"), async (req, res) => {
+  router.post("/assistances/:id/communications", ...requireConnectRole("operator"), deMiCentro, async (req, res) => {
     const u = req.connectUser!;
     const { channel, direction, toRef, body } = req.body ?? {};
     // Urgente solo significa algo en lo que va al taller: alli hace que el
