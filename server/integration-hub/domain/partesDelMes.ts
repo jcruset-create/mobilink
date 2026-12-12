@@ -47,7 +47,7 @@ export interface MesPorPartes {
   diasFallidos: number[];
   /** Km puestos con el odómetro de las partes vecinas. */
   kmPorOdometro: number;
-  /** La suma de las partes pasaba del avance del odómetro y se ha tomado este. */
+  /** La suma de las partes no cuadraba con el avance del odómetro (de más o de menos) y se ha tomado este. */
   ajustadoAlOdometro?: boolean;
   peticiones: number;
   partes: Parte[];
@@ -190,15 +190,23 @@ export function combinarPartes(partes: Parte[]): Omit<MesPorPartes, "peticiones"
   // (26667399: 4.492 frente a 1.177). Los viajes pueden perder tramos, nunca
   // inventarlos: si la suma pasa del avance del odómetro del mes, manda él.
   // (El odómetro ya está comprobado arriba: no va hacia atrás ni salta.)
+  //
+  // Y al revés: si los viajes se quedan muy por debajo, faltan tramos y
+  // también manda el odómetro. En noviembre de 2026, 5765JXX sumaba 1.926 km
+  // con el odómetro avanzando 7.662 (y cuadrando con el final de octubre, el
+  // principio de diciembre y la lectura del aparato); 6152HKW, 144 frente a
+  // 2.158.
   const avance = odometroInicial != null && odometroFinal != null ? odometroFinal - odometroInicial : null;
-  if (avance != null && avance > 0 && total > avance * MARGEN_SOBRE_ODOMETRO) {
+  const odometroCreible = avance != null && avance > 0 && avance <= MAX_KM_DIA * Math.max(1, diasMes);
+  if (odometroCreible && (total > avance * MARGEN_SOBRE_ODOMETRO || total * MARGEN_SOBRE_ODOMETRO < avance)) {
     return { diasFallidos, viajes, kmPorOdometro: avance, ajustadoAlOdometro: true, km: avance, odometroInicial, odometroFinal };
   }
   return { diasFallidos, viajes, kmPorOdometro, km: total, odometroInicial, odometroFinal };
 }
 
 /**
- * Cuánto puede pasar la suma de las partes del avance del odómetro. En los
+ * Cuánto puede separarse la suma de las partes del avance del odómetro, por
+ * arriba o por abajo, antes de tomar el odómetro. En los
  * meses cerrados de una pieza la razón sale 1,00 (mediana) y 1,01 (p90) en
  * 399 vehículos de Empresa Plana, octubre de 2026.
  */

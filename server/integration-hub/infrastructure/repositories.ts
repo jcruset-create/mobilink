@@ -1591,3 +1591,31 @@ function aFilaMensual(r: any): MonthlyMileageRow {
     last_error: r.last_error ?? null,
   };
 }
+
+/**
+ * Meses sin cerrar de un cliente entre `desde` (incluido) y `hasta` (excluido),
+ * solo de vehículos con el enlace activo: un enlace inactivo no se pediría, y
+ * su fila se quedaría para siempre al principio de la cola de reintentos.
+ * Ver `domain/mesesAtrasados.ts`.
+ */
+export async function listMonthlyMileageAtrasados(params: {
+  tenantId: string;
+  desde: { year: number; month: number };
+  hasta: { year: number; month: number };
+}): Promise<Array<{ system: string; accountKey: string; mobilinkId: string; year: number; month: number; updatedAtMs: number }>> {
+  const { rows } = await pool.query(
+    `SELECT m.system, m.account_key, m.mobilink_id, m.year, m.month, m.updated_at_ms
+       FROM integration_vehicle_monthly_mileage m
+      WHERE m.tenant_id = $1 AND NOT m.closed
+        AND (m.year * 12 + m.month) >= $2 AND (m.year * 12 + m.month) < $3
+        AND EXISTS (SELECT 1 FROM integration_mappings e
+                     WHERE e.tenant_id = m.tenant_id AND e.entity_type = 'vehicle' AND e.system = m.system
+                       AND e.account_key = m.account_key AND e.mobilink_id = m.mobilink_id
+                       AND e.active IS NOT FALSE)`,
+    [params.tenantId, params.desde.year * 12 + params.desde.month, params.hasta.year * 12 + params.hasta.month]
+  );
+  return rows.map((r: any) => ({
+    system: String(r.system), accountKey: String(r.account_key), mobilinkId: String(r.mobilink_id),
+    year: Number(r.year), month: Number(r.month), updatedAtMs: Number(r.updated_at_ms ?? 0),
+  }));
+}

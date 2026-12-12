@@ -19,7 +19,9 @@
 
 import { getSyncState, listTenantsWithConnectors, upsertSyncState } from "../infrastructure/repositories.ts";
 import { knownTelematicsConnectorKeys } from "../connectors/ConnectorRegistry.ts";
-import { syncMonthlyMileage, type ResumenSyncMensual } from "../application/services/MonthlyMileageSyncService.ts";
+import {
+  reintentarMesesAtrasados, syncMonthlyMileage, type ResumenAtrasados, type ResumenSyncMensual,
+} from "../application/services/MonthlyMileageSyncService.ts";
 import { ZONA_HORARIA_POR_DEFECTO } from "../domain/meses.ts";
 
 /** Marca por cliente de «cuándo se hizo la última pasada diaria». */
@@ -79,13 +81,25 @@ export async function tickMonthlyMileage(ahora = new Date()): Promise<{ pasados:
     }
     try {
       const r = await syncMonthlyMileage({ tenantId, ahora });
+      const abandonada = r.cuentas.some((c) => c.abandonada);
+      // Después, a gotas, los meses atrasados que siguen sin cerrar. Solo si
+      // la pasada ha ido: con el proveedor rechazando, sería cupo perdido.
+      let atrasados: ResumenAtrasados | null = null;
+      if (!abandonada && r.cuentas.length > 0) {
+        try {
+          atrasados = await reintentarMesesAtrasados(tenantId, ahora);
+        } catch (e) {
+          console.error(`[km-mensual] ${tenantId} atrasados:`, e instanceof Error ? e.message : e);
+        }
+      }
+      const detalle = resumen(r) + (atrasados ? ` · ${resumenAtrasados(atrasados)}` : "");
       await upsertSyncState({
         tenantId, entity: ENTIDAD_JOB, lastSyncMs: ahora.getTime(),
-        status: r.cuentas.some((c) => c.abandonada) ? "error" : "ok",
-        detail: resumen(r),
+        status: abandonada ? "error" : "ok",
+        detail: detalle,
       });
       pasados.push(tenantId);
-      console.log(`[km-mensual] ${tenantId}: ${resumen(r)}`);
+      console.log(`[km-mensual] ${tenantId}: ${detalle}`);
     } catch (e: any) {
       // Un cliente que falla no deja sin pasada a los siguientes, y su marca
       // NO se mueve: a la hora siguiente se vuelve a intentar.
@@ -103,6 +117,12 @@ function resumen(r: ResumenSyncMensual): string {
       (c.porPartes ? ` · por partes: ${c.porPartes.cerrados}/${c.porPartes.intentados} meses cerrados (${c.porPartes.peticiones} peticiones)` : "") +
       (c.abandonada ? ` · ABANDONADA: ${c.abandonada}` : ""))
     .join(" | ") || "sin cuentas";
+}
+
+export function resumenAtrasados(a: ResumenAtrasados): string {
+  if (a.pendientes === 0) return "atrasados: ninguno";
+  return `atrasados: ${a.conKm}/${a.intentados} con km de ${a.pendientes} pendientes (${a.peticiones} peticiones)` +
+    (a.parada ? ` · parada: ${a.parada}` : "");
 }
 
 let temporizador: ReturnType<typeof setInterval> | null = null;
