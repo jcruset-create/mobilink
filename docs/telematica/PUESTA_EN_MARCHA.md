@@ -41,7 +41,7 @@ la base, el contenido de `receptor.env` ni el `.cfg` del equipo.
 | 3 | Instalar el receptor, sin arrancarlo | Tú | Tú y Claude | Pendiente |
 | 4 | Credencial del receptor y rol en Supabase | Tú | Claude | Pendiente |
 | 5 | Certificado de Supabase en el VPS | Tú | Paso 7 | Pendiente |
-| 6 | Autorizar el IMEI del piloto | Tú | Claude | Pendiente |
+| 6 | Autorizar el IMEI del piloto | Tú | Claude | **Hecho** el 12/12/2026 (09:53 UTC), comprobado: único equipo, `autorizado`, no simulado, sin empresa |
 | 7 | Arrancar el receptor | Tú | Tú y Claude | Pendiente |
 | 8 | Abrir el 5027 | Tú | Tú | Pendiente |
 | 9 | Prueba desde Internet | Tú | Claude | Pendiente |
