@@ -14,6 +14,7 @@ vi.mock("../../connectors/ConnectorRegistry.ts", () => ({ resolveTelematicsConne
 vi.mock("../../infrastructure/repositories.ts", () => ({
   listVehicleMappings: vi.fn(),
   listVehiclesWithClosedMonth: vi.fn(),
+  mapFinalOdometersOfMonth: vi.fn(),
   nextCorrelationId: vi.fn(async () => "COR-1"),
   upsertMonthlyMileage: vi.fn(),
   upsertSyncState: vi.fn(),
@@ -34,7 +35,7 @@ vi.mock("../../infrastructure/ritmo.ts", async () => {
 });
 
 const { resolveTelematicsConnectors } = await import("../../connectors/ConnectorRegistry.ts");
-const { listVehicleMappings, listVehiclesWithClosedMonth, upsertMonthlyMileage, upsertSyncState } =
+const { listVehicleMappings, listVehiclesWithClosedMonth, mapFinalOdometersOfMonth, upsertMonthlyMileage, upsertSyncState } =
   await import("../../infrastructure/repositories.ts");
 const { IntegrationError } = await import("../../domain/errors.ts");
 const { syncMonthlyMileage, mesesQueTocan, entidadSyncDe } = await import("./MonthlyMileageSyncService.ts");
@@ -76,6 +77,7 @@ function cuenta(opciones: {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(listVehiclesWithClosedMonth).mockResolvedValue(new Set());
+  vi.mocked(mapFinalOdometersOfMonth).mockResolvedValue(new Map());
   vi.mocked(upsertMonthlyMileage).mockResolvedValue(undefined);
   vi.mocked(upsertSyncState).mockResolvedValue(undefined);
 });
@@ -630,5 +632,34 @@ describe("errores", () => {
     vi.mocked(listVehicleMappings).mockResolvedValue([]);
     const r = await syncMonthlyMileage({ tenantId: "empresa-A", connectorKey: "movertis", accountKey: "auxiliar", ahora: AHORA });
     expect(r.cuentas.map((c) => c.accountKey)).toEqual(["auxiliar"]);
+  });
+});
+
+describe("viajes cortos frente al odómetro (mes entero)", () => {
+  const resumen = (id: string, w: unknown, km: number, ini: number, fin: number) => ({
+    provider: "movertis", accountKey: "buses", providerVehicleId: id, window: w,
+    distanceKm: km, initialOdometerKm: ini, finalOdometerKm: fin, trips: 38,
+  });
+
+  it("5038JXX: 427 km de viajes con el odómetro avanzando 5.511 se guarda con el odómetro", async () => {
+    cuenta({ responder: (ids, w) => ids.map((id) => resumen(id, w, 427, 835_434, 840_946)) });
+    vi.mocked(listVehicleMappings).mockResolvedValue(enlaces(1) as any);
+    vi.mocked(mapFinalOdometersOfMonth).mockResolvedValue(new Map([[enlaces(1)[0].mobilink_id, 835_352]]));
+
+    await syncMonthlyMileage({ tenantId: "empresa-A", meses: [{ year: 2026, month: 9 }], ahora: AHORA });
+
+    const fila = vi.mocked(upsertMonthlyMileage).mock.calls[0][0] as any;
+    expect(fila).toMatchObject({ distanceKm: 5512, source: "summarytrips_odometro", syncStatus: "ok" });
+  });
+
+  it("si el mes no empieza donde acabó el anterior, se queda con los viajes", async () => {
+    cuenta({ responder: (ids, w) => ids.map((id) => resumen(id, w, 427, 835_434, 840_946)) });
+    vi.mocked(listVehicleMappings).mockResolvedValue(enlaces(1) as any);
+    vi.mocked(mapFinalOdometersOfMonth).mockResolvedValue(new Map([[enlaces(1)[0].mobilink_id, 820_000]]));
+
+    await syncMonthlyMileage({ tenantId: "empresa-A", meses: [{ year: 2026, month: 9 }], ahora: AHORA });
+
+    const fila = vi.mocked(upsertMonthlyMileage).mock.calls[0][0] as any;
+    expect(fila).toMatchObject({ distanceKm: 427, source: "summarytrips" });
   });
 });

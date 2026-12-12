@@ -1619,3 +1619,24 @@ export async function listMonthlyMileageAtrasados(params: {
     year: Number(r.year), month: Number(r.month), updatedAtMs: Number(r.updated_at_ms ?? 0),
   }));
 }
+
+/**
+ * El odómetro final guardado de cada vehículo en un mes (solo meses en 'ok'
+ * con odómetro). Sirve para comprobar que el mes siguiente empieza donde
+ * acabó este. Ver `domain/kmPorOdometro.ts`.
+ */
+export async function mapFinalOdometersOfMonth(params: {
+  tenantId: string;
+  system: string;
+  accountKey: string;
+  year: number;
+  month: number;
+}): Promise<Map<string, number>> {
+  const { rows } = await pool.query(
+    `SELECT mobilink_id, final_odometer_km FROM integration_vehicle_monthly_mileage
+      WHERE tenant_id = $1 AND system = $2 AND account_key = $3
+        AND year = $4 AND month = $5 AND sync_status = 'ok' AND final_odometer_km IS NOT NULL`,
+    [params.tenantId, params.system, params.accountKey, params.year, params.month]
+  );
+  return new Map(rows.map((r: any) => [String(r.mobilink_id), Number(r.final_odometer_km)]));
+}
