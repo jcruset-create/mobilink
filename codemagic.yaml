@@ -855,3 +855,220 @@ workflows:
         notify:
           success: true
           failure: true
+
+  # ══ STAGING · Assist y TyreControl · iOS → TestFlight (SOLO A MANO) ══════
+  #
+  # Compilaciones de PRUEBAS que hablan con staging (mobilink-staging.onrender.com
+  # y el Supabase de staging) y conviven en el iPhone con las de producción:
+  # bundle id con «.staging» y nombre «… STAGING». Ver docs/apps-staging.md.
+  #
+  # · SIN «triggering» a propósito: Codemagic solo lanza un workflow solo si lo
+  #   declara. Ni las etiquetas «*-ios-*» que pone la CI en cada merge ni un
+  #   push los arrancan; únicamente «Start new build» en la web de Codemagic.
+  # · No tocan los ficheros de producción del repositorio: el paso «Identidad
+  #   de staging» cambia bundle id, nombre e icono (AppIcon-Staging, con banda
+  #   naranja «STAGING») SOLO en el checkout del build
+  #   (scripts/apps-staging/preparar-ios-staging.sh).
+  # · ANTES del primer build (acción del usuario, una vez por app): los pasos
+  #   exactos están en docs/apps-staging.md, «iOS». En resumen: registrar
+  #   com.mobilink.assist.staging y com.seatarragona.tyrecontrolApp.staging en
+  #   Apple Developer, crear las dos apps en App Store Connect con su grupo
+  #   interno de TestFlight, crear y traer a Codemagic sus perfiles App Store y,
+  #   solo TyreControl, el grupo de variables «tyrecontrol_staging» con
+  #   STAGING_SUPABASE_ANON_KEY (la clave PUBLICABLE de staging, nunca la de
+  #   servicio).
+  ios-assist-staging:
+    name: STAGING · Mobilink Assist · iOS → TestFlight (manual)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: Mobilink Assist
+    environment:
+      # La misma que «ios-testflight» (ver allí por qué fija).
+      flutter: 3.47.2
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.mobilink.assist.staging
+      vars:
+        BUNDLE_ID: com.mobilink.assist.staging
+    working_directory: flutter_app
+    scripts:
+      - name: Identidad de staging (bundle id, nombre e icono, solo en este checkout)
+        script: |
+          set -e
+          # Pillow en un entorno propio, para el icono de staging.
+          python3 -m venv "$HOME/venv-iconos"
+          "$HOME/venv-iconos/bin/pip" install --quiet "pillow>=10.1"
+          PATH="$HOME/venv-iconos/bin:$PATH" bash ../scripts/apps-staging/preparar-ios-staging.sh assist
+      - name: Flutter pub get
+        script: flutter pub get
+      - name: Instalar pods
+        script: |
+          cd ios && pod install
+      - name: Aplicar los perfiles al proyecto Xcode
+        script: |
+          xcode-project use-profiles --project ios/Runner.xcodeproj
+          if [ ! -f "$HOME/export_options.plist" ]; then
+            echo "No se ha generado $HOME/export_options.plist: ¿está registrado"
+            echo "$BUNDLE_ID en Apple Developer y creada su app en App Store Connect?"
+            exit 1
+          fi
+      - name: Versión (la del pubspec, sin tocarlo)
+        script: |
+          set -e
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}')
+          NOMBRE=${VERSION%%+*}
+          DEL_PUBSPEC=${VERSION##*+}
+          APPLE_ID=$(app-store-connect apps list --bundle-id "$BUNDLE_ID" --json | jq -r '.[0].id // empty')
+          if [ -z "$APPLE_ID" ]; then
+            echo "No encuentro la app $BUNDLE_ID en App Store Connect (créala antes)." >&2
+            exit 1
+          fi
+          ULTIMO=$(app-store-connect get-latest-testflight-build-number "$APPLE_ID" 2>/dev/null || true)
+          ULTIMO=${ULTIMO:-0}
+          SIGUIENTE=$((ULTIMO + 1))
+          if [ "$DEL_PUBSPEC" -ge "$SIGUIENTE" ]; then NUMERO=$DEL_PUBSPEC; else NUMERO=$SIGUIENTE; fi
+          echo "STAGING_BUILD_NAME=$NOMBRE" >> "$CM_ENV"
+          echo "STAGING_BUILD_NUMBER=$NUMERO" >> "$CM_ENV"
+          echo "pubspec: $VERSION · último en TestFlight (staging): $ULTIMO · se publica $NOMBRE+$NUMERO"
+      - name: Build IPA (ENTORNO=staging)
+        script: |
+          set -e
+          flutter build ipa --release \
+            --dart-define=ENTORNO=staging \
+            --build-name="$STAGING_BUILD_NAME" \
+            --build-number="$STAGING_BUILD_NUMBER" \
+            --export-options-plist="$HOME/export_options.plist"
+          IPA_ORIGEN="$(find build/ios/ipa -maxdepth 1 -type f -name "*.ipa" -print -quit 2>/dev/null || true)"
+          if [ -z "$IPA_ORIGEN" ]; then
+            echo "«flutter build ipa» ha terminado pero no hay .ipa en $(pwd)/build/ios/ipa." >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/ipa_output"
+          rm -f "$HOME/ipa_output"/*.ipa
+          cp "$IPA_ORIGEN" "$HOME/ipa_output/"
+    artifacts:
+      - $HOME/ipa_output/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        # Igual que producción: solo TestFlight interno, sin revisión beta ni
+        # «beta_groups» (ver «ios-testflight»).
+        submit_to_testflight: false
+        submit_to_app_store: false
+      email:
+        recipients:
+          - jcruset@gmail.com
+        notify:
+          success: true
+          failure: true
+
+  ios-tyrecontrol-staging:
+    name: STAGING · Mobilink TyreControl · iOS → TestFlight (manual)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: Mobilink TyreControl
+    environment:
+      # La misma que «ios-tyrecontrol-testflight».
+      flutter: 3.35.4
+      xcode: latest
+      cocoapods: default
+      groups:
+        # STAGING_SUPABASE_ANON_KEY (la publicable). La URL de staging está en
+        # tyrecontrol_app/lib/config.dart.
+        - tyrecontrol_staging
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.seatarragona.tyrecontrolApp.staging
+      vars:
+        BUNDLE_ID: com.seatarragona.tyrecontrolApp.staging
+    working_directory: tyrecontrol_app
+    scripts:
+      - name: Comprobar la configuración de Supabase de staging
+        script: |
+          # La app hace lo mismo al arrancar (config.dart) y no arranca; aquí
+          # se para antes para no gastar un build de Mac en balde.
+          if [ -z "${STAGING_SUPABASE_ANON_KEY:-}" ]; then
+            echo "Falta STAGING_SUPABASE_ANON_KEY (grupo «tyrecontrol_staging»)." >&2
+            exit 1
+          fi
+          case "$STAGING_SUPABASE_ANON_KEY" in
+            sb_secret_*) echo "STAGING_SUPABASE_ANON_KEY es una clave de SERVICIO: usa la publicable." >&2; exit 1 ;;
+          esac
+          if grep -qF "'$STAGING_SUPABASE_ANON_KEY'" lib/config.dart; then
+            echo "STAGING_SUPABASE_ANON_KEY es la clave de PRODUCCIÓN." >&2
+            exit 1
+          fi
+      - name: Identidad de staging (bundle id, nombre e icono, solo en este checkout)
+        script: |
+          set -e
+          # Pillow en un entorno propio, para el icono de staging.
+          python3 -m venv "$HOME/venv-iconos"
+          "$HOME/venv-iconos/bin/pip" install --quiet "pillow>=10.1"
+          PATH="$HOME/venv-iconos/bin:$PATH" bash ../scripts/apps-staging/preparar-ios-staging.sh tyrecontrol
+      - name: Flutter pub get
+        script: flutter pub get
+      - name: Instalar pods
+        script: |
+          cd ios && pod install
+      - name: Aplicar los perfiles al proyecto Xcode
+        script: |
+          xcode-project use-profiles --project ios/Runner.xcodeproj
+          if [ ! -f "$HOME/export_options.plist" ]; then
+            echo "No se ha generado $HOME/export_options.plist: ¿está registrado"
+            echo "$BUNDLE_ID en Apple Developer y creada su app en App Store Connect?"
+            exit 1
+          fi
+      - name: Versión (la del pubspec, sin tocarlo)
+        script: |
+          set -e
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}')
+          NOMBRE=${VERSION%%+*}
+          DEL_PUBSPEC=${VERSION##*+}
+          APPLE_ID=$(app-store-connect apps list --bundle-id "$BUNDLE_ID" --json | jq -r '.[0].id // empty')
+          if [ -z "$APPLE_ID" ]; then
+            echo "No encuentro la app $BUNDLE_ID en App Store Connect (créala antes)." >&2
+            exit 1
+          fi
+          ULTIMO=$(app-store-connect get-latest-testflight-build-number "$APPLE_ID" 2>/dev/null || true)
+          ULTIMO=${ULTIMO:-0}
+          SIGUIENTE=$((ULTIMO + 1))
+          if [ "$DEL_PUBSPEC" -ge "$SIGUIENTE" ]; then NUMERO=$DEL_PUBSPEC; else NUMERO=$SIGUIENTE; fi
+          echo "STAGING_BUILD_NAME=$NOMBRE" >> "$CM_ENV"
+          echo "STAGING_BUILD_NUMBER=$NUMERO" >> "$CM_ENV"
+          echo "pubspec: $VERSION · último en TestFlight (staging): $ULTIMO · se publica $NOMBRE+$NUMERO"
+      - name: Build IPA (ENTORNO=staging)
+        script: |
+          set -e
+          flutter build ipa --release \
+            --dart-define=ENTORNO=staging \
+            --dart-define=SUPABASE_ANON_KEY="$STAGING_SUPABASE_ANON_KEY" \
+            --build-name="$STAGING_BUILD_NAME" \
+            --build-number="$STAGING_BUILD_NUMBER" \
+            --export-options-plist="$HOME/export_options.plist"
+          IPA_ORIGEN="$(find build/ios/ipa -maxdepth 1 -type f -name "*.ipa" -print -quit 2>/dev/null || true)"
+          if [ -z "$IPA_ORIGEN" ]; then
+            echo "«flutter build ipa» ha terminado pero no hay .ipa en $(pwd)/build/ios/ipa." >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/ipa_output"
+          rm -f "$HOME/ipa_output"/*.ipa
+          cp "$IPA_ORIGEN" "$HOME/ipa_output/"
+    artifacts:
+      - $HOME/ipa_output/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
+        submit_to_app_store: false
+      email:
+        recipients:
+          - jcruset@gmail.com
+        notify:
+          success: true
+          failure: true

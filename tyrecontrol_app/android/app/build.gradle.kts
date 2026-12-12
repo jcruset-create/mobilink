@@ -27,6 +27,25 @@ if (!hayFirmaPropia) {
     )
 }
 
+// ── Compilación de STAGING (ver docs/apps-staging.md) ─────────────────────────
+// Flutter pasa los --dart-define a Gradle en la propiedad «dart-defines», cada
+// uno en base64 y separados por comas. Con ENTORNO=staging la APK se instala AL
+// LADO de la de producción (applicationId con «.staging») y se llama «… STAGING».
+// Sin ese define no cambia nada: mismo applicationId, nombre y versión de siempre.
+val dartDefines: Map<String, String> =
+    (project.findProperty("dart-defines") as String?)
+        ?.split(",")
+        ?.mapNotNull { trozo ->
+            runCatching { String(java.util.Base64.getDecoder().decode(trozo)) }.getOrNull()
+        }
+        ?.mapNotNull { def ->
+            val i = def.indexOf('=')
+            if (i > 0) def.substring(0, i) to def.substring(i + 1) else null
+        }
+        ?.toMap()
+        ?: emptyMap()
+val esStaging = dartDefines["ENTORNO"] == "staging"
+
 android {
     namespace = "com.seatarragona.tyrecontrol_app"
     compileSdk = flutter.compileSdkVersion
@@ -50,6 +69,9 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // El nombre del lanzador sale de aquí (android:label="${appLabel}").
+        manifestPlaceholders["appLabel"] = if (esStaging) "Mobilink TyreControl STAGING" else "Mobilink TyreControl"
+        if (esStaging) applicationIdSuffix = ".staging"
     }
 
     signingConfigs {
@@ -73,6 +95,36 @@ android {
             )
         }
     }
+}
+
+// ── Iconos de STAGING (ver docs/apps-staging.md) ──────────────────────────────
+// Solo con ENTORNO=staging: genera, a partir de los iconos de producción de
+// src/main/res, una copia con una banda naranja «STAGING» y fondo adaptativo
+// naranja, en build/ (nunca en src/). Se añade a los sourceSets de debug, profile
+// y release, que mandan sobre main: los iconos de producción no se tocan y, sin
+// el define, este bloque no se ejecuta. Necesita python3 con Pillow >= 10.1.
+if (esStaging) {
+    val raizRepo = rootProject.projectDir.resolve("../..").canonicalFile
+    val iconosStaging = layout.buildDirectory.dir("generated/iconos-staging/res").get().asFile
+    val generarIconos = providers.exec {
+        commandLine(
+            "python3",
+            raizRepo.resolve("scripts/apps-staging/generar-iconos-staging.py").path,
+            "android",
+            file("src/main/res").path,
+            iconosStaging.path,
+        )
+        isIgnoreExitValue = true
+    }
+    if (generarIconos.result.get().exitValue != 0) {
+        throw GradleException(
+            "No se han podido generar los iconos de STAGING:\n" +
+                generarIconos.standardError.asText.get() + generarIconos.standardOutput.asText.get(),
+        )
+    }
+    android.sourceSets
+        .matching { it.name in setOf("debug", "profile", "release") }
+        .configureEach { res.srcDir(iconosStaging) }
 }
 
 flutter {

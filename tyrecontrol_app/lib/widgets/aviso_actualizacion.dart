@@ -2,6 +2,11 @@
 // MISMO FICHERO en flutter_app, lite_app, taller_app y tyrecontrol_app
 // (lib/widgets/aviso_actualizacion.dart). Si se cambia en una, se copia a las
 // otras tres: así todas las apps avisan igual.
+//
+// Excepción temporal: lite_app y taller_app aún no llevan `_esStaging` (solo
+// hay compilación de staging de Assist y TyreControl). Es inocuo sin el
+// define, así que se copia tal cual con el próximo cambio de esas apps; no se
+// hizo antes para no lanzar dos builds de producción por nada.
 // ─────────────────────────────────────────────────────────────────────────────
 import 'dart:async';
 import 'dart:convert';
@@ -17,6 +22,14 @@ import 'package:url_launcher/url_launcher.dart';
 /// El servidor de Mobilink. `/api/apps/list` es lo mismo que lee la página
 /// de descargas: la versión que hay en `main` de cada app.
 const _servidor = 'https://sea-tarragona.onrender.com';
+
+/// En la compilación de pruebas (`--dart-define=ENTORNO=staging`, ver
+/// docs/apps-staging.md) no se avisa nunca: `/api/apps/list` habla de las
+/// versiones de PRODUCCIÓN, y la de staging no debe pedir que se instale otra.
+/// Sin el define (producción) es false y el aviso funciona igual que siempre.
+/// No lee config.dart a propósito, para que el fichero siga valiendo tal cual
+/// en las cuatro apps.
+const _esStaging = String.fromEnvironment('ENTORNO') == 'staging';
 
 /// Compara dos versiones «1.2.7+278». Negativo si [a] es más vieja que [b],
 /// cero si son la misma, positivo si es más nueva.
@@ -150,6 +163,7 @@ class _AvisoActualizacionState extends State<AvisoActualizacion> with WidgetsBin
   }
 
   Future<void> _comprobar() async {
+    if (_esStaging) return;
     final ahora = DateTime.now();
     final ultima = _ultimaComprobacion;
     if (ultima != null && ahora.difference(ultima) < _cadaCuanto) return;

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'config.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'services/biometria.dart';
 import 'services/offline_store.dart';
@@ -15,6 +16,13 @@ import 'widgets/aviso_actualizacion.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Lo primero, antes de abrir datos locales o tocar la red: una compilación
+  // de staging que apunte a producción (o al revés) no arranca. Ver config.dart.
+  final problemaEntorno = problemaConfiguracionEntorno();
+  if (problemaEntorno != null) {
+    runApp(PantallaEntornoErroneo(motivo: problemaEntorno));
+    return;
+  }
   await OfflineStore.init();
   await TyreControlApi.init();
 
@@ -99,4 +107,51 @@ class TyreControlApp extends StatelessWidget {
 
   static Widget _conSesion() =>
       TyreControlApi.hayClienteSeleccionado ? const HomeScreen() : const ClienteScreen();
+}
+
+/// Lo único que enseña la app cuando [problemaConfiguracionEntorno] dice que
+/// la compilación mezcla staging y producción: el motivo, y nada más (ni
+/// login, ni datos locales, ni red).
+class PantallaEntornoErroneo extends StatelessWidget {
+  final String motivo;
+  const PantallaEntornoErroneo({super.key, required this.motivo});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        backgroundColor: const Color(0xFFB71C1C),
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.block, color: Colors.white, size: 64),
+                const SizedBox(height: 16),
+                const Text(
+                  'Compilación mal configurada',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  motivo,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 16),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'La app no arranca para no mezclar staging y producción.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white70, fontSize: 14),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
