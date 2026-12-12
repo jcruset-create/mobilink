@@ -49,6 +49,7 @@ import {
 import {
   codigosCambio, detalleNeumaticos, ErrorNeumaticos, limpiarNeumaticos, resumenPosiciones, textoNeumaticos, type NeumaticosTrabajo,
 } from "./otf/neumaticosTc.ts";
+import { duplicarOtf } from "./otf/duplicar.ts";
 import { catalogoTc, montarTrabajoEnTc, planoTc, vehiculoParaOtf } from "./otf/neumaticosTcServicio.ts";
 import { alcanceDePanel, clienteDeOtf, resolverEnContexto } from "./tyrecontrol/contextoVehiculo.ts";
 import { sinDatosTyreControl } from "./tyrecontrol/publico.ts";
@@ -76,7 +77,6 @@ import {
 } from "./mensajes/mensajesAsistencia.ts";
 import { guardarCodigoErp, SISTEMAS_NO_ERP } from "./clientes/codigoErp.ts";
 import { OTF_EN_ESPERA_SQL } from "./otf/espera.ts";
-import { duplicarOtf } from "./otf/duplicar.ts";
 import {
   autorizacionParaTaller,
   puedeMarcarSinSeguimiento,
