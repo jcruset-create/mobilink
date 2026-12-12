@@ -37,7 +37,7 @@ la base, el contenido de `receptor.env` ni el `.cfg` del equipo.
 | # | Paso | Hace | Comprueba | Estado |
 |---|---|---|---|---|
 | 1 | Revisar el VPS (solo lectura) | Tú | Claude, con tu salida | Pendiente |
-| 2 | Migraciones 0001–0005 en producción | Tú | Claude | Pendiente |
+| 2 | Migraciones 0001–0005 en producción | Tú | Claude | **Hecho** el 12/12/2026 (08:51 UTC), comprobado |
 | 3 | Instalar el receptor, sin arrancarlo | Tú | Tú y Claude | Pendiente |
 | 4 | Credencial del receptor y rol en Supabase | Tú | Claude | Pendiente |
 | 5 | Certificado de Supabase en el VPS | Tú | Paso 7 | Pendiente |
@@ -94,6 +94,26 @@ de `tel_dispositivos.empresa_id` a `tc_empresas(id)`, que no altera
 `tc_empresas`.
 
 Vuelta atrás: `DESPLIEGUE.md` §4.6. Las tablas vacías no molestan a nada.
+
+**Resultado del 12/12/2026.** Copia de seguridad previa del mismo día, a las
+04:39 UTC. El SQL Editor avisó de que la 0002 creaba tablas sin RLS y se eligió
+«Run and enable RLS». El estado final es el mismo (la 0004 blinda todas las
+tablas), pero así ninguna tabla quedó expuesta entre la 0002 y la 0004.
+Comprobado con la consulta de solo lectura:
+
+- 5 migraciones registradas, cada una una sola vez.
+- 7 tablas, más 12 particiones mensuales (de noviembre de 2026 a marzo de
+  2027) y las de resto. Todas con RLS y ningún permiso para `anon` ni
+  `authenticated`.
+- 10 políticas, todas solo para `tel_receptor`, que solo tiene los permisos de
+  la 0004 y la 0005: en dispositivos lee `id`, `imei` y `estado`; en comandos
+  lee y anota por columnas.
+- `tel_receptor`: sin login, sin superusuario y sin saltarse RLS.
+- Ningún trabajo de `pg_cron` y 0 filas en todas las tablas.
+- **Fuera de `tel_*`, nada ha cambiado** (foto de antes y de después): 549
+  tablas, 350 con RLS, 297 funciones, 486 políticas, 2.066 restricciones, y las
+  mismas huellas de columnas, permisos y políticas. Solo hay un rol más,
+  `tel_receptor`.
 
 ## Paso 3 · Instalar el receptor, sin arrancarlo (bloque C, parte 1)
 
