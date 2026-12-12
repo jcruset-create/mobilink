@@ -67,6 +67,8 @@
     "server/cierre/**/*.ts",
     "server/core/altaUsuario.ts",
     "server/core/auditoria.ts",
+    "server/core/entornoPruebas.ts",
+    "server/core/entornoPruebas.test.ts",
     "server/core/idDeTrabajo.ts",
     "server/core/jsonAjeno.ts",
     "server/core/auditoriaSchema.ts",
