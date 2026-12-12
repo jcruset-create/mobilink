@@ -42,6 +42,7 @@ import {
   claveDeMes, limitesDelMes, mesAnterior, mesCerrado, mesDe, ZONA_HORARIA_POR_DEFECTO, type Mes,
 } from "../../domain/meses.ts";
 import {
+  listMonthlyMileageAtrasados,
   listVehicleMappings,
   listVehiclesWithClosedMonth,
   nextCorrelationId,
@@ -52,6 +53,7 @@ import {
 import { ErrorRitmo, limitadorDe, ritmoDeConfig } from "../../infrastructure/ritmo.ts";
 import { resolveTelematicsConnectors } from "../../connectors/ConnectorRegistry.ts";
 import { pedirPorPartes } from "../../domain/partesDelMes.ts";
+import { elegirAtrasados, rangoAtrasados } from "../../domain/mesesAtrasados.ts";
 
 export const FUENTE = "summarytrips";
 /** Mes cerrado pedido por partes porque el mes entero fallaba. Ver `partesDelMes.ts`. */
@@ -133,6 +135,12 @@ export interface OpcionesSyncMensual {
   ahora?: Date;
   /** Peticiones para pedir por partes los meses cerrados que fallan enteros. 0 = no. */
   presupuestoPartes?: number;
+  /**
+   * No guardar el informe de la pasada en `integration_sync_state`. Lo usan
+   * los reintentos de meses atrasados: son pasadas de unos pocos vehículos y
+   * taparían en el panel el informe de la pasada de la noche.
+   */
+  sinAuditoria?: boolean;
 }
 
 export interface ResumenCuentaMensual {
@@ -296,7 +304,7 @@ async function sincronizarCuenta(
           r.vehiculosProcesados = procesados.size;
           r.vehiculosConKm = conKm.size;
           r.vehiculosSinDatos = [...sinDatos].filter((id) => !conKm.has(id)).length;
-          await cerrarAuditoria(op.tenantId, cuenta, r, r.errores > 0 ? "error" : "partial");
+          await cerrarAuditoria(op, cuenta, r, r.errores > 0 ? "error" : "partial");
           return r;
         }
         r.peticiones += 1;
@@ -334,7 +342,7 @@ async function sincronizarCuenta(
             if (res.mensaje.startsWith("AUTH:")) {
               await guardarFila(op.tenantId, cuenta, enlace, mes, limites, zona, res, cerrado);
               r.abandonada = res.mensaje;
-              await cerrarAuditoria(op.tenantId, cuenta, r, "error");
+              await cerrarAuditoria(op, cuenta, r, "error");
               return r;
             }
           } else if (res.tipo === "ok") {
@@ -392,7 +400,16 @@ async function sincronizarCuenta(
         // Ni una parte buena: no es un día roto, es el proveedor diciendo que
         // no a todo. Se deja el resto para otra pasada en vez de gastar cupo.
         if (!m.partes.some((p) => p.resultado.tipo === "ok")) break;
-        if (m.km == null) continue; // sigue en error: otra noche, o a mano
+        if (m.km == null) {
+          // Sigue en error: otra noche, o a mano. Se apunta el porqué y, de
+          // paso, la hora: los reintentos de meses atrasados van del intento
+          // más viejo al más nuevo, y un mes que no se tocara al fallar se
+          // quedaría siempre el primero de la cola (ver mesesAtrasados.ts).
+          await guardarFila(op.tenantId, cuenta, enlace, mes, limites, zona, {
+            tipo: "error", mensaje: `Por partes: ${m.motivo ?? "no se ha podido completar el mes"}`,
+          }, false);
+          continue;
+        }
         r.porPartes.cerrados += 1;
         if (m.kmPorOdometro > 0) r.porPartes.conOdometro += 1;
         conKm.add(enlace.mobilink_id);
@@ -413,14 +430,60 @@ async function sincronizarCuenta(
     r.vehiculosProcesados = procesados.size;
     r.vehiculosConKm = conKm.size;
     r.vehiculosSinDatos = [...sinDatos].filter((id) => !conKm.has(id)).length;
-    await cerrarAuditoria(op.tenantId, cuenta, r, r.abandonada ? "error" : r.errores > 0 ? "partial" : "ok");
+    await cerrarAuditoria(op, cuenta, r, r.abandonada ? "error" : r.errores > 0 ? "partial" : "ok");
     return r;
   } catch (e: any) {
     anotarError(String(e?.message ?? e));
     r.abandonada = String(e?.message ?? e);
-    await cerrarAuditoria(op.tenantId, cuenta, r, "error");
+    await cerrarAuditoria(op, cuenta, r, "error");
     return r;
   }
+}
+
+/** Peticiones por partes, en total, para los meses atrasados de una noche. */
+export const PETICIONES_POR_PARTES_ATRASADOS = 64;
+
+export interface ResumenAtrasados {
+  /** Vehículos-mes pendientes en el rango (antes de elegir). */
+  pendientes: number;
+  intentados: number;
+  conKm: number;
+  peticiones: number;
+  /** Si se ha parado antes de acabar, por qué. */
+  parada?: string;
+}
+
+/**
+ * Reintenta, a gotas, los meses atrasados que siguen sin cerrar (más viejos
+ * que el anterior, que ya lo pide la pasada normal). Pocos por noche, del
+ * intento más viejo al más nuevo. Ver `domain/mesesAtrasados.ts`.
+ */
+export async function reintentarMesesAtrasados(
+  tenantId: string, ahora = new Date(), max?: number,
+): Promise<ResumenAtrasados> {
+  const r: ResumenAtrasados = { pendientes: 0, intentados: 0, conKm: 0, peticiones: 0 };
+  const { desde, hasta } = rangoAtrasados(mesDe(ahora, ZONA_HORARIA_POR_DEFECTO));
+  const filas = await listMonthlyMileageAtrasados({ tenantId, desde, hasta });
+  r.pendientes = filas.length;
+  let presupuesto = PETICIONES_POR_PARTES_ATRASADOS;
+  for (const g of elegirAtrasados(filas, max)) {
+    const res = await syncMonthlyMileage({
+      tenantId, ahora, connectorKey: g.connectorKey, accountKey: g.accountKey,
+      meses: [g.mes], mobilinkIds: g.mobilinkIds, presupuestoPartes: presupuesto, sinAuditoria: true,
+    });
+    const c = res.cuentas[0];
+    r.intentados += g.mobilinkIds.length;
+    r.conKm += c?.vehiculosConKm ?? 0;
+    r.peticiones += c?.peticiones ?? 0;
+    presupuesto = Math.max(0, presupuesto - (c?.porPartes?.peticiones ?? 0));
+    // Sin cupo, credencial rechazada o el proveedor diciendo que no a todo:
+    // lo que quede, otra noche.
+    if (!c || c.abandonada) {
+      r.parada = c?.abandonada ?? "sin cuenta de telemática";
+      break;
+    }
+  }
+  return r;
 }
 
 /**
@@ -570,7 +633,7 @@ async function guardarFila(
 
 /** Auditoría en `integration_sync_state`, una entrada por cuenta. Sin tokens. */
 async function cerrarAuditoria(
-  tenantId: string,
+  op: Pick<OpcionesSyncMensual, "tenantId" | "sinAuditoria">,
   cuenta: { key: string; accountKey: string },
   r: ResumenCuentaMensual,
   status: "ok" | "partial" | "error",
@@ -582,6 +645,9 @@ async function cerrarAuditoria(
   // prueba de Autocares Plana: dos clics seguidos, y el segundo —sin turno—
   // dejó la tarjeta en ceros tapando los veinte vehículos del primero.
   if (r.sinCupo && r.peticiones === 0) return;
+  // Las pasadas pequeñas de los meses atrasados no tapan el informe de la grande.
+  if (op.sinAuditoria) return;
+  const tenantId = op.tenantId;
 
   try {
     await upsertSyncState({

@@ -117,6 +117,18 @@ describe("odómetros imposibles al juntar partes (octubre de 2026)", () => {
     expect(r.motivo).toContain("imposible");
   });
 
+  it("5765JXX (noviembre): si los viajes se quedan muy cortos frente al odómetro, manda el odómetro", () => {
+    // 1.926 km de viajes con el odómetro avanzando 7.662 de forma continua.
+    const r = combinarPartes([parte(1, 15, 1000, 899_243, 903_100), parte(16, 30, 926, 903_100, 906_905)]);
+    expect(r).toMatchObject({ km: 906_905 - 899_243, ajustadoAlOdometro: true, odometroInicial: 899_243, odometroFinal: 906_905 });
+  });
+
+  it("una diferencia pequeña con el odómetro no cambia los km de los viajes", () => {
+    const r = combinarPartes([parte(1, 15, 1000, 100_000, 101_050), parte(16, 30, 1000, 101_050, 102_080)]);
+    expect(r.km).toBe(2000);
+    expect(r.ajustadoAlOdometro).toBeUndefined();
+  });
+
   it("un mes normal sigue igual", () => {
     expect(combinarPartes([parte(1, 15, 2800, 491_405, 494_205), roto(16), parte(17, 31, 2700, 494_500, 497_200)]))
       .toMatchObject({ km: 5795, kmPorOdometro: 295, odometroInicial: 491_405, odometroFinal: 497_200 });
