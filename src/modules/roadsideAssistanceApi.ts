@@ -101,6 +101,22 @@ export async function updateOtf(id: number, body: Record<string, unknown>) {
   return res.json();
 }
 
+/**
+ * Duplicar una OTF (POST /api/otf/:id/duplicar): una nueva, sin fecha, con la
+ * misma planificación. `avisoOperario` dice por qué salió sin operario, si fue así.
+ */
+export async function duplicarOtf(id: number): Promise<{ id: number; avisoOperario?: string | null } & Record<string, unknown>> {
+  const res = await fetchWithTimeout(`${API_BASE}/api/otf/${id}/duplicar`, {
+    method: "POST",
+    headers: getAdminHeaders({ "Content-Type": "application/json" }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new Error(data?.error || (res.status === 404 ? "Duplicar todavía no está disponible en el servidor" : "No se pudo duplicar la OTF"));
+  }
+  return res.json();
+}
+
 export async function cancelOtf(id: number) {
   const res = await fetchWithTimeout(`${API_BASE}/api/otf/${id}/cancelar`, {
     method: "POST",

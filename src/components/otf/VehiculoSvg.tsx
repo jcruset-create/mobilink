@@ -1,6 +1,6 @@
 import { useId, type KeyboardEvent } from "react";
 
-import { etiquetaRueda, geometriaVehiculo, type PosicionGeo, type RuedaGeo } from "../../modules/vehiculoSvg";
+import { etiquetaRueda, geometriaVehiculo, llamadasRuedas, type PosicionGeo, type RuedaGeo } from "../../modules/vehiculoSvg";
 
 /**
  * Plano técnico del vehículo en SVG, vista superior y morro a la izquierda.
@@ -174,21 +174,18 @@ export default function VehiculoSvg({
       })}
 
       {/* Llamadas de las ruedas afectadas: abajo las izquierdas, arriba las derechas. */}
-      {conLlamadas && g.ruedas.filter((r) => marcadasSet.has(r.codigo)).map((r) => {
-        const etq = etiquetaRueda(r);
-        const w = Math.max(40, etq.length * 6.2 + 12);
-        const cx = r.x + r.w / 2;
-        const abajo = r.lado === "izq";
-        const yLinea = abajo ? r.y + r.h : r.y;
+      {conLlamadas && llamadasRuedas(g, marcadasSet).map((l) => {
+        const abajo = l.lado === "izq";
         const yCaja = abajo ? g.alto + 8 : -26;
-        const bx = Math.min(Math.max(cx + 6, 2), g.ancho - w - 2);
-        const color = colorRueda(r) ?? NARANJA;
+        const color = colorDe?.(l.codigos[0]) ?? NARANJA;
+        // La línea llega al borde de la caja más cercano (la caja tapa lo que entra en ella).
+        const xFin = Math.min(Math.max(l.cx, l.bx), l.bx + l.w);
         return (
-          <g key={`ll-${r.codigo}`} data-llamada={r.codigo} pointerEvents="none">
-            <circle cx={cx} cy={yLinea} r="2.4" fill={color} />
-            <polyline points={`${cx},${yLinea} ${cx},${abajo ? yCaja + 9 : yCaja + 9} ${bx},${yCaja + 9}`} fill="none" stroke={color} strokeWidth="1.2" />
-            <rect x={bx} y={yCaja} width={w} height="18" rx="3" fill="#0b1224" stroke={color} strokeWidth="1.2" />
-            <text x={bx + w / 2} y={yCaja + 12.5} textAnchor="middle" fontSize="9.5" fontWeight="800" fill="#ffffff">{etq}</text>
+          <g key={`ll-${l.codigos.join("-")}`} data-llamada={l.codigos.join(" ")} pointerEvents="none">
+            <circle cx={l.cx} cy={l.yLinea} r="2.4" fill={color} />
+            <polyline points={`${l.cx},${l.yLinea} ${l.cx},${yCaja + 9} ${xFin},${yCaja + 9}`} fill="none" stroke={color} strokeWidth="1.2" />
+            <rect x={l.bx} y={yCaja} width={l.w} height="18" rx="3" fill="#0b1224" stroke={color} strokeWidth="1.2" />
+            <text x={l.bx + l.w / 2} y={yCaja + 12.5} textAnchor="middle" fontSize="9.5" fontWeight="800" fill="#ffffff">{l.texto}</text>
           </g>
         );
       })}

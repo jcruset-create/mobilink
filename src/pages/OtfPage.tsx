@@ -18,6 +18,7 @@ import {
   createOtfPlantilla,
   updateOtfPlantilla,
   cancelOtf,
+  duplicarOtf,
   type OtfPlantilla,
 } from "../modules/roadsideAssistanceApi";
 import type { KnownPlace } from "../modules/roadsideAssistanceTypes";
@@ -32,7 +33,7 @@ import { Boton, Chip, Confirmacion, PanelLateral, Tarjeta } from "../components/
 import { CLASE_TONO, COLOR, ESTADO_TRABAJO, estadoVisibleOtf, otfAbierta } from "../components/otf/estados";
 import "../components/otf/otfV2.css";
 import { agruparPorDia, coincideBusqueda } from "../modules/otfListado";
-import { textoPosicion } from "../modules/vehiculoSvg";
+import { type PosicionGeo, textoPosicion } from "../modules/vehiculoSvg";
 import AssistSidebar from "../components/AssistSidebar";
 import MensajesOperario from "../components/MensajesOperario";
 import { leerPestana, otfDeLaPestana, TITULO_PESTANA } from "../modules/otfPestanas";
@@ -93,6 +94,8 @@ export default function OtfPage() {
   const [showNew, setShowNew] = useState(pestana === "nueva");
   // La OTF que se está editando (misma ventana que «Nueva OTF», ya rellena).
   const [editing, setEditing] = useState<any | null>(null);
+  // Reprogramar y Cambiar operario abren la misma ventana, ya en su campo.
+  const [enfoque, setEnfoque] = useState<EnfoqueEdicion>(null);
   const [techs, setTechs] = useState<any[]>([]);
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [plantillas, setPlantillas] = useState<OtfPlantilla[]>([]);
@@ -239,7 +242,8 @@ export default function OtfPage() {
                   otf={sel}
                   plantillas={plantillas}
                   onChange={async () => { setSel(await fetchOtf(sel.id)); loadList(); }}
-                  onEdit={() => setEditing(sel)}
+                  onEdit={(campo) => { setEnfoque(campo ?? null); setEditing(sel); }}
+                  onDuplicada={(nueva) => { setSel(nueva); loadList(); setEnfoque("fecha"); setEditing(nueva); }}
                 />
               </>
             ) : (
@@ -262,12 +266,13 @@ export default function OtfPage() {
       {editing && (
         <NewOtfModal
           otf={editing}
+          enfoque={enfoque}
           places={places}
           techs={techs}
           vehicles={vehicles}
           onPlaceCreated={(p) => setPlaces((prev) => [p, ...prev])}
-          onClose={() => setEditing(null)}
-          onCreated={async (o) => { setEditing(null); setSel(o); loadList(); }}
+          onClose={() => { setEditing(null); setEnfoque(null); }}
+          onCreated={async (o) => { setEditing(null); setEnfoque(null); setSel(o); loadList(); }}
         />
       )}
 
@@ -290,8 +295,20 @@ export default function OtfPage() {
  * se manda solo lo que ha cambiado (el servidor deja el resto como estaba:
  * `server/otf/actualizar.ts`), y nunca los trabajos.
  */
-function NewOtfModal({ otf, places, techs, vehicles, onPlaceCreated, onClose, onCreated }: { otf?: any; places: KnownPlace[]; techs: any[]; vehicles: any[]; onPlaceCreated: (p: KnownPlace) => void; onClose: () => void; onCreated: (o: any) => void }) {
+type EnfoqueEdicion = "fecha" | "operario" | null;
+
+function NewOtfModal({ otf, enfoque = null, places, techs, vehicles, onPlaceCreated, onClose, onCreated }: { otf?: any; enfoque?: EnfoqueEdicion; places: KnownPlace[]; techs: any[]; vehicles: any[]; onPlaceCreated: (p: KnownPlace) => void; onClose: () => void; onCreated: (o: any) => void }) {
   const editando = otf != null;
+  // Reprogramar → fecha; Cambiar operario → operario: el campo, enfocado y resaltado.
+  const refOperario = useRef<HTMLSelectElement>(null);
+  const refFecha = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const campo = enfoque === "operario" ? refOperario.current : enfoque === "fecha" ? refFecha.current : null;
+    if (!campo) return;
+    campo.scrollIntoView({ block: "center" });
+    campo.focus();
+  }, [enfoque]);
+  const resaltado = "ring-2 ring-orange-500 ring-offset-2 ring-offset-slate-800";
   const placeInicial = otf?.knownPlaceId != null ? String(otf.knownPlaceId) : "";
   const [clientName, setClientName] = useState<string>(otf?.clientName ?? "");
   const [placeId, setPlaceId] = useState(placeInicial);
@@ -402,7 +419,9 @@ function NewOtfModal({ otf, places, techs, vehicles, onPlaceCreated, onClose, on
     // pantalla no se podía bajar y no se llegaba al botón de crear.
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/60 p-4 pt-12 pb-[max(2rem,env(safe-area-inset-bottom))]">
       <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-800 p-5 text-slate-100 shadow-2xl">
-        <h2 className="mb-3 text-lg font-black">{editando ? `Editar OTF · ${otf.clientName}` : "Nueva OTF"}</h2>
+        <h2 className="mb-3 text-lg font-black" data-testid="titulo-modal-otf">
+          {!editando ? "Nueva OTF" : enfoque === "fecha" ? `Reprogramar · ${otf.clientName}` : enfoque === "operario" ? `Cambiar operario · ${otf.clientName}` : `Editar OTF · ${otf.clientName}`}
+        </h2>
         <div className="space-y-3">
           <Field label="Cliente *"><input value={clientName} onChange={(e) => setClientName(e.target.value)} className={inputCls} /></Field>
           <Field label="Base (lugar conocido)">
@@ -423,7 +442,7 @@ function NewOtfModal({ otf, places, techs, vehicles, onPlaceCreated, onClose, on
           </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Operario">
-              <select value={tech} onChange={(e) => setTech(e.target.value)} className={inputCls}>
+              <select ref={refOperario} data-testid="campo-operario" value={tech} onChange={(e) => setTech(e.target.value)} className={`${inputCls} ${enfoque === "operario" ? resaltado : ""}`}>
                 <option value="">— Sin asignar —</option>
                 {techs.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
               </select>
@@ -437,7 +456,7 @@ function NewOtfModal({ otf, places, techs, vehicles, onPlaceCreated, onClose, on
           </div>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Fecha programada">
-              <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className={`${inputCls} ${inputFechaCls}`} />
+              <input ref={refFecha} data-testid="campo-fecha" type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className={`${inputCls} ${inputFechaCls} ${enfoque === "fecha" ? resaltado : ""}`} />
             </Field>
             <Field label="Hora (opcional)">
               <input type="time" value={hora} disabled={!fecha} onChange={(e) => setHora(e.target.value)} className={`${inputCls} ${inputFechaCls}`} />
@@ -653,7 +672,12 @@ function PresupuestarModal({ otf, onClose }: { otf: any; onClose: () => void }) 
   );
 }
 
-function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas: OtfPlantilla[]; onChange: () => void; onEdit: () => void }) {
+function OtfDetail({ otf, plantillas, onChange, onEdit, onDuplicada }: {
+  otf: any; plantillas: OtfPlantilla[]; onChange: () => void;
+  onEdit: (campo?: EnfoqueEdicion) => void;
+  /** La copia recién creada: la página la selecciona y la abre para ponerle fecha. */
+  onDuplicada: (nueva: any) => void;
+}) {
   const [presupuestando, setPresupuestando] = useState(false);
   // Seguimiento: modal del recorrido y enlace para el cliente.
   const [recorrido, setRecorrido] = useState(false);
@@ -663,6 +687,8 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
   const [pestanaDetalle, setPestanaDetalle] = useState<"trabajos" | "acciones">("trabajos");
   const [menuMas, setMenuMas] = useState(false);
   const [confirmarCancelar, setConfirmarCancelar] = useState(false);
+  const [confirmarDuplicar, setConfirmarDuplicar] = useState(false);
+  const [duplicando, setDuplicando] = useState(false);
   const [cancelando, setCancelando] = useState(false);
   const [mensajes, setMensajes] = useState(false);
   // El formulario de añadir/editar trabajo, en un panel lateral.
@@ -693,6 +719,19 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
       } catch { /* sin portapapeles: queda el enlace a la vista */ }
     } catch (e) {
       window.alert(e instanceof Error ? e.message : "No se pudo crear el enlace");
+    }
+  }
+  async function duplicar() {
+    setDuplicando(true);
+    try {
+      const nueva = await duplicarOtf(otf.id);
+      setConfirmarDuplicar(false);
+      if (nueva.avisoOperario) window.alert(nueva.avisoOperario);
+      onDuplicada(nueva);
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : "No se pudo duplicar la OTF");
+    } finally {
+      setDuplicando(false);
     }
   }
   async function cancelar() {
@@ -848,21 +887,21 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
             </Chip>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {abierta && <Boton onClick={onEdit} testId="editar-otf"><Pencil /> Editar</Boton>}
+            {abierta && <Boton onClick={() => onEdit()} testId="editar-otf"><Pencil /> Editar</Boton>}
             <div className="relative" ref={menuMasRef}>
               <Boton onClick={() => setMenuMas((v) => !v)} testId="boton-mas" className={menuMas ? "!border-white/30 !bg-white/[0.08]" : ""}>
                 Más <ChevronDown className={`transition ${menuMas ? "rotate-180" : ""}`} />
               </Boton>
               {menuMas && (
                 <div role="menu" data-testid="menu-mas" className="absolute right-0 z-30 mt-2 w-64 rounded-xl border border-white/10 bg-[#111a2e] p-1.5 shadow-2xl shadow-black/50">
-                  <button role="menuitem" className={opcionMas} disabled={!abierta} onClick={() => { setMenuMas(false); onEdit(); }} title="Cambiar la fecha y la hora programadas">
+                  <button role="menuitem" className={opcionMas} disabled={!abierta} data-testid="mas-reprogramar" onClick={() => { setMenuMas(false); onEdit("fecha"); }} title="Cambiar la fecha y la hora programadas">
                     <CalendarDays /> Reprogramar
                   </button>
-                  <button role="menuitem" className={opcionMas} disabled={!abierta} onClick={() => { setMenuMas(false); onEdit(); }} title="Asignar otro operario o furgoneta">
+                  <button role="menuitem" className={opcionMas} disabled={!abierta} data-testid="mas-operario" onClick={() => { setMenuMas(false); onEdit("operario"); }} title="Asignar otro operario o furgoneta">
                     <UserRound /> Cambiar operario
                   </button>
-                  <button role="menuitem" className={opcionMas} disabled title="Todavía no existe: hay que implementarlo">
-                    <Copy /> Duplicar OTF <span className="ml-auto rounded bg-white/10 px-1.5 py-0.5 text-[11px] font-semibold text-slate-300">Pronto</span>
+                  <button role="menuitem" data-testid="mas-duplicar" className={opcionMas} onClick={() => { setMenuMas(false); setConfirmarDuplicar(true); }} title="Una OTF nueva, sin fecha, con los mismos trabajos y ruedas">
+                    <Copy /> Duplicar OTF
                   </button>
                   <div className="my-1.5 border-t border-white/10" />
                   <button
@@ -1047,6 +1086,17 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
       )}
 
       <Confirmacion
+        abierta={confirmarDuplicar}
+        titulo="¿Duplicar la OTF?"
+        texto={<>Se crea una OTF nueva de <b>{otf.clientName}</b>, <b>sin fecha</b>, con los mismos trabajos y ruedas marcadas. No se copia nada de lo ya hecho: estados, fotos, informes, presupuestos ni mensajes.</>}
+        confirmar="Duplicar"
+        peligro={false}
+        onConfirmar={() => void duplicar()}
+        onCancelar={() => setConfirmarDuplicar(false)}
+        ocupado={duplicando}
+      />
+
+      <Confirmacion
         abierta={confirmarCancelar}
         titulo="¿Cancelar la OTF?"
         texto={<>La OTF de <b>{otf.clientName}</b> quedará cancelada y sus trabajos sin efecto. No se puede deshacer desde aquí.</>}
@@ -1193,13 +1243,27 @@ function FilaAccion({ icono, titulo, detalle, onClick, disabled, testId, ultima 
 }
 
 /** Tarjeta de un trabajo (un vehículo): matrícula, estado, qué se hace, dónde y el plano. */
+/** Lo que la tarjeta lee de un trabajo (GET /api/otf/:id → trabajos). */
+type TrabajoDeTarjeta = {
+  id: number; status: string; plate?: string | null; paisMatricula?: string | null; platePlanificada?: string | null;
+  tipoVehiculo?: string | null; trabajo?: string | null; observaciones?: string | null; posicionesTexto?: string | null;
+  origen?: string | null; creadoPorTecnico?: string | null; motivoAltaCampo?: string | null;
+  iniciadoAtMs?: number | null; finalizadoAtMs?: number | null;
+  motivoNoRealizado?: string | null; explicacionNoRealizado?: string | null;
+  neumaticos?: { posiciones?: PosicionGeo[]; seleccion?: string[]; intervenciones?: Intervencion[]; tipoNombre?: string | null } | null;
+  tcMontaje?: { estado?: string; motivo?: string; vehiculoCreado?: boolean } | null;
+  material?: { id: number; texto: string }[] | null;
+  checklist?: { texto: string; hecho?: boolean; valor?: string | null }[] | null;
+  fotos?: { id: number; url: string; kind: string }[] | null;
+};
+
 function TarjetaTrabajo({ t, editandoId, registrando, onEstado, onEditar, onEliminar, onReintentarTc }: {
-  t: any; editandoId: number | null; registrando: number | null;
+  t: TrabajoDeTarjeta; editandoId: number | null; registrando: number | null;
   onEstado: (status: string) => void; onEditar: () => void; onEliminar: () => void; onReintentarTc: () => void;
 }) {
-  const posiciones: any[] = t.neumaticos?.posiciones ?? [];
-  const seleccion: string[] = t.neumaticos?.seleccion ?? [];
-  const intervs: Intervencion[] = t.neumaticos?.intervenciones ?? [];
+  const posiciones = t.neumaticos?.posiciones ?? [];
+  const seleccion = t.neumaticos?.seleccion ?? [];
+  const intervs = t.neumaticos?.intervenciones ?? [];
   const tocadas = posiciones.filter((p) => seleccion.includes(p.codigo));
   const estT = ESTADO_TRABAJO[t.status] ?? { texto: t.status, tono: "gris" as const };
   const editable = t.status === "pendiente" || t.status === "en_proceso";
@@ -1300,12 +1364,12 @@ function TarjetaTrabajo({ t, editandoId, registrando, onEstado, onEditar, onElim
             )}
             {t.motivoNoRealizado && <div className="text-sm font-semibold text-red-300">No realizado: {t.motivoNoRealizado}</div>}
             {t.explicacionNoRealizado && <div className="text-sm italic text-red-200">«{t.explicacionNoRealizado}»</div>}
-            {(t.material ?? []).map((m: any) => (
+            {(t.material ?? []).map((m) => (
               <div key={m.id} className="text-sm text-slate-300">🛞 {m.texto}</div>
             ))}
             {Array.isArray(t.checklist) && t.checklist.length > 0 && (
               <div className="text-sm text-slate-400">
-                {t.checklist.map((c: any) => `${c.hecho ? "✓" : "✗"} ${c.texto}${c.valor ? ` (${c.valor})` : ""}`).join(" · ")}
+                {t.checklist.map((c) => `${c.hecho ? "✓" : "✗"} ${c.texto}${c.valor ? ` (${c.valor})` : ""}`).join(" · ")}
               </div>
             )}
             {/* La matrícula de la foto manda: ya está puesta arriba. */}
@@ -1314,7 +1378,7 @@ function TarjetaTrabajo({ t, editandoId, registrando, onEstado, onEditar, onElim
             )}
             {(t.fotos ?? []).length > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-1">
-                {t.fotos.map((f: any) => (
+                {(t.fotos ?? []).map((f) => (
                   <a key={f.id} href={f.url} target="_blank" rel="noreferrer" title={ETIQUETA_FOTO[f.kind] ?? f.kind}>
                     <img src={f.url} className={`h-14 w-14 rounded-lg border object-cover ${f.kind === "no_realizado" ? "border-red-500" : "border-white/10"}`} />
                   </a>

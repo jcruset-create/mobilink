@@ -99,7 +99,11 @@ export function geometriaVehiculo(posiciones: PosicionGeo[], tipo?: string | nul
     if (p.eje == null || !xDeEje.has(p.eje)) continue;
     const l = lado(p);
     const i = ie(p);
-    const cx = xDeEje.get(p.eje)!;
+    // Un eje que mezcla sencillas y gemelas (pasa en algún tipo de TyreControl,
+    // p. ej. tractora_2x2x4): la sencilla caería encima de las gemelas y no se
+    // podría pulsar. Va en su propia columna, justo delante del eje.
+    const mezcla = i == null && ejes.find((e) => e.eje === p.eje)?.gemelas === true;
+    const cx = xDeEje.get(p.eje)! - (mezcla ? RUEDA_W + 6 : 0);
     // Distancia del centro del vehículo al borde interior de la rueda.
     const dentro = MEDIO_CHASIS + 14;
     // Las sencillas, alineadas con el centro de las gemelas si las hay.
@@ -130,4 +134,58 @@ export function textoPosicion(r: Pick<RuedaGeo, "codigo" | "eje" | "lado" | "ie"
   if (r.eje == null) return r.codigo.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
   const ladoTxt = r.lado === "der" ? "Derecha" : "Izquierda";
   return `Eje ${r.eje} · ${ladoTxt}${r.ie ? (r.ie === "int" ? " interior" : " exterior") : ""}`;
+}
+
+export type Llamada = {
+  /** Códigos de las ruedas que nombra (las gemelas de un mismo eje y lado van juntas). */
+  codigos: string[];
+  texto: string;
+  lado: "izq" | "der";
+  /** Dónde sale la línea (borde exterior de la rueda más de fuera) y dónde va la caja. */
+  cx: number; yLinea: number; bx: number; w: number;
+};
+
+const ANCHO_LETRA = 6.2;
+
+/**
+ * Las etiquetas de las ruedas marcadas: abajo las izquierdas, arriba las
+ * derechas. Una por eje y lado, así las gemelas (que comparten eje) no se
+ * pintan una encima de otra: «E2 DER EXT + INT». Y en cada lado se reparten
+ * para que las de ejes seguidos (tándem) no se pisen.
+ */
+export function llamadasRuedas(g: GeometriaVehiculo, marcadas: Iterable<string>): Llamada[] {
+  const set = new Set(marcadas);
+  const grupos = new Map<string, RuedaGeo[]>();
+  for (const r of g.ruedas) {
+    if (!set.has(r.codigo)) continue;
+    const clave = r.eje == null ? `s-${r.codigo}` : `${r.eje}-${r.lado}`;
+    grupos.set(clave, [...(grupos.get(clave) ?? []), r]);
+  }
+  const orden = { ext: 0, int: 1 } as const;
+  const llamadas: Llamada[] = [...grupos.values()].map((rs) => {
+    const r0 = rs[0];
+    let texto = etiquetaRueda(r0);
+    if (rs.length > 1) {
+      const partes = [...rs].sort((a, b) => (a.ie ? orden[a.ie] : -1) - (b.ie ? orden[b.ie] : -1))
+        .map((r) => (r.ie ? r.ie.toUpperCase() : "SENC."));
+      texto = `E${r0.eje} ${r0.lado === "der" ? "DER" : "IZQ"} ${partes.join(" + ")}`;
+    }
+    const abajo = r0.lado === "izq";
+    const yLinea = abajo ? Math.max(...rs.map((r) => r.y + r.h)) : Math.min(...rs.map((r) => r.y));
+    const cx = rs.reduce((s, r) => s + r.x + r.w / 2, 0) / rs.length;
+    const w = Math.max(40, texto.length * ANCHO_LETRA + 12);
+    return { codigos: rs.map((r) => r.codigo), texto, lado: r0.lado, cx, yLinea, bx: cx + 6, w };
+  });
+  // Repartir en cada lado: de izquierda a derecha sin pisarse y sin salirse.
+  for (const lado of ["izq", "der"] as const) {
+    const fila = llamadas.filter((l) => l.lado === lado).sort((a, b) => a.cx - b.cx);
+    let fin = 2;
+    for (const l of fila) { l.bx = Math.max(l.bx, fin); fin = l.bx + l.w + 4; }
+    let limite = g.ancho - 2;
+    for (let i = fila.length - 1; i >= 0; i--) {
+      fila[i].bx = Math.min(fila[i].bx, limite - fila[i].w);
+      limite = fila[i].bx - 4;
+    }
+  }
+  return llamadas;
 }

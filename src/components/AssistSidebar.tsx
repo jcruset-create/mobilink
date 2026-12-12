@@ -53,7 +53,7 @@ const itemClsV1 = (activo: boolean) =>
   }`;
 
 const itemClsV2 = (activo: boolean) =>
-  `flex items-center gap-3 whitespace-nowrap rounded-xl px-3 py-2.5 text-[15px] font-medium transition-colors [&>svg]:h-5 [&>svg]:w-5 ${
+  `flex min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-[15px] font-medium leading-snug break-words transition-colors [&>svg]:h-5 [&>svg]:w-5 [&>svg]:shrink-0 ${
     activo ? "bg-orange-600 text-white shadow-lg shadow-orange-900/30" : "text-slate-200 hover:bg-white/5"
   }`;
 
@@ -105,7 +105,7 @@ export default function AssistSidebar({ active, otf, variante = "v1" }: Props) {
         data-contraido={contraido ? "1" : "0"}
         className={`fixed inset-y-0 left-0 z-40 flex w-64 transform flex-col border-r transition-transform duration-200 md:z-auto md:flex-shrink-0 md:translate-x-0 ${
           v2
-            ? `border-white/5 bg-[#0a1020] md:sticky md:top-0 md:h-screen ${contraido ? "md:w-[72px]" : "md:w-[clamp(200px,15vw,272px)]"}`
+            ? `overflow-x-hidden border-white/5 bg-[#0a1020] md:sticky md:top-0 md:h-screen ${contraido ? "md:w-[72px]" : "md:w-[clamp(224px,15vw,280px)]"}`
             : "border-slate-800 bg-slate-950 md:static md:w-52"
         } ${open ? "translate-x-0" : "-translate-x-full"}`}
       >
@@ -138,7 +138,7 @@ export default function AssistSidebar({ active, otf, variante = "v1" }: Props) {
           onClick={() => setOpen(false)}
           className={
             v2
-              ? `flex flex-1 flex-col gap-0.5 overflow-y-auto p-3 pt-3 ${contraido ? "md:items-center md:px-2 md:[&_a]:justify-center md:[&_a]:px-0 md:[&_a]:text-[0px] md:[&_a]:w-12" : ""}`
+              ? `flex min-w-0 flex-1 flex-col gap-0.5 overflow-y-auto overflow-x-hidden p-3 pt-3 ${contraido ? "md:items-center md:px-2 md:[&_a]:justify-center md:[&_a]:px-0 md:[&_a]:text-[0px] md:[&_a]:w-12" : ""}`
               : "flex flex-1 flex-col gap-1 overflow-y-auto p-2 pt-1 text-sm md:pt-3"
           }
         >
