@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { cuerpoDelPdf, esPdf, mensajeDeError, paginaVisorPdf, VIDA_DIRECCION_MS, type Peticion } from "./pdfConSesion.ts";
+import { cuerpoDelPdf, esIOS, esPdf, mensajeDeError, paginaVisorPdf, VIDA_DIRECCION_MS, type Peticion } from "./pdfConSesion.ts";
 
 /** Una respuesta de `fetch` de mentira, con lo justo que se le mira. */
 function respuesta(
@@ -132,3 +132,17 @@ describe("paginaVisorPdf", () => {
     expect(html).not.toContain("<1>");
   });
 });
+
+describe("esIOS: en el iPhone el PDF no va dentro del <iframe> (solo se veía la primera página)", () => {
+  it("reconoce iPhone y iPad, también el iPad que se presenta como Mac", () => {
+    expect(esIOS({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Mobile/15E148 Safari/604.1" })).toBe(true);
+    expect(esIOS({ userAgent: "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)" })).toBe(true);
+    expect(esIOS({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15", platform: "MacIntel", maxTouchPoints: 5 })).toBe(true);
+  });
+  it("en ordenador y Android sigue el <iframe> de siempre", () => {
+    expect(esIOS({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15", platform: "MacIntel", maxTouchPoints: 0 })).toBe(false);
+    expect(esIOS({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0", platform: "Win32" })).toBe(false);
+    expect(esIOS({ userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/131.0 Mobile", platform: "Linux armv8l", maxTouchPoints: 5 })).toBe(false);
+  });
+});
+

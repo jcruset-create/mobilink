@@ -1,4 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  Calculator, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, Disc3, FileText, Layers, Link2,
+  MapPin, MessageSquare, Monitor, Pencil, Phone, Plus, RefreshCw, Route, Search, Trash2, TrendingUp, Truck, User, UserRound, Zap,
+} from "lucide-react";
 import {
   fetchOtfList,
   fetchOtf,
@@ -21,7 +25,14 @@ import KnownPlaceMapModal from "../components/KnownPlaceMapModal";
 import TyreControlVehiculo from "../components/TyreControlVehiculo";
 import Matricula from "../components/Matricula";
 import { FUERA_UE, PAISES_MATRICULA } from "../modules/matriculaEs";
-import OtfNeumaticos, { PlanoRuedas, type NeumaticosTrabajo } from "../components/OtfNeumaticos";
+import OtfNeumaticos, { type NeumaticosTrabajo } from "../components/OtfNeumaticos";
+import { herramientaDeTexto, INTERVENCIONES, type Intervencion } from "../modules/intervencionesRuedas";
+import VehiculoSvg from "../components/otf/VehiculoSvg";
+import { Boton, Chip, Confirmacion, PanelLateral, Tarjeta } from "../components/otf/ui";
+import { CLASE_TONO, COLOR, ESTADO_TRABAJO, estadoVisibleOtf, otfAbierta } from "../components/otf/estados";
+import "../components/otf/otfV2.css";
+import { agruparPorDia, coincideBusqueda } from "../modules/otfListado";
+import { textoPosicion } from "../modules/vehiculoSvg";
 import AssistSidebar from "../components/AssistSidebar";
 import MensajesOperario from "../components/MensajesOperario";
 import { leerPestana, otfDeLaPestana, TITULO_PESTANA } from "../modules/otfPestanas";
@@ -39,20 +50,6 @@ const ETIQUETA_FOTO: Record<string, string> = {
   inicial: "Antes",
   final: "Trabajo hecho",
   no_realizado: "No realizado",
-};
-
-const STATUS_OTF: Record<string, string> = {
-  planificada: "border-amber-500/40 bg-amber-500/15 text-amber-300",
-  en_curso: "border-blue-500/40 bg-blue-500/15 text-blue-300",
-  finalizada: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
-  cancelada: "border-red-500/40 bg-red-500/15 text-red-300",
-};
-
-const STATUS_TRABAJO: Record<string, string> = {
-  pendiente: "border-slate-600 bg-slate-700 text-slate-200",
-  en_proceso: "border-blue-500/40 bg-blue-500/20 text-blue-300",
-  finalizado: "border-emerald-500/40 bg-emerald-500/20 text-emerald-300",
-  no_realizado: "border-red-500/40 bg-red-500/20 text-red-300",
 };
 
 const TIPOS_VEHICULO = ["Tractora", "Remolque", "Camión rígido", "Furgoneta", "Turismo", "Maquinaria", "Otros"];
@@ -100,6 +97,9 @@ export default function OtfPage() {
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [plantillas, setPlantillas] = useState<OtfPlantilla[]>([]);
   const [showPlantillas, setShowPlantillas] = useState(false);
+  const [busqueda, setBusqueda] = useState("");
+  // Móvil: lista o detalle, uno cada vez (sin desplazamiento horizontal).
+  const [verDetalleMovil, setVerDetalleMovil] = useState(false);
 
   async function loadList() {
     setLoading(true);
@@ -111,6 +111,9 @@ export default function OtfPage() {
   }
 
   const visibles = otfDeLaPestana(list, pestana);
+  const filtradas = visibles.filter((o) => coincideBusqueda(o, busqueda));
+  const grupos = agruparPorDia(filtradas, pestana);
+  const tituloLista = pestana && pestana !== "nueva" ? TITULO_PESTANA[pestana] : "Abiertas";
 
   useEffect(() => {
     loadList();
@@ -125,87 +128,125 @@ export default function OtfPage() {
 
   async function openOtf(id: number) {
     setSel(await fetchOtf(id));
+    setVerDetalleMovil(true);
   }
 
   return (
-    <div className="flex min-h-screen bg-slate-900 text-slate-100">
-      <AssistSidebar otf={pestana ?? null} />
+    <div className={`otf-v2 flex min-h-screen ${COLOR.fondo} text-slate-100`}>
+      <AssistSidebar otf={pestana ?? null} variante="v2" />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-      <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-4 py-2.5 pl-14 backdrop-blur md:pl-4">
-        <div className="flex items-center gap-3">
-          <img src="/logo_horizontal.png" alt="Mobilink Assist" className="h-9 md:h-12" />
-          <div>
-            <h1 className="text-sm font-bold md:text-base">Órdenes de Trabajo de Flota (OTF)</h1>
-            <div className="text-xs text-slate-400">
-              {pestana && pestana !== "nueva" ? `${TITULO_PESTANA[pestana]} · ` : ""}
-              {visibles.length} órdenes
-            </div>
+      <div className="flex min-w-0 flex-1 flex-col lg:h-screen">
+        <header className={`sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b ${COLOR.borde} bg-[#0b1224]/95 px-4 py-3 pl-14 backdrop-blur md:pl-6 lg:px-6`}>
+          <div className="flex min-w-0 items-center gap-3">
+            <ClipboardList className="hidden h-8 w-8 shrink-0 text-slate-300 sm:block" />
+            <h1 className="truncate text-xl font-bold tracking-tight md:text-[28px]">Órdenes de trabajo de flota</h1>
           </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button onClick={() => setShowNew(true)} className="rounded-lg bg-orange-600 px-4 py-2 text-sm font-black text-white hover:bg-orange-500">+ Nueva OTF</button>
-          <button onClick={() => setShowPlantillas(true)} className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-bold text-slate-200 hover:bg-slate-700">🧩 Plantillas</button>
-          <a href="/otf/historial" className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-bold text-slate-200 hover:bg-slate-700">🗂 Historial</a>
-          <a href="/otf-tv" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-bold text-slate-200 hover:bg-slate-700">📺 Panel TV</a>
-          <button onClick={loadList} className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-bold text-slate-200 hover:bg-slate-700">↻ Actualizar</button>
-        </div>
-      </header>
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <Boton onClick={() => setShowPlantillas(true)}><Layers /> <span className="hidden sm:inline">Plantillas</span></Boton>
+            <a href="/otf-tv" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-2.5 text-[15px] font-semibold text-slate-100 transition hover:border-white/20 hover:bg-white/[0.07] [&>svg]:h-5 [&>svg]:w-5">
+              <Monitor /> <span className="hidden sm:inline">Panel TV</span>
+            </a>
+            <Boton onClick={loadList} title="Actualizar" className="px-3"><RefreshCw className={loading ? "animate-spin" : ""} /><span className="sr-only">Actualizar</span></Boton>
+            <Boton primario onClick={() => setShowNew(true)} testId="nueva-otf" className="ml-auto whitespace-nowrap sm:ml-0"><Plus /> Nueva OTF</Boton>
+          </div>
+        </header>
 
-      <div className="mx-auto w-full max-w-[1400px] p-4">
-        {/* grid-cols-1 = minmax(0,1fr): sin ella la columna del móvil crecía hasta
-            la fila de botones del detalle y la página quedaba más ancha que la pantalla. */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[380px_minmax(0,1fr)]">
+        {/* Lista (≈22 %) · detalle (≈63 %); el menú es el otro 15 %. Cada columna con su propio desplazamiento. */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 p-3 md:p-4 lg:grid-cols-[minmax(280px,26fr)_minmax(0,74fr)] lg:gap-5 lg:p-5">
           {/* Lista */}
-          <div className="space-y-2">
-            {loading ? (
-              <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-6 text-center text-sm text-slate-500">Cargando…</div>
-            ) : visibles.length === 0 ? (
-              <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-6 text-center text-sm text-slate-500">
-                {pestana && pestana !== "nueva" ? `Sin OTF en «${TITULO_PESTANA[pestana]}».` : "Sin OTF abiertas. Crea una nueva o mira «Últimas cerradas»."}
+          <Tarjeta className={`flex min-h-0 flex-col ${verDetalleMovil && sel ? "hidden lg:flex" : ""}`}>
+            <div className="flex items-center justify-between gap-2 px-4 pb-3 pt-4">
+              <h2 className="text-2xl font-bold">{tituloLista}</h2>
+              <span className="rounded-lg border border-orange-500/50 bg-orange-500/15 px-2.5 py-0.5 text-base font-bold text-orange-300" data-testid="contador-otf">{filtradas.length}</span>
+            </div>
+            <div className="px-4 pb-3">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-500" />
+                <input
+                  value={busqueda}
+                  onChange={(e) => setBusqueda(e.target.value)}
+                  placeholder="Buscar orden de trabajo…"
+                  title="Cliente, ubicación u operario"
+                  aria-label="Buscar orden de trabajo"
+                  className="w-full rounded-xl border border-white/10 bg-[#0b1224] py-2.5 pl-10 pr-3 text-[15px] text-slate-100 placeholder:text-slate-500 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/30"
+                />
               </div>
-            ) : (
-              visibles.map((o) => (
-                <button
-                  key={o.id}
-                  onClick={() => openOtf(o.id)}
-                  className={`w-full rounded-xl border bg-slate-800/60 p-3 text-left transition hover:bg-slate-800 ${sel?.id === o.id ? "border-orange-500" : "border-slate-700"}`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-black text-slate-100">{o.clientName || "Sin cliente"}</span>
-                    {/* Pendiente detrás de una asistencia: lo que se ve es eso,
-                        no «planificada», que parece que ya puede empezar. */}
-                    {o.enEspera ? (
-                      <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-bold text-amber-300">
-                        pendiente · tras #{o.esperaAsistenciaId}
-                      </span>
-                    ) : (
-                      <span className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${STATUS_OTF[o.status] ?? ""}`}>{o.status}</span>
-                    )}
+            </div>
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-4" data-testid="lista-otf">
+              {loading && list.length === 0 ? (
+                <div className="p-6 text-center text-slate-500">Cargando…</div>
+              ) : filtradas.length === 0 ? (
+                <div className="p-6 text-center text-slate-500">
+                  {busqueda.trim()
+                    ? "Ninguna orden coincide con la búsqueda."
+                    : pestana && pestana !== "nueva" ? `Sin OTF en «${TITULO_PESTANA[pestana]}».` : "Sin OTF abiertas. Crea una nueva o mira «Últimas cerradas»."}
+                </div>
+              ) : (
+                grupos.map((g) => (
+                  <div key={g.clave}>
+                    <div className="mb-2 flex items-center gap-2 px-1 text-[15px] font-medium text-slate-300">
+                      <CalendarDays className="h-5 w-5 text-slate-400" /> {g.titulo}
+                    </div>
+                    <div className="space-y-2">
+                      {g.otf.map((o) => {
+                        const activa = sel?.id === o.id;
+                        const est = estadoVisibleOtf(o);
+                        return (
+                          <button
+                            key={o.id}
+                            onClick={() => openOtf(o.id)}
+                            data-testid={`otf-${o.id}`}
+                            aria-current={activa ? "true" : undefined}
+                            className={`w-full rounded-xl border-2 p-3.5 text-left transition ${activa ? "border-orange-500 bg-orange-500/[0.07]" : "border-transparent bg-white/[0.03] hover:border-white/10 hover:bg-white/[0.06]"}`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="min-w-0 truncate text-lg font-bold text-white">{o.clientName || "Sin cliente"}</span>
+                              <span className="shrink-0 text-[15px] font-semibold text-slate-200">{o.progreso?.hechos ?? 0} de {o.progreso?.total ?? 0}</span>
+                            </div>
+                            <div className="mt-1 flex items-center gap-1.5 text-sm text-slate-300">
+                              <MapPin className="h-4 w-4 shrink-0 text-slate-400" />
+                              <span className="truncate">{o.baseName || o.direccion || "—"}</span>
+                            </div>
+                            <div className="mt-1 flex items-center justify-between gap-2">
+                              <span className="flex min-w-0 items-center gap-1.5 text-sm text-slate-300">
+                                <User className="h-4 w-4 shrink-0 text-slate-400" />
+                                <span className="truncate">{o.assignedTechName || "Sin operario"}</span>
+                              </span>
+                              <Chip tono={est.tono} className="!px-2 !py-0.5 !text-xs">{o.enEspera ? `Pendiente · tras #${o.esperaAsistenciaId}` : est.texto}</Chip>
+                            </div>
+                            {/* Dónde está la furgoneta, mientras la OTF sigue fuera del taller. */}
+                            {o.departedAtMs != null && otfSigueEnCurso(o) && (
+                              <div className="mt-1.5 flex items-center gap-1.5 text-sm font-semibold text-sky-300"><Truck className="h-4 w-4" /> {ETIQUETA_FASE_OTF[faseDeOtf(o)]}</div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="mt-1 text-xs text-slate-400">
-                    {o.baseName || o.direccion || "—"}
-                    {o.fechaProgramadaMs ? ` · ${fechaProgramadaTxt(o.fechaProgramadaMs)}` : ""}
-                  </div>
-                  <div className="mt-1 text-xs font-bold text-slate-300">
-                    Progreso: {o.progreso?.hechos ?? 0} / {o.progreso?.total ?? 0}
-                    {o.assignedTechName ? ` · ${o.assignedTechName}` : ""}
-                  </div>
-                  {/* Dónde está la furgoneta, mientras la OTF sigue fuera del taller. */}
-                  {o.departedAtMs != null && otfSigueEnCurso(o) && (
-                    <div className="mt-1 text-xs font-black text-sky-300">🚐 {ETIQUETA_FASE_OTF[faseDeOtf(o)]}</div>
-                  )}
-                </button>
-              ))
-            )}
-          </div>
+                ))
+              )}
+            </div>
+          </Tarjeta>
 
           {/* Detalle */}
-          <div>
+          <div className={`min-h-0 min-w-0 lg:overflow-y-auto ${verDetalleMovil && sel ? "" : "hidden lg:block"}`}>
             {sel ? (
-              <OtfDetail otf={sel} plantillas={plantillas} onChange={async () => { setSel(await fetchOtf(sel.id)); loadList(); }} onEdit={() => setEditing(sel)} />
+              <>
+                <button onClick={() => setVerDetalleMovil(false)} data-testid="volver-lista" className="mb-3 inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[15px] font-semibold text-orange-300 hover:bg-white/5 lg:hidden">
+                  <ChevronLeft className="h-5 w-5" /> Órdenes
+                </button>
+                <OtfDetail
+                  otf={sel}
+                  plantillas={plantillas}
+                  onChange={async () => { setSel(await fetchOtf(sel.id)); loadList(); }}
+                  onEdit={() => setEditing(sel)}
+                />
+              </>
             ) : (
-              <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-10 text-center text-sm text-slate-500">Selecciona una OTF</div>
+              <Tarjeta className="flex h-full min-h-[320px] flex-col items-center justify-center gap-3 p-10 text-center text-slate-400">
+                <ClipboardList className="h-12 w-12 text-slate-600" />
+                <div className="text-lg">Selecciona una orden de trabajo de la lista</div>
+              </Tarjeta>
             )}
           </div>
         </div>
@@ -240,7 +281,6 @@ export default function OtfPage() {
           onCreated={(o) => { setShowNew(false); loadList(); openOtf(o.id); }}
         />
       )}
-      </div>
     </div>
   );
 }
@@ -619,7 +659,28 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
   const [recorrido, setRecorrido] = useState(false);
   const [enlace, setEnlace] = useState<string | null>(null);
   const [enlaceCopiado, setEnlaceCopiado] = useState(false);
-  useEffect(() => { setEnlace(null); setEnlaceCopiado(false); setRecorrido(false); }, [otf.id]);
+  // Pestañas del detalle: «Trabajos» abierta por defecto; cambiar no recarga nada.
+  const [pestanaDetalle, setPestanaDetalle] = useState<"trabajos" | "acciones">("trabajos");
+  const [menuMas, setMenuMas] = useState(false);
+  const [confirmarCancelar, setConfirmarCancelar] = useState(false);
+  const [cancelando, setCancelando] = useState(false);
+  const [mensajes, setMensajes] = useState(false);
+  // El formulario de añadir/editar trabajo, en un panel lateral.
+  const [panelTrabajo, setPanelTrabajo] = useState(false);
+  const menuMasRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    setEnlace(null); setEnlaceCopiado(false); setRecorrido(false);
+    setPestanaDetalle("trabajos"); setMenuMas(false); setMensajes(false); setPanelTrabajo(false);
+  }, [otf.id]);
+  // El menú «Más» se cierra al pulsar fuera.
+  useEffect(() => {
+    if (!menuMas) return;
+    const fuera = (e: MouseEvent) => { if (!menuMasRef.current?.contains(e.target as Node)) setMenuMas(false); };
+    const tecla = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuMas(false); };
+    document.addEventListener("mousedown", fuera);
+    window.addEventListener("keydown", tecla);
+    return () => { document.removeEventListener("mousedown", fuera); window.removeEventListener("keydown", tecla); };
+  }, [menuMas]);
   async function copiarEnlace() {
     try {
       const r = await apiFetch(`/api/otf/${otf.id}/enlace-seguimiento`, { method: "POST", headers: getAdminHeaders() });
@@ -632,6 +693,18 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
       } catch { /* sin portapapeles: queda el enlace a la vista */ }
     } catch (e) {
       window.alert(e instanceof Error ? e.message : "No se pudo crear el enlace");
+    }
+  }
+  async function cancelar() {
+    setCancelando(true);
+    try {
+      await cancelOtf(otf.id);
+      setConfirmarCancelar(false);
+      onChange();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "No se pudo cancelar la OTF");
+    } finally {
+      setCancelando(false);
     }
   }
   const [plate, setPlate] = useState("");
@@ -663,6 +736,11 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
     setConNeumaticos(!!t.neumaticos);
     setNeumaticos(null);
     setErrorAlta(null);
+    setPanelTrabajo(true);
+  }
+  function nuevoTrabajo() {
+    limpiarFormulario();
+    setPanelTrabajo(true);
   }
   // Al pasar a otra OTF no se arrastra la edición de un trabajo de la anterior.
   useEffect(() => { setEditando(null); }, [otf.id]);
@@ -673,8 +751,10 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
     setErrorAlta(null);
   }
   useEffect(() => {
-    if (/neum[aá]tic|rueda|cubierta/i.test(trabajoPlantilla)) setConNeumaticos(true);
+    if (/neum[aá]tic|rueda|cubierta|pinch|rayad|reescul|presi[oó]n|p[eé]rdida de aire/i.test(trabajoPlantilla)) setConNeumaticos(true);
   }, [trabajoPlantilla]);
+  // Qué queda elegido en el plano al abrirlo, según lo que diga el trabajo.
+  const herramientaInicial = herramientaDeTexto(`${trabajoPlantilla} ${detalle}`);
   // La consulta a TyreControl (y su antirrebote) vive ahora dentro de
   // TyreControlVehiculo: la hacían dos pantallas con dos copias del mismo
   // efecto.
@@ -695,7 +775,7 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
     ? "Indica la matrícula."
     : conNeumaticos && !neumaticos
       // Siempre con la salida: sin plano, el trabajo se puede añadir igual.
-      ? `${faltaNeumaticos ?? "Marca las ruedas y elige el neumático."} O desmarca «Cambio de neumáticos» para añadirlo sin plano.`
+      ? `${faltaNeumaticos ?? "Marca las ruedas en el plano."} O desmarca «Ruedas» para añadirlo sin plano.`
       : !trabajoPlantilla.trim() && !detalle.trim() && !neumaticos
         ? "Elige un trabajo de la plantilla o escribe el detalle manual."
         : null;
@@ -709,7 +789,9 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
       const datos = {
         plate,
         tipoVehiculo: tipo,
-        trabajoPlantilla: trabajoPlantilla || (conNeumaticos ? "Cambio de neumáticos" : ""),
+        trabajoPlantilla: trabajoPlantilla || (conNeumaticos
+          ? (neumaticos?.intervenciones?.some((i) => i.tipo !== "cambio") ? "Intervención en ruedas" : "Cambio de neumáticos")
+          : ""),
         detalleManual: detalle,
         observaciones: observaciones.trim() || null,
         neumaticos: conNeumaticos ? neumaticos : null,
@@ -718,6 +800,8 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
       if (editando) await updateOtfTrabajo(editando.id, datos);
       else await addOtfTrabajo(otf.id, datos);
       limpiarFormulario();
+      // Guardado: se cierra el panel y se recarga la orden.
+      setPanelTrabajo(false);
       onChange();
     } catch (e: any) {
       /*
@@ -732,103 +816,226 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
     }
   }
 
+  const abierta = otfAbierta(otf);
+  const est = estadoVisibleOtf(otf);
+  const hechos = otf.progreso?.hechos ?? (otf.trabajos ?? []).filter((t: { status?: string }) => t.status === "finalizado").length;
+  const total = otf.progreso?.total ?? (otf.trabajos ?? []).length;
+  const pct = total > 0 ? Math.round((hechos / total) * 100) : 0;
+  const trabajos: any[] = otf.trabajos ?? [];
+  const puedeMensaje = !!otf.assignedTechName && abierta;
+
+  function abrirInformePdf() {
+    // Con la sesión en la cabecera: ver `modules/pdfConSesion.ts`.
+    void abrirPdfConSesion(apiFetch, `/api/otf/${otf.id}/report.pdf`, `otf_${otf.id}.pdf`)
+      .catch((e) => window.alert(e instanceof Error ? e.message : "No se pudo abrir el informe."));
+  }
+  function abrirSeguimientoPdf() {
+    void abrirPdfConSesion(apiFetch, `/api/otf/${otf.id}/tracking-report.pdf`, `seguimiento_otf_${otf.id}.pdf`)
+      .catch((e) => window.alert(e instanceof Error ? e.message : "No se pudo abrir el informe."));
+  }
+
+  const opcionMas = "flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[15px] font-medium text-slate-100 hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40 [&>svg]:h-5 [&>svg]:w-5";
+
   return (
-    <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-4">
-      {/* En el móvil, datos arriba y botones debajo; desde sm, a los dos lados. */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0">
-          <h2 className="text-lg font-black text-slate-100">{otf.clientName}</h2>
-          <div className="text-sm text-slate-400">{otf.baseName || otf.direccion || "—"}{otf.assignedTechName ? ` · ${otf.assignedTechName}` : ""}</div>
-          {(otf.contactoNombre || otf.contactoTelefono) && (
-            <div className="text-xs font-semibold text-emerald-300">
-              Contacto: {[otf.contactoNombre, otf.contactoCargo].filter(Boolean).join(" · ")}
-              {otf.contactoTelefono && (
-                <> · <a href={`tel:${String(otf.contactoTelefono).replace(/\s/g, "")}`} className="underline decoration-dotted">{otf.contactoTelefono}</a></>
+    <div className="space-y-4" data-testid="detalle-otf">
+      {/* ── Cabecera de la orden ─────────────────────────────────────────── */}
+      <Tarjeta className="p-5 lg:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <h2 className="min-w-0 break-words text-3xl font-extrabold tracking-tight text-white lg:text-[40px] lg:leading-tight">{otf.clientName || "Sin cliente"}</h2>
+            <Chip tono={est.tono} icono={<CalendarDays className="h-4 w-4" />} className="text-base">
+              {otf.enEspera ? `Pendiente · empieza al cerrar la asistencia #${otf.esperaAsistenciaId}` : est.texto}
+            </Chip>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {abierta && <Boton onClick={onEdit} testId="editar-otf"><Pencil /> Editar</Boton>}
+            <div className="relative" ref={menuMasRef}>
+              <Boton onClick={() => setMenuMas((v) => !v)} testId="boton-mas" className={menuMas ? "!border-white/30 !bg-white/[0.08]" : ""}>
+                Más <ChevronDown className={`transition ${menuMas ? "rotate-180" : ""}`} />
+              </Boton>
+              {menuMas && (
+                <div role="menu" data-testid="menu-mas" className="absolute right-0 z-30 mt-2 w-64 rounded-xl border border-white/10 bg-[#111a2e] p-1.5 shadow-2xl shadow-black/50">
+                  <button role="menuitem" className={opcionMas} disabled={!abierta} onClick={() => { setMenuMas(false); onEdit(); }} title="Cambiar la fecha y la hora programadas">
+                    <CalendarDays /> Reprogramar
+                  </button>
+                  <button role="menuitem" className={opcionMas} disabled={!abierta} onClick={() => { setMenuMas(false); onEdit(); }} title="Asignar otro operario o furgoneta">
+                    <UserRound /> Cambiar operario
+                  </button>
+                  <button role="menuitem" className={opcionMas} disabled title="Todavía no existe: hay que implementarlo">
+                    <Copy /> Duplicar OTF <span className="ml-auto rounded bg-white/10 px-1.5 py-0.5 text-[11px] font-semibold text-slate-300">Pronto</span>
+                  </button>
+                  <div className="my-1.5 border-t border-white/10" />
+                  <button
+                    role="menuitem"
+                    data-testid="mas-cancelar"
+                    className={`${opcionMas} !text-red-400 hover:!bg-red-500/10`}
+                    disabled={!abierta}
+                    onClick={() => { setMenuMas(false); setConfirmarCancelar(true); }}
+                  >
+                    <Trash2 /> Cancelar OTF
+                  </button>
+                </div>
               )}
             </div>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-3 text-[17px] text-slate-200">
+          <span className="flex min-w-0 items-center gap-2"><MapPin className="h-5 w-5 shrink-0 text-slate-400" /> <span className="truncate">{otf.baseName || otf.direccion || "—"}</span></span>
+          <span className="hidden h-6 w-px bg-white/10 sm:block" />
+          <span className="flex items-center gap-2"><CalendarDays className="h-5 w-5 text-slate-400" /> {otf.fechaProgramadaMs ? fechaProgramadaTxt(otf.fechaProgramadaMs) : "Sin fecha"}</span>
+          <span className="hidden h-6 w-px bg-white/10 sm:block" />
+          <span className="flex items-center gap-2">
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-600 text-sm font-bold text-white">{(otf.assignedTechName || "?").trim().charAt(0).toUpperCase()}</span>
+            {otf.assignedTechName || "Sin operario"}
+          </span>
+          <button
+            onClick={() => setMensajes(true)}
+            disabled={!puedeMensaje}
+            title={puedeMensaje ? "Escribir al operario (llega a su tablet)" : "Hace falta un operario asignado y la OTF abierta"}
+            data-testid="mensaje-operario"
+            className="ml-auto inline-flex items-center gap-2 rounded-xl border-2 border-orange-500 bg-orange-500/10 px-4 py-2 text-[15px] font-semibold text-orange-300 transition hover:bg-orange-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <MessageSquare className="h-5 w-5" /> Mensaje al operario
+          </button>
+        </div>
+
+        {(otf.contactoNombre || otf.contactoTelefono) && (
+          <div className="mt-3 flex items-center gap-2 text-[15px] text-emerald-300">
+            <Phone className="h-4 w-4" />
+            {[otf.contactoNombre, otf.contactoCargo].filter(Boolean).join(" · ")}
+            {otf.contactoTelefono && (
+              <> · <a href={`tel:${String(otf.contactoTelefono).replace(/\s/g, "")}`} className="underline decoration-dotted">{otf.contactoTelefono}</a></>
+            )}
+          </div>
+        )}
+
+        <div className="mt-5">
+          <div className="mb-2 text-[17px] text-slate-200"><b className="text-white">{hechos} de {total}</b> trabajos completados</div>
+          <div className="flex items-center gap-4">
+            <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-white/10" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+              <div className="h-full rounded-full bg-orange-500 transition-all" style={{ width: `${pct}%` }} />
+            </div>
+            <span className="w-14 text-right text-lg font-bold text-white">{pct} %</span>
+          </div>
+        </div>
+
+        {otf.sinResponsable && otf.status === "finalizada" && (
+          <div className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[15px] font-semibold text-amber-300">
+            Cerrada sin responsable en la base: no hay firma.
+          </div>
+        )}
+        {otf.assignedTechName && otf.vistaAtMs == null && abierta && (
+          <div className="mt-3 text-sm text-slate-400">{otf.assignedTechName} aún no la ha abierto en la tablet.</div>
+        )}
+      </Tarjeta>
+
+      {/* ── Pestañas ──────────────────────────────────────────────────────── */}
+      <Tarjeta className="overflow-visible">
+        <div role="tablist" className="flex items-end gap-1 border-b border-white/10 px-3 sm:px-5">
+          {([
+            ["trabajos", <ClipboardList key="i" />, `Trabajos (${trabajos.length})`],
+            ["acciones", <Zap key="i" />, "Acciones"],
+          ] as const).map(([clave, icono, texto], i) => {
+            const activa = pestanaDetalle === clave;
+            return (
+              <div key={clave} className="flex items-center">
+                {i > 0 && <span className="mx-2 h-7 w-px bg-white/10" />}
+                <button
+                  role="tab"
+                  aria-selected={activa}
+                  data-testid={`pestana-${clave}`}
+                  onClick={() => setPestanaDetalle(clave)}
+                  className={`-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-[3px] px-2 py-4 text-lg font-semibold sm:gap-2.5 sm:px-3 sm:text-xl transition [&>svg]:h-6 [&>svg]:w-6 ${activa ? "border-orange-500 text-orange-400" : "border-transparent text-slate-300 hover:text-white"}`}
+                >
+                  {icono} {texto}
+                </button>
+              </div>
+            );
+          })}
+          {pestanaDetalle === "trabajos" && (
+            <Boton primario onClick={nuevoTrabajo} className="mb-2 ml-auto" testId="anadir-trabajo"><Plus /> <span className="hidden sm:inline">Añadir trabajo</span></Boton>
           )}
         </div>
-        <div className="sm:text-right">
-          {otf.enEspera ? (
-            <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-xs font-bold text-amber-300">
-              Pendiente · empieza al cerrar la asistencia #{otf.esperaAsistenciaId}
-            </span>
-          ) : (
-            <span className={`rounded-full border px-2 py-0.5 text-xs font-bold ${STATUS_OTF[otf.status] ?? ""}`}>{otf.status}</span>
-          )}
-          <div className="mt-1 text-sm font-black text-orange-400">{otf.progreso?.hechos ?? 0} / {otf.progreso?.total ?? 0}</div>
-          <button
-            onClick={() => {
-              // Con la sesión en la cabecera: ver `modules/pdfConSesion.ts`.
-              void abrirPdfConSesion(
-                apiFetch,
-                `/api/otf/${otf.id}/report.pdf`,
-                `otf_${otf.id}.pdf`
-              ).catch((e) =>
-                window.alert(e instanceof Error ? e.message : "No se pudo abrir el informe.")
-              );
-            }}
-            className="mt-2 rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-black text-slate-200 hover:bg-slate-700"
-          >
-            📄 Informe PDF
-          </button>
-          {otf.status !== "finalizada" && otf.status !== "cancelada" && (
-            <button
-              onClick={onEdit}
-              className="mt-2 ml-2 rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-black text-slate-200 hover:bg-slate-700"
-            >
-              ✎ Editar
-            </button>
-          )}
-          <button
-            onClick={() => setPresupuestando(true)}
-            className="mt-2 ml-2 rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-black text-slate-200 hover:bg-slate-700"
-          >
-            💶 Presupuestar en BC
-          </button>
-          <button
-            onClick={() => setRecorrido(true)}
-            title="Trayectos y paradas de la furgoneta en el mapa, de la salida del taller a la vuelta"
-            className="mt-2 ml-2 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-black text-sky-300 hover:bg-sky-500/25"
-          >
-            🛰️ Recorrido
-          </button>
-          <button
-            onClick={() => {
-              void abrirPdfConSesion(apiFetch, `/api/otf/${otf.id}/tracking-report.pdf`, `seguimiento_otf_${otf.id}.pdf`)
-                .catch((e) => window.alert(e instanceof Error ? e.message : "No se pudo abrir el informe."));
-            }}
-            className="mt-2 ml-2 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-black text-sky-300 hover:bg-sky-500/25"
-          >
-            📄 Informe de seguimiento
-          </button>
-          {otf.status !== "cancelada" && (
-            <button
-              onClick={() => void copiarEnlace()}
-              title="Enlace para que el cliente siga la furgoneta en el mapa"
-              className="mt-2 ml-2 rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-black text-slate-200 hover:bg-slate-700"
-            >
-              🔗 {enlaceCopiado ? "Enlace copiado" : "Enlace para el cliente"}
-            </button>
-          )}
-          {otf.status !== "finalizada" && otf.status !== "cancelada" && (
-            <button
-              onClick={async () => {
-                if (!confirm(`¿Cancelar la OTF de ${otf.clientName}? Los trabajos quedarán sin efecto.`)) return;
-                try {
-                  await cancelOtf(otf.id);
+
+        {pestanaDetalle === "trabajos" ? (
+          <div className="space-y-4 p-3 sm:p-5" role="tabpanel">
+            {/* Dónde está la furgoneta, la ETA y las fases, mientras está fuera. */}
+            {otf.departedAtMs != null && otfSigueEnCurso(otf) && (
+              <SeguimientoOtfCard otfId={otf.id} apiBase="" otf={otf} />
+            )}
+            {trabajos.map((t) => (
+              <TarjetaTrabajo
+                key={t.id}
+                t={t}
+                editandoId={editando?.id ?? null}
+                registrando={registrando}
+                onEstado={async (status) => { await updateOtfTrabajo(t.id, { status }); onChange(); }}
+                onEditar={() => empezarEdicion(t)}
+                onEliminar={async () => { if (confirm("¿Eliminar trabajo?")) { await deleteOtfTrabajo(t.id); if (editando?.id === t.id) limpiarFormulario(); onChange(); } }}
+                onReintentarTc={async () => {
+                  setRegistrando(t.id);
+                  try { await apiFetch(`/api/otf/trabajos/${t.id}/tc-montaje`, { method: "POST" }); } catch { /* el motivo queda en el trabajo */ }
+                  setRegistrando(null);
                   onChange();
-                } catch (e) {
-                  alert(e instanceof Error ? e.message : "No se pudo cancelar la OTF");
-                }
-              }}
-              className="mt-2 ml-2 rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-1.5 text-xs font-black text-red-300 hover:bg-red-500/25"
-            >
-              ✕ Cancelar OTF
-            </button>
-          )}
-        </div>
-      </div>
+                }}
+              />
+            ))}
+            {trabajos.length === 0 && (
+              <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-white/10 py-10 text-center text-slate-400">
+                <ClipboardList className="h-10 w-10 text-slate-600" />
+                <div className="text-lg">Sin trabajos. Añade el primero.</div>
+                <Boton primario onClick={nuevoTrabajo}><Plus /> Añadir trabajo</Boton>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div role="tabpanel" className="p-2 sm:p-3" data-testid="panel-acciones">
+            <FilaAccion icono={<FileText />} titulo="Informe PDF" detalle="El informe de la orden con trabajos, fotos y firma" onClick={abrirInformePdf} testId="accion-informe" />
+            <FilaAccion icono={<TrendingUp />} titulo="Seguimiento" detalle="Informe del seguimiento: salida, llegada, tiempos y fases" onClick={abrirSeguimientoPdf} testId="accion-seguimiento" />
+            <FilaAccion icono={<Route />} titulo="Recorrido" detalle="Trayectos y paradas de la furgoneta en el mapa, de la salida del taller a la vuelta" onClick={() => setRecorrido(true)} testId="accion-recorrido" />
+            <FilaAccion
+              icono={<Link2 />}
+              titulo={enlaceCopiado ? "Enlace para el cliente · copiado" : "Enlace para el cliente"}
+              detalle={otf.status === "cancelada" ? "No disponible en una OTF cancelada" : "Para que el cliente siga la furgoneta en el mapa"}
+              onClick={() => void copiarEnlace()}
+              disabled={otf.status === "cancelada"}
+              testId="accion-enlace"
+            />
+            <FilaAccion icono={<Calculator />} titulo="Presupuestar en BC" detalle="Preparar el presupuesto en Business Central" onClick={() => setPresupuestando(true)} testId="accion-bc" ultima />
+            {enlace && (
+              <div className="mx-3 mb-3 break-all rounded-xl border border-white/10 bg-[#0b1224] px-4 py-3 text-sm text-slate-300">
+                Enlace para el cliente: <a href={enlace} target="_blank" rel="noreferrer" className="font-semibold text-sky-300 underline">{enlace}</a>
+              </div>
+            )}
+            {(otf.avisoLlegadaResultado || otf.informeResultado || otf.seguimientoAvisoResultado || otf.seguimientoInformeResultado) && (
+              <div className="mx-3 mb-3 mt-2 space-y-1.5 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3 text-sm font-medium">
+                <div className="mb-1 text-xs font-bold uppercase tracking-wider text-slate-500">Envíos automáticos</div>
+                {otf.avisoLlegadaResultado && (
+                  <div className={otf.avisoLlegadaResultado === "enviado" ? "text-emerald-300" : "text-amber-300"}>
+                    WhatsApp al responsable al llegar: {otf.avisoLlegadaResultado}
+                  </div>
+                )}
+                {otf.informeResultado && (
+                  <div className={otf.informeResultado.startsWith("enviado") ? "text-emerald-300" : "text-amber-300"}>
+                    Informe por correo: {otf.informeResultado}
+                  </div>
+                )}
+                {otf.seguimientoAvisoResultado && (
+                  <div className={otf.seguimientoAvisoResultado.startsWith("enviado") ? "text-emerald-300" : "text-amber-300"}>
+                    Enlace de seguimiento por correo al salir: {otf.seguimientoAvisoResultado}
+                  </div>
+                )}
+                {otf.seguimientoInformeResultado && (
+                  <div className={otf.seguimientoInformeResultado.startsWith("enviado") ? "text-emerald-300" : "text-amber-300"}>
+                    Recorrido por correo al volver al taller: {otf.seguimientoInformeResultado}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </Tarjeta>
 
       {presupuestando && <PresupuestarModal otf={otf} onClose={() => setPresupuestando(false)} />}
       {recorrido && (
@@ -838,194 +1045,101 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
           onClose={() => setRecorrido(false)}
         />
       )}
-      {enlace && (
-        <div className="mt-3 break-all rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-300">
-          Enlace para el cliente: <a href={enlace} target="_blank" rel="noreferrer" className="font-bold text-sky-300 underline">{enlace}</a>
-        </div>
-      )}
 
-      {/* Dónde está la furgoneta, la ETA y las fases, mientras está fuera. */}
-      {otf.departedAtMs != null && otfSigueEnCurso(otf) && (
-        <SeguimientoOtfCard otfId={otf.id} apiBase="" otf={otf} />
-      )}
-
-      {(otf.avisoLlegadaResultado || otf.informeResultado || otf.seguimientoAvisoResultado || otf.seguimientoInformeResultado) && (
-        <div className="mt-3 space-y-1 text-xs font-bold">
-          {otf.avisoLlegadaResultado && (
-            <div className={otf.avisoLlegadaResultado === "enviado" ? "text-emerald-300" : "text-amber-300"}>
-              WhatsApp al responsable al llegar: {otf.avisoLlegadaResultado}
-            </div>
-          )}
-          {otf.informeResultado && (
-            <div className={otf.informeResultado.startsWith("enviado") ? "text-emerald-300" : "text-amber-300"}>
-              Informe por correo: {otf.informeResultado}
-            </div>
-          )}
-          {otf.seguimientoAvisoResultado && (
-            <div className={otf.seguimientoAvisoResultado.startsWith("enviado") ? "text-emerald-300" : "text-amber-300"}>
-              Enlace de seguimiento por correo al salir: {otf.seguimientoAvisoResultado}
-            </div>
-          )}
-          {otf.seguimientoInformeResultado && (
-            <div className={otf.seguimientoInformeResultado.startsWith("enviado") ? "text-emerald-300" : "text-amber-300"}>
-              Recorrido por correo al volver al taller: {otf.seguimientoInformeResultado}
-            </div>
-          )}
-        </div>
-      )}
-      {otf.sinResponsable && otf.status === "finalizada" && (
-        <div className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm font-bold text-amber-300">
-          Cerrada sin responsable en la base: no hay firma.
-        </div>
-      )}
-      {otf.assignedTechName && otf.vistaAtMs == null && otf.status !== "finalizada" && otf.status !== "cancelada" && (
-        <div className="mt-3 text-xs font-bold text-slate-400">{otf.assignedTechName} aún no la ha abierto en la tablet.</div>
-      )}
+      <Confirmacion
+        abierta={confirmarCancelar}
+        titulo="¿Cancelar la OTF?"
+        texto={<>La OTF de <b>{otf.clientName}</b> quedará cancelada y sus trabajos sin efecto. No se puede deshacer desde aquí.</>}
+        confirmar="Sí, cancelar la OTF"
+        onConfirmar={() => void cancelar()}
+        onCancelar={() => setConfirmarCancelar(false)}
+        ocupado={cancelando}
+      />
 
       {/* Mensajes con el operario, como en las asistencias. */}
-      {otf.assignedTechName && otf.status !== "finalizada" && otf.status !== "cancelada" && (
-        <MensajesOperario otfId={otf.id} techName={otf.assignedTechName} />
-      )}
+      <PanelLateral
+        abierto={mensajes && puedeMensaje}
+        titulo="Mensaje al operario"
+        subtitulo={otf.assignedTechName}
+        onCerrar={() => setMensajes(false)}
+        ancho="max-w-xl"
+        testId="panel-mensajes"
+      >
+        {puedeMensaje && <MensajesOperario otfId={otf.id} techName={otf.assignedTechName} />}
+      </PanelLateral>
 
-      {/* Lista de trabajos */}
-      <div className="mt-4 space-y-2">
-        {(otf.trabajos ?? []).map((t: any) => (
-          <div key={t.id} className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-900/60 px-3 py-2">
-            {t.neumaticos?.posiciones?.length > 0 && (
-              <div className="w-[72px] shrink-0">
-                <PlanoRuedas plano={{ imagenUrl: t.neumaticos.imagenUrl, posiciones: t.neumaticos.posiciones }} seleccion={t.neumaticos.seleccion ?? []} compacto />
-              </div>
+      {/* Añadir o editar un trabajo (oficina), en el panel lateral. */}
+      <PanelLateral
+        abierto={panelTrabajo}
+        titulo={editando ? "Editar trabajo" : "Añadir trabajo"}
+        subtitulo={editando ? `${editando.plate ?? "—"} · ${otf.clientName}` : otf.clientName}
+        onCerrar={() => { setPanelTrabajo(false); limpiarFormulario(); }}
+        bloqueado={adding}
+        testId="panel-trabajo"
+        pie={
+          <div>
+            {/*
+              El botón NO se deshabilita a propósito: un botón gris que tampoco
+              responde deja la misma duda que el fallo original. Se deja pulsable
+              para que el clic tenga siempre una consecuencia visible, y lo que
+              falta se dice antes y después de pulsar.
+            */}
+            {(errorAlta || faltaParaAnadir) && (
+              <p className={`mb-2 text-sm font-medium ${errorAlta ? "text-amber-300" : "text-slate-400"}`} data-testid="falta-trabajo">
+                {errorAlta ?? faltaParaAnadir}
+              </p>
             )}
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                {t.plate ? (
-                  <a href={`/vehiculo?plate=${encodeURIComponent(t.plate)}`} target="_blank" rel="noopener noreferrer" title="Ver el historial del vehículo" className="hover:opacity-80"><Matricula plate={t.plate} pais={t.paisMatricula} /></a>
-                ) : <span className="font-black text-slate-100">—</span>}
-                <span className="text-xs text-slate-400">{t.tipoVehiculo}</span>
-                {t.origen === "tecnico_campo" && (
-                  <span className="rounded-full border border-orange-500/40 bg-orange-500/15 px-2 py-0.5 text-[10px] font-black text-orange-300">AÑADIDO EN CAMPO{t.creadoPorTecnico ? ` · ${t.creadoPorTecnico}` : ""}</span>
-                )}
-              </div>
-              <div className="text-sm text-slate-200">{t.trabajo}</div>
-              {t.posicionesTexto && <div className="text-xs font-bold text-orange-300">{t.posicionesTexto}</div>}
-              {t.neumaticos && t.status === "finalizado" && (
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className={t.tcMontaje?.estado === "hecho" ? "font-bold text-emerald-300" : t.tcMontaje?.estado === "en_curso" ? "text-slate-400" : "font-bold text-amber-300"}>
-                    TyreControl: {t.tcMontaje?.estado === "hecho"
-                      ? `montaje registrado${t.tcMontaje.vehiculoCreado ? " · vehículo dado de alta" : ""}`
-                      : t.tcMontaje?.estado === "en_curso" ? "registrando…"
-                      : t.tcMontaje?.motivo ?? "montaje sin registrar"}
-                  </span>
-                  {t.tcMontaje?.estado !== "hecho" && t.tcMontaje?.estado !== "en_curso" && (
-                    <button
-                      disabled={registrando === t.id}
-                      onClick={async () => {
-                        setRegistrando(t.id);
-                        try { await apiFetch(`/api/otf/trabajos/${t.id}/tc-montaje`, { method: "POST" }); } catch { /* el motivo queda en el trabajo */ }
-                        setRegistrando(null);
-                        onChange();
-                      }}
-                      className="rounded border border-slate-600 px-2 py-0.5 font-semibold text-slate-200 hover:border-orange-400 disabled:opacity-50"
-                    >
-                      {registrando === t.id ? "Registrando…" : "Reintentar"}
-                    </button>
-                  )}
-                </div>
-              )}
-              {t.observaciones && <div className="text-xs font-semibold text-amber-300">📌 {t.observaciones}</div>}
-              {t.motivoAltaCampo && <div className="text-xs italic text-slate-500">Motivo: {t.motivoAltaCampo}</div>}
-              {/* Lo que dice la tablet: tiempo, por qué no se hizo y la matrícula leída. */}
-              {t.iniciadoAtMs && (
-                <div className="text-xs text-slate-400">
-                  ⏱ {t.finalizadoAtMs
-                    ? `${Math.max(1, Math.round((t.finalizadoAtMs - t.iniciadoAtMs) / 60000))} min`
-                    : `en curso desde las ${new Date(t.iniciadoAtMs).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })}`}
-                </div>
-              )}
-              {t.motivoNoRealizado && <div className="text-xs font-bold text-red-300">No realizado: {t.motivoNoRealizado}</div>}
-              {t.explicacionNoRealizado && (
-                <div className="text-xs italic text-red-200">«{t.explicacionNoRealizado}»</div>
-              )}
-              {(t.material ?? []).map((m: any) => (
-                <div key={m.id} className="text-xs text-slate-300">🛞 {m.texto}</div>
-              ))}
-              {Array.isArray(t.checklist) && t.checklist.length > 0 && (
-                <div className="text-xs text-slate-400">
-                  {t.checklist.map((c: any) => `${c.hecho ? "✓" : "✗"} ${c.texto}${c.valor ? ` (${c.valor})` : ""}`).join(" · ")}
-                </div>
-              )}
-              {/* La matrícula de la foto manda: ya está puesta arriba. */}
-              {t.platePlanificada && t.platePlanificada !== t.plate && (
-                <div className="text-xs text-sky-300">📷 Matrícula leída en la foto · planificada como {t.platePlanificada}</div>
-              )}
-              {(t.fotos ?? []).length > 0 && (
-                <div className="mt-1 flex gap-1">
-                  {t.fotos.map((f: any) => (
-                    <a key={f.id} href={f.url} target="_blank" rel="noreferrer" title={ETIQUETA_FOTO[f.kind] ?? f.kind}>
-                      <img src={f.url} className={`h-10 w-10 rounded border object-cover ${f.kind === "no_realizado" ? "border-red-500" : "border-slate-700"}`} />
-                    </a>
-                  ))}
-                </div>
-              )}
+            <div className="flex gap-2">
+              <Boton onClick={() => { setPanelTrabajo(false); limpiarFormulario(); }} disabled={adding} className="flex-1 sm:flex-none">Cancelar</Boton>
+              <Boton primario onClick={add} disabled={adding} className="flex-1" testId="guardar-trabajo">
+                {adding ? "Guardando…" : editando ? "Guardar cambios" : <><Plus /> Añadir trabajo</>}
+              </Boton>
             </div>
-            <select
-              value={t.status}
-              onChange={async (e) => { await updateOtfTrabajo(t.id, { status: e.target.value }); onChange(); }}
-              className={`rounded border px-2 py-1 text-xs font-bold ${STATUS_TRABAJO[t.status] ?? ""}`}
-            >
-              <option value="pendiente">Pendiente</option>
-              <option value="en_proceso">En proceso</option>
-              <option value="finalizado">Finalizado</option>
-              <option value="no_realizado">No realizado</option>
-            </select>
-            {(t.status === "pendiente" || t.status === "en_proceso") && (
-              <button
-                onClick={() => { empezarEdicion(t); document.getElementById("otf-form-trabajo")?.scrollIntoView({ behavior: "smooth", block: "center" }); }}
-                title="Editar trabajo"
-                className={`rounded-lg border px-2 py-1 text-xs font-black ${editando?.id === t.id ? "border-orange-400 bg-orange-500/25 text-orange-200" : "border-slate-600 bg-slate-800 text-slate-200 hover:border-orange-400"}`}
-              >✎ Editar</button>
-            )}
-            <button onClick={async () => { if (confirm("¿Eliminar trabajo?")) { await deleteOtfTrabajo(t.id); if (editando?.id === t.id) limpiarFormulario(); onChange(); } }} className="rounded-lg border border-red-500/40 bg-red-500/15 px-2 py-1 text-xs font-black text-red-300 hover:bg-red-500/25">✕</button>
           </div>
-        ))}
-        {(otf.trabajos ?? []).length === 0 && <div className="py-4 text-center text-sm text-slate-500">Sin trabajos. Añade el primero.</div>}
-      </div>
-
-      {/* Añadir trabajo (oficina) */}
-      <div id="otf-form-trabajo" className={`mt-4 rounded-xl border p-3 ${editando ? "border-orange-500 bg-orange-950/20" : "border-slate-700 bg-slate-900/40"}`}>
-        <div className="mb-2 flex items-center justify-between text-xs font-black uppercase tracking-wide text-slate-400">
-          <span className={editando ? "text-orange-300" : ""}>{editando ? `Editando trabajo · ${editando.plate ?? "—"}` : "Añadir trabajo"}</span>
-          {editando && <button onClick={limpiarFormulario} className="rounded border border-slate-600 px-2 py-0.5 text-[11px] normal-case text-slate-200 hover:border-orange-400">Cancelar edición</button>}
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <input placeholder="Matrícula" value={plate} onChange={(e) => setPlate(e.target.value.toUpperCase())} className={inputCls} />
-          <select value={tipo} onChange={(e) => setTipo(e.target.value)} className={inputCls}>
-            {TIPOS_VEHICULO.map((v) => <option key={v} value={v}>{v}</option>)}
-          </select>
-          <select value={trabajoPlantilla} onChange={(e) => setTP(e.target.value)} className={inputCls}>
-            <option value="">— Trabajo (plantilla) —</option>
-            {plantillas.map((p) => <option key={p.id} value={p.nombre}>{p.nombre}</option>)}
-          </select>
-          <input placeholder="Detalle manual" value={detalle} onChange={(e) => setDetalle(e.target.value)} className={inputCls} />
-          <div className="col-span-2 flex items-center gap-2">
-            <select
-              value={paisMatricula}
-              onChange={(e) => setPaisMatricula(e.target.value)}
-              aria-label="País de la matrícula"
-              className={inputCls}
-            >
-              <option value="">País de la matrícula: automático</option>
-              {PAISES_MATRICULA.map((p) => <option key={p.codigo} value={p.codigo}>{p.codigo} · {p.nombre}</option>)}
-              <option value={FUERA_UE}>Fuera de la UE</option>
+        }
+      >
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <CampoV2 etiqueta="Matrícula">
+            <input placeholder="Matrícula" value={plate} onChange={(e) => setPlate(e.target.value.toUpperCase())} className={inputV2} data-testid="campo-matricula" />
+          </CampoV2>
+          <CampoV2 etiqueta="Tipo de vehículo">
+            <select value={tipo} onChange={(e) => setTipo(e.target.value)} className={inputV2}>
+              {TIPOS_VEHICULO.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
-            {plate.trim() && <Matricula plate={plate} pais={paisMatricula} />}
-          </div>
-          <input
-            placeholder="Observaciones (p. ej. remolque en plaza 27)"
-            value={observaciones}
-            onChange={(e) => setObservaciones(e.target.value)}
-            className={`${inputCls} col-span-2`}
-          />
+          </CampoV2>
+          <CampoV2 etiqueta="Trabajo (plantilla)">
+            <select value={trabajoPlantilla} onChange={(e) => setTP(e.target.value)} className={inputV2} data-testid="campo-plantilla">
+              <option value="">— Trabajo (plantilla) —</option>
+              {plantillas.map((p) => <option key={p.id} value={p.nombre}>{p.nombre}</option>)}
+            </select>
+          </CampoV2>
+          <CampoV2 etiqueta="Detalle manual">
+            <input placeholder="Detalle manual" value={detalle} onChange={(e) => setDetalle(e.target.value)} className={inputV2} data-testid="campo-detalle" />
+          </CampoV2>
+          <CampoV2 etiqueta="País de la matrícula" className="sm:col-span-2">
+            <div className="flex items-center gap-3">
+              <select
+                value={paisMatricula}
+                onChange={(e) => setPaisMatricula(e.target.value)}
+                aria-label="País de la matrícula"
+                className={inputV2}
+              >
+                <option value="">País de la matrícula: automático</option>
+                {PAISES_MATRICULA.map((p) => <option key={p.codigo} value={p.codigo}>{p.codigo} · {p.nombre}</option>)}
+                <option value={FUERA_UE}>Fuera de la UE</option>
+              </select>
+              {plate.trim() && <Matricula plate={plate} pais={paisMatricula} />}
+            </div>
+          </CampoV2>
+          <CampoV2 etiqueta="Observaciones" className="sm:col-span-2">
+            <input
+              placeholder="Observaciones (p. ej. remolque en plaza 27)"
+              value={observaciones}
+              onChange={(e) => setObservaciones(e.target.value)}
+              className={inputV2}
+              data-testid="campo-observaciones"
+            />
+          </CampoV2>
         </div>
         {/*
           * Antes esta tarjeta enseñaba solo la última revisión. Ahora enseña la
@@ -1033,41 +1147,214 @@ function OtfDetail({ otf, plantillas, onChange, onEdit }: { otf: any; plantillas
           * cada una. Sigue siendo SOLO LECTURA — todavía no se planifica nada
           * por posición.
           */}
-        <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-slate-200">
-          <input type="checkbox" checked={conNeumaticos} onChange={(e) => setConNeumaticos(e.target.checked)} className="h-4 w-4" />
-          Cambio de neumáticos: marcar las ruedas en el plano de TyreControl
+        <label className="mt-4 flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-3 text-[15px] font-medium text-slate-100">
+          <input type="checkbox" checked={conNeumaticos} onChange={(e) => setConNeumaticos(e.target.checked)} className="h-5 w-5 accent-orange-500" data-testid="campo-ruedas" />
+          Ruedas: marcar en el plano qué se hace en cada una (cambio, pinchazo, rayar, presión…)
         </label>
-        <div className="mt-2">
+        <div className="mt-3">
           {conNeumaticos ? (
             <OtfNeumaticos
               key={editando?.id ?? "nuevo"}
               otfId={otf.id}
               plate={plate}
               inicial={editando?.neumaticos ?? null}
+              herramientaInicial={herramientaInicial}
               onChange={(n, falta) => { setNeumaticos(n); setFaltaNeumaticos(falta); }}
             />
           ) : (
             <TyreControlVehiculo plate={plate} otfId={otf.id} modo="completo" />
           )}
         </div>
-        {/*
-          El botón NO se deshabilita a propósito: un botón gris que tampoco
-          responde deja la misma duda que el fallo original. Se deja pulsable
-          para que el clic tenga siempre una consecuencia visible, y lo que
-          falta se dice antes y después de pulsar.
-        */}
-        <button onClick={add} disabled={adding} className="mt-2 w-full rounded-lg bg-orange-600 px-3 py-2 text-sm font-black text-white hover:bg-orange-500 disabled:opacity-50">
-          {adding ? "Guardando…" : editando ? "Guardar cambios" : "+ Añadir trabajo"}
-        </button>
-        {(errorAlta || faltaParaAnadir) && (
-          <p className={`mt-1.5 text-xs font-semibold ${errorAlta ? "text-amber-300" : "text-slate-400"}`}>
-            {errorAlta ?? faltaParaAnadir}
-          </p>
-        )}
-      </div>
+      </PanelLateral>
     </div>
   );
 }
+
+/** Una fila de la pestaña «Acciones»: toda la fila se pulsa. */
+function FilaAccion({ icono, titulo, detalle, onClick, disabled, testId, ultima }: {
+  icono: React.ReactNode; titulo: string; detalle: string; onClick: () => void; disabled?: boolean; testId?: string; ultima?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      data-testid={testId}
+      className={`group flex w-full items-center gap-4 rounded-xl px-3 py-4 text-left transition hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:opacity-40 ${ultima ? "" : "border-b border-white/[0.06]"}`}
+    >
+      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-sky-500/10 text-sky-200 transition group-hover:border-orange-500/50 group-hover:text-orange-300 [&>svg]:h-6 [&>svg]:w-6">{icono}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-xl font-semibold text-white">{titulo}</span>
+        <span className="block truncate text-sm text-slate-400">{detalle}</span>
+      </span>
+      <ChevronRight className="h-6 w-6 shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-orange-300" />
+    </button>
+  );
+}
+
+/** Tarjeta de un trabajo (un vehículo): matrícula, estado, qué se hace, dónde y el plano. */
+function TarjetaTrabajo({ t, editandoId, registrando, onEstado, onEditar, onEliminar, onReintentarTc }: {
+  t: any; editandoId: number | null; registrando: number | null;
+  onEstado: (status: string) => void; onEditar: () => void; onEliminar: () => void; onReintentarTc: () => void;
+}) {
+  const posiciones: any[] = t.neumaticos?.posiciones ?? [];
+  const seleccion: string[] = t.neumaticos?.seleccion ?? [];
+  const intervs: Intervencion[] = t.neumaticos?.intervenciones ?? [];
+  const tocadas = posiciones.filter((p) => seleccion.includes(p.codigo));
+  const estT = ESTADO_TRABAJO[t.status] ?? { texto: t.status, tono: "gris" as const };
+  const editable = t.status === "pendiente" || t.status === "en_proceso";
+  return (
+    <article
+      data-testid={`trabajo-${t.id}`}
+      className={`rounded-2xl border ${editandoId === t.id ? "border-orange-500" : "border-white/10"} bg-[#0d1529] p-4 lg:p-5`}
+    >
+      <div className={`grid gap-5 ${posiciones.length > 0 ? "xl:grid-cols-[minmax(0,1fr)_minmax(320px,44%)]" : ""}`}>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-3">
+            {t.plate ? (
+              <a href={`/vehiculo?plate=${encodeURIComponent(t.plate)}`} target="_blank" rel="noopener noreferrer" title="Ver el historial del vehículo" className="hover:opacity-80"><Matricula plate={t.plate} pais={t.paisMatricula} size="lg" /></a>
+            ) : <span className="text-xl font-bold text-slate-100">—</span>}
+            {t.tipoVehiculo && <span className="ml-2 inline-flex items-center gap-1.5 text-[15px] text-slate-300"><Truck className="h-5 w-5 text-slate-400" /> {t.tipoVehiculo}</span>}
+            <label className={`relative inline-flex items-center rounded-lg border ${CLASE_TONO[estT.tono]}`}>
+              <span className="sr-only">Estado del trabajo</span>
+              <select
+                value={t.status}
+                onChange={(e) => onEstado(e.target.value)}
+                data-testid={`estado-trabajo-${t.id}`}
+                className="cursor-pointer appearance-none bg-transparent py-1.5 pl-3 pr-8 text-[15px] font-semibold outline-none [&>option]:bg-[#111a2e] [&>option]:text-slate-100"
+              >
+                <option value="pendiente">Pendiente</option>
+                <option value="en_proceso">En curso</option>
+                <option value="finalizado">Completado</option>
+                <option value="no_realizado">No realizado</option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2 h-4 w-4" />
+            </label>
+            {t.origen === "tecnico_campo" && (
+              <span className="rounded-lg border border-orange-500/40 bg-orange-500/15 px-2 py-0.5 text-xs font-bold text-orange-300">AÑADIDO EN CAMPO{t.creadoPorTecnico ? ` · ${t.creadoPorTecnico}` : ""}</span>
+            )}
+            <div className="ml-auto flex gap-1.5">
+              {editable && (
+                <button onClick={onEditar} title="Editar trabajo" aria-label="Editar trabajo" data-testid={`editar-trabajo-${t.id}`}
+                  className="rounded-lg border border-white/10 p-2 text-slate-300 hover:border-orange-400 hover:text-orange-300">
+                  <Pencil className="h-5 w-5" />
+                </button>
+              )}
+              <button onClick={onEliminar} title="Eliminar trabajo" aria-label="Eliminar trabajo" data-testid={`eliminar-trabajo-${t.id}`}
+                className="rounded-lg border border-red-500/30 p-2 text-red-300 hover:bg-red-500/15">
+                <Trash2 className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+
+          <h3 className="mt-4 text-2xl font-bold text-white lg:text-[28px] lg:leading-tight">{t.trabajo || "—"}</h3>
+
+          {(tocadas.length > 0 || t.observaciones) && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-lg">
+              {tocadas.length > 0 && (
+                <span className="flex items-center gap-2 text-slate-200">
+                  <Disc3 className="h-6 w-6 text-slate-400" />
+                  {tocadas.length <= 2
+                    ? tocadas.map((p) => textoPosicion({ codigo: p.codigo, eje: p.eje, lado: /^d/i.test(p.lado ?? "") ? "der" : "izq", ie: /^int/i.test(p.interiorExterior ?? "") ? "int" : /^ext/i.test(p.interiorExterior ?? "") ? "ext" : null })).join(" · ")
+                    : `${tocadas.length} ruedas`}
+                </span>
+              )}
+              {tocadas.length > 0 && t.observaciones && <span className="h-6 w-px bg-white/10" />}
+              {t.observaciones && (
+                <span className="flex items-center gap-2 font-semibold text-orange-300" data-testid={`obs-trabajo-${t.id}`}>
+                  <MapPin className="h-6 w-6" /> {t.observaciones}
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="mt-3 space-y-1 text-[15px]">
+            {t.posicionesTexto && <div className="whitespace-pre-line font-medium text-orange-200/90">{t.posicionesTexto}</div>}
+            {t.neumaticos && t.status === "finalizado" && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className={t.tcMontaje?.estado === "hecho" ? "font-semibold text-emerald-300" : t.tcMontaje?.estado === "en_curso" ? "text-slate-400" : "font-semibold text-amber-300"}>
+                  TyreControl: {t.tcMontaje?.estado === "hecho"
+                    ? `registrado${t.tcMontaje.vehiculoCreado ? " · vehículo dado de alta" : ""}`
+                    : t.tcMontaje?.estado === "en_curso" ? "registrando…"
+                    : t.tcMontaje?.motivo ?? "montaje sin registrar"}
+                </span>
+                {t.tcMontaje?.estado !== "hecho" && t.tcMontaje?.estado !== "en_curso" && (
+                  <button
+                    disabled={registrando === t.id}
+                    onClick={onReintentarTc}
+                    className="rounded-lg border border-white/15 px-2 py-0.5 font-semibold text-slate-200 hover:border-orange-400 disabled:opacity-50"
+                  >
+                    {registrando === t.id ? "Registrando…" : "Reintentar"}
+                  </button>
+                )}
+              </div>
+            )}
+            {t.motivoAltaCampo && <div className="text-sm italic text-slate-400">Motivo: {t.motivoAltaCampo}</div>}
+            {/* Lo que dice la tablet: tiempo, por qué no se hizo y la matrícula leída. */}
+            {t.iniciadoAtMs && (
+              <div className="text-sm text-slate-400">
+                ⏱ {t.finalizadoAtMs
+                  ? `${Math.max(1, Math.round((t.finalizadoAtMs - t.iniciadoAtMs) / 60000))} min`
+                  : `en curso desde las ${new Date(t.iniciadoAtMs).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })}`}
+              </div>
+            )}
+            {t.motivoNoRealizado && <div className="text-sm font-semibold text-red-300">No realizado: {t.motivoNoRealizado}</div>}
+            {t.explicacionNoRealizado && <div className="text-sm italic text-red-200">«{t.explicacionNoRealizado}»</div>}
+            {(t.material ?? []).map((m: any) => (
+              <div key={m.id} className="text-sm text-slate-300">🛞 {m.texto}</div>
+            ))}
+            {Array.isArray(t.checklist) && t.checklist.length > 0 && (
+              <div className="text-sm text-slate-400">
+                {t.checklist.map((c: any) => `${c.hecho ? "✓" : "✗"} ${c.texto}${c.valor ? ` (${c.valor})` : ""}`).join(" · ")}
+              </div>
+            )}
+            {/* La matrícula de la foto manda: ya está puesta arriba. */}
+            {t.platePlanificada && t.platePlanificada !== t.plate && (
+              <div className="text-sm text-sky-300">📷 Matrícula leída en la foto · planificada como {t.platePlanificada}</div>
+            )}
+            {(t.fotos ?? []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {t.fotos.map((f: any) => (
+                  <a key={f.id} href={f.url} target="_blank" rel="noreferrer" title={ETIQUETA_FOTO[f.kind] ?? f.kind}>
+                    <img src={f.url} className={`h-14 w-14 rounded-lg border object-cover ${f.kind === "no_realizado" ? "border-red-500" : "border-white/10"}`} />
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {posiciones.length > 0 && (
+          <div className="min-w-0 xl:border-l xl:border-white/10 xl:pl-5">
+            <VehiculoSvg
+              posiciones={posiciones}
+              tipo={t.neumaticos?.tipoNombre ?? t.tipoVehiculo}
+              marcadas={seleccion}
+              tituloDe={(c) => {
+                const suyas = intervs.filter((i) => i.codigo === c).map((i) => INTERVENCIONES[i.tipo]?.etiqueta).filter(Boolean);
+                return suyas.length ? suyas.join(" + ") : null;
+              }}
+              testId={`plano-trabajo-${t.id}`}
+              className="mx-auto h-auto max-h-[300px] w-full"
+            />
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function CampoV2({ etiqueta, children, className = "" }: { etiqueta: string; children: React.ReactNode; className?: string }) {
+  return (
+    <label className={`block ${className}`}>
+      <span className="mb-1.5 block text-sm font-medium text-slate-300">{etiqueta}</span>
+      {children}
+    </label>
+  );
+}
+
+const inputV2 = "w-full rounded-xl border border-white/10 bg-[#0b1224] px-3 py-2.5 text-[15px] text-slate-100 placeholder:text-slate-500 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/30";
+
 
 /** Gestor del catálogo de plantillas de trabajos OTF. */
 function PlantillasModal({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {

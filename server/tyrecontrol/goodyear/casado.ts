@@ -93,6 +93,18 @@ export function casarVehiculo(
         `es la unidad ${v.numero_unidad}`,
     };
   }
+  // Sin tipo de vehículo no hay ruedas que mirar: la rueda del aviso no se
+  // puede situar. Antes esto llegaba a la consulta de posiciones como
+  // `tipo_vehiculo_id = 'null'`, la base lo rechazaba por uuid inválido y el
+  // correo quedaba en `error`, sin leer, fallando igual en cada pasada.
+  // Apartado con su motivo queda a la vista para completar la ficha.
+  if (!v.tipo_vehiculo_id) {
+    return {
+      motivo:
+        `${v.matricula} no tiene tipo de vehículo en TyreControl: ` +
+        `no se sabe qué rueda es`,
+    };
+  }
   return v;
 }
 

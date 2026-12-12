@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ErrorNeumaticos, etiquetaOtf, limpiarNeumaticos, montajeOtfActivo, nombreCorto, planMontaje,
-  resumenPosiciones, textoNeumaticos,
+  resumenPosiciones, textoNeumaticos, codigosCambio, detalleNeumaticos,
 } from "./neumaticosTc.ts";
 
 const pos = (codigo: string, eje: number, lado: string, ie: string | null = null) => ({
@@ -78,5 +78,56 @@ describe("las dos llaves", () => {
     expect(montajeOtfActivo({ TYRE_CONTROL_WRITE_ENABLED: "true" })).toBe(false);
     expect(montajeOtfActivo({ TYRE_CONTROL_OTF_MOUNT_ENABLED: "true" })).toBe(false);
     expect(montajeOtfActivo({ TYRE_CONTROL_WRITE_ENABLED: "true", TYRE_CONTROL_OTF_MOUNT_ENABLED: "TRUE" })).toBe(true);
+  });
+});
+
+describe("intervenciones por rueda", () => {
+  it("un trabajo de antes (sin intervenciones): todas las marcadas son cambio", () => {
+    const n = limpiarNeumaticos(entrada());
+    expect(n.intervenciones).toBeUndefined();
+    expect(codigosCambio(n)).toEqual(["E2_IZQ_EXT", "E2_IZQ_INT", "E2_DER_INT", "E2_DER_EXT"]);
+  });
+
+  it("sin ningún cambio no pide medida ni neumático, y lo que llegue se ignora", () => {
+    const n = limpiarNeumaticos(entrada({
+      medida: "", seleccion: undefined,
+      intervenciones: [
+        { codigo: "E1_IZQ", tipo: "pinchazo", zona: "banda", lado: "interior", reparacion: "mecha" },
+        { codigo: "E2_DER_EXT", tipo: "presion", barDejada: 9 },
+      ],
+    }));
+    expect(n.seleccion).toEqual(["E1_IZQ", "E2_DER_EXT"]);
+    expect(n).toMatchObject({ medida: "", referenciaId: null, marca: null, modelo: null });
+    expect(textoNeumaticos(n)).toBe("");
+    expect(detalleNeumaticos(n)).toBe("");
+    expect(resumenPosiciones(n)).toBe("E1 IZQ: reparar pinchazo en la banda, interior · mecha\nE2 DER EXT: ajustar presión · dejada 9,0 bar");
+    expect(planMontaje(n, new Map(), "[OTF-1 T-1]")).toEqual([]);
+  });
+
+  it("con cambio y otras cosas: monta solo las que se cambian y el texto va rueda a rueda", () => {
+    const n = limpiarNeumaticos(entrada({
+      intervenciones: [
+        { codigo: "E2_IZQ_EXT", tipo: "cambio" },
+        { codigo: "E2_IZQ_EXT", tipo: "presion", barDejada: 9 },
+        { codigo: "E1_DER", tipo: "rayar", mmAntes: 6, mmDespues: 9 },
+      ],
+    }));
+    expect(planMontaje(n, new Map(), "x").map((p) => p.codigo)).toEqual(["E2_IZQ_EXT"]);
+    expect(textoNeumaticos(n)).toBe("1 × Continental Conti Hybrid HD3 315/70R22.5 (nuevo)");
+    expect(resumenPosiciones(n).split("\n")).toEqual([
+      "E1 DER: rayar · de 6 a 9 mm",
+      "E2 IZQ EXT: cambio · Continental Conti Hybrid HD3 315/70R22.5 (nuevo) · ajustar presión · dejada 9,0 bar",
+    ]);
+  });
+
+  it("con cambio, la medida sigue siendo obligatoria", () => {
+    expect(() => limpiarNeumaticos(entrada({ medida: "", intervenciones: [{ codigo: "E1_IZQ", tipo: "cambio" }] })))
+      .toThrow(ErrorNeumaticos);
+  });
+
+  it("lo incompatible vuelve como error del panel", () => {
+    expect(() => limpiarNeumaticos(entrada({
+      intervenciones: [{ codigo: "E1_IZQ", tipo: "cambio" }, { codigo: "E1_IZQ", tipo: "rayar" }],
+    }))).toThrow(ErrorNeumaticos);
   });
 });

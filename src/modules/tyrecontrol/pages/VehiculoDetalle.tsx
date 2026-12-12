@@ -29,6 +29,7 @@ import LecturaAparatoBloque from "../components/LecturaAparato";
 import KilometrajeMensual from "../components/KilometrajeMensual";
 import KmCabecera from "../components/KmCabecera";
 import PorDondeRueda from "../components/PorDondeRueda";
+import RalentiVehiculo from "../components/RalentiVehiculo";
 import { BloqueRendimientoVehiculo, DialogoSeguirRendimiento } from "../components/RendimientoNeumaticos";
 import { estadoSeguimientoRendimiento } from "../services/rendimiento";
 import PlanMantenimientoVehiculo from "../components/PlanMantenimiento";
@@ -540,6 +541,7 @@ export default function VehiculoDetalle() {
       {/* Km por tipo de vía (autopista, nacional, urbana…) de los vehículos
           marcados; la casilla está dentro. Ver porDondeRueda en el servidor. */}
       <PorDondeRueda vehiculoId={v.id} matricula={v.matricula} />
+      {!esCliente && <RalentiVehiculo vehiculoId={v.id} />}
 
       {dialogoRend && (
         <DialogoSeguirRendimiento

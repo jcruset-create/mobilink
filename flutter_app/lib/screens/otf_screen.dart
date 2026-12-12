@@ -5,6 +5,7 @@ import 'package:signature/signature.dart';
 import 'package:path_provider/path_provider.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/observaciones_trabajo.dart';
 import '../widgets/plate_badge.dart';
 import '../services/camara.dart';
 import '../services/mensajes_oficina.dart';
@@ -490,6 +491,7 @@ class _OtfDetailScreenState extends State<OtfDetailScreen> {
             Expanded(child: Text(t['posicionesTexto'].toString(),
                 style: const TextStyle(color: Color(0xFFFFD2B0), fontSize: 13, fontWeight: FontWeight.w800))),
           ])),
+        ObservacionesTrabajo(texto: t['observaciones'], tamano: 18),
         if (_duracion(t) != null)
           Padding(padding: const EdgeInsets.only(top: 6), child: Text('⏱ ${_duracion(t)}',
               style: const TextStyle(color: AppColors.textSecondary, fontSize: 13))),

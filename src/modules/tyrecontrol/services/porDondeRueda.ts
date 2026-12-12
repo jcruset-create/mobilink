@@ -61,6 +61,8 @@ export interface VehiculoFlotaVias {
   vehiculoId: string;
   matricula?: string | null;
   numero_unidad?: string | null;
+  /** Para los litros por hora al ralentí de su tipo. */
+  tipoVehiculoId?: string | null;
   activo: boolean;
   dias: number;
   km: number;
@@ -116,8 +118,51 @@ export interface PatronUso {
   carreteras: { ref: string; tipo: TipoVia; km: number }[];
 }
 
+/** Ajustes del gasto en ralentí de la empresa (tc_ralenti_config). */
+export interface RalentiConfig {
+  precioLitro: number;
+  litrosHoraDefecto: number;
+  /** tipo_vehiculo_id → L/h. */
+  litrosHoraTipo: Record<string, number>;
+  tamanoTanda: number;
+  tandasPausadas: boolean;
+}
+/** Un vehículo que espera su tanda para entrar en «Por dónde ruedan». */
+export interface ColaRalenti { vehiculoId: string; tanda: number; entraEl: string; matricula: string | null; numero_unidad: string | null }
+export interface EstadoTandasRalenti {
+  config: RalentiConfig;
+  tipos: { id: string; nombre: string; vehiculos: number }[];
+  marcadosEnPorDonde: number;
+  tandas: { tanda: number; entraEl: string; vehiculos: number; marcados: number }[];
+  puedeAdministrar?: boolean;
+}
+
+export const estadoTandasRalenti = (empresaId: string) =>
+  pedir<EstadoTandasRalenti>(`/ralenti/tandas?${new URLSearchParams({ empresaId })}`);
+export const planificarTandasRalenti = (empresaId: string) =>
+  pedir<EstadoTandasRalenti & { nuevos: number }>("/ralenti/tandas/planificar", { method: "POST", body: JSON.stringify({ empresaId }) });
+export const guardarConfigRalenti = (empresaId: string, cambios: Partial<RalentiConfig>) =>
+  pedir<EstadoTandasRalenti>("/ralenti/config", { method: "POST", body: JSON.stringify({ empresaId, ...cambios }) });
+
+export interface RalentiVehiculo {
+  litrosHora: number; precioLitro: number; marcado: boolean;
+  tanda: { tanda: number; entraEl: string; marcado: boolean } | null;
+  ralenti: (Omit<RalentiPeriodo, "tramos"> & { litros: number; euros: number }) | null;
+}
+export const ralentiVehiculo = (vehiculoId: string, p: { desde: string; hasta: string }) =>
+  pedir<RalentiVehiculo>(`/vehiculo/${encodeURIComponent(vehiculoId)}/ralenti?${new URLSearchParams(p)}`);
+
+/** Litros por hora al ralentí de un vehículo: los de su tipo, o los de por defecto. */
+export const litrosHoraDe = (tipoId: string | null | undefined, c: RalentiConfig) => {
+  const v = tipoId ? Number(c.litrosHoraTipo[tipoId]) : NaN;
+  return Number.isFinite(v) && v > 0 ? v : c.litrosHoraDefecto;
+};
+
 export const porDondeRuedanFlota = (p: { empresaId?: string; desde: string; hasta: string }) =>
-  pedir<{ empresaId: string; desde: string; hasta: string; litrosHoraRalenti?: number; patron?: PatronUso; vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias }>(
+  pedir<{
+    empresaId: string; desde: string; hasta: string; litrosHoraRalenti?: number; patron?: PatronUso;
+    vehiculos: VehiculoFlotaVias[]; trabajo?: TrabajoVias; ralentiConfig?: RalentiConfig; colaRalenti?: ColaRalenti[];
+  }>(
     `/flota?${new URLSearchParams({ ...(p.empresaId ? { empresaId: p.empresaId } : {}), desde: p.desde, hasta: p.hasta })}`,
   );
 

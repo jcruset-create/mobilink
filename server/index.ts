@@ -11,6 +11,7 @@ import fs from "fs";
 import crypto from "crypto";
 import multer from "multer";
 import PDFDocument from "pdfkit";
+import { adelgazarTrack, dibujarMovimientos, lugarConocido, movimientosDeViajes, type LugarConocido } from "./webfleet/movimientos.ts";
 import sharp from "sharp";
 import nodemailer from "nodemailer";
 import { fileURLToPath } from "url";
@@ -52,7 +53,7 @@ import {
   textoMaterial,
 } from "./otf/mejoras.ts";
 import {
-  ErrorNeumaticos, limpiarNeumaticos, resumenPosiciones, textoNeumaticos, type NeumaticosTrabajo,
+  codigosCambio, detalleNeumaticos, ErrorNeumaticos, limpiarNeumaticos, resumenPosiciones, textoNeumaticos, type NeumaticosTrabajo,
 } from "./otf/neumaticosTc.ts";
 import { catalogoTc, montarTrabajoEnTc, planoTc, vehiculoParaOtf } from "./otf/neumaticosTcServicio.ts";
 import { alcanceDePanel, clienteDeOtf, resolverEnContexto } from "./tyrecontrol/contextoVehiculo.ts";
@@ -1934,29 +1935,6 @@ async function getWebfleetTracks(objectno: string, fromMs: number, toMs: number)
 }
 
 // Paradas = huecos entre el fin de un viaje y el inicio del siguiente (umbral en segundos)
-type VehicleStop = { n: number; lat: number; lng: number; place: string; arrival: number; departure: number; durationSec: number };
-function computeStops(trips: WebfleetTrip[], minSec: number): VehicleStop[] {
-  const stops: VehicleStop[] = [];
-  let n = 0;
-  for (let i = 0; i < trips.length - 1; i++) {
-    const endMs = new Date(trips[i].end_time).getTime();
-    const nextStartMs = new Date(trips[i + 1].start_time).getTime();
-    const gap = Math.round((nextStartMs - endMs) / 1000);
-    if (gap >= minSec) {
-      n++;
-      stops.push({
-        n,
-        lat: Number(trips[i].end_latitude) / 1_000_000,
-        lng: Number(trips[i].end_longitude) / 1_000_000,
-        place: trips[i].end_postext || "Parada",
-        arrival: endMs,
-        departure: nextStartMs,
-        durationSec: gap,
-      });
-    }
-  }
-  return stops;
-}
 
 function fmtDuration(sec: number): string {
   const m = Math.round(sec / 60);
@@ -12263,6 +12241,31 @@ app.get(
   }
 );
 
+// ── Recorrido de una furgoneta en un periodo: lo comparten el PDF y el mapa ──
+async function recorridoFurgoneta(objectno: string, fromMs: number, toMs: number, minStopSec: number) {
+  const [trips, track] = await Promise.all([
+    getWebfleetTrips(objectno, fromMs, toMs),
+    getWebfleetTracks(objectno, fromMs, toMs).catch(() => [] as { lat: number; lng: number }[]),
+  ]);
+  // Los lugares conocidos (taller, base, clientes) dan nombre a salidas y llegadas.
+  const lugares = await db
+    .query(`SELECT nombre, lat, lng FROM roadside_known_places WHERE active = true`)
+    .then((r) => r.rows.map((l: any) => ({ nombre: String(l.nombre), lat: Number(l.lat), lng: Number(l.lng) })))
+    .catch(() => [] as LugarConocido[]);
+  const movs = movimientosDeViajes(trips, { minParadaSec: minStopSec, lugares });
+  const velMax = trips.reduce((m, t) => Math.max(m, Number(t.max_speed) || 0), 0);
+  const resumen = {
+    km: trips.reduce((s, t) => s + (t.distance || 0), 0) / 1000,
+    conduccionSec: trips.reduce((s, t) => s + (t.duration || 0), 0),
+    paradoSec: movs.reduce((s, m) => s + (m.paradoSec ?? 0), 0),
+    primeraSalidaMs: trips.length ? new Date(trips[0].start_time).getTime() : null,
+    ultimaLlegadaMs: trips.length ? new Date(trips[trips.length - 1].end_time).getTime() : null,
+    velMaxKmh: velMax > 0 ? velMax : null,
+    conductor: trips.find((t) => t.drivername)?.drivername || null,
+  };
+  return { trips, track, lugares, movs, resumen };
+}
+
 // ── Informe de seguimiento de furgoneta (recorrido + paradas, estilo Webfleet) ──
 async function buildVehicleTrackingPdfBuffer(
   objectno: string,
@@ -12275,19 +12278,9 @@ async function buildVehicleTrackingPdfBuffer(
   } = {}
 ): Promise<Buffer> {
   const minStopSec = opts.minStopSec ?? 180;
-
-  const [trips, track] = await Promise.all([
-    getWebfleetTrips(objectno, fromMs, toMs),
-    getWebfleetTracks(objectno, fromMs, toMs).catch(() => [] as { lat: number; lng: number }[]),
-  ]);
-  const stops = computeStops(trips, minStopSec);
-
-  const totalKm = trips.reduce((s, t) => s + (t.distance || 0), 0) / 1000;
-  const driveSec = trips.reduce((s, t) => s + (t.duration || 0), 0);
-  const stoppedSec = stops.reduce((s, st) => s + st.durationSec, 0);
-  const driver = trips.find((t) => t.drivername)?.drivername || "-";
-  const firstStart = trips.length ? new Date(trips[0].start_time).getTime() : null;
-  const lastEnd = trips.length ? new Date(trips[trips.length - 1].end_time).getTime() : null;
+  const { trips, track, movs, resumen } = await recorridoFurgoneta(objectno, fromMs, toMs, minStopSec);
+  const { km: totalKm, conduccionSec: driveSec, paradoSec: stoppedSec, primeraSalidaMs: firstStart, ultimaLlegadaMs: lastEnd } = resumen;
+  const driver = resumen.conductor || "-";
 
   const doc = new PDFDocument({ margin: 40, size: "A4" });
   const chunks: Buffer[] = [];
@@ -12304,7 +12297,7 @@ async function buildVehicleTrackingPdfBuffer(
   doc.fillColor("#000000").moveDown(0.8);
 
   function row(label: string, value: string) {
-    doc.fontSize(10).font("Helvetica-Bold").text(label, { continued: true, width: 180 });
+    doc.fontSize(10).font("Helvetica-Bold").text(`${label} `, { continued: true, width: 180 });
     doc.font("Helvetica").text(value);
   }
 
@@ -12314,7 +12307,7 @@ async function buildVehicleTrackingPdfBuffer(
   row("Km recorridos:", `${totalKm.toFixed(1)} km`);
   row("Tiempo en marcha:", fmtDuration(driveSec));
   row("Tiempo parado total:", fmtDuration(stoppedSec));
-  row("Nº de paradas:", String(stops.length));
+  row("Nº de movimientos:", String(movs.length));
   row("Primera salida:", firstStart ? formatDateEs(firstStart) : "-");
   row("Última llegada:", lastEnd ? formatDateEs(lastEnd) : "-");
   if (opts.fases?.length) {
@@ -12324,51 +12317,70 @@ async function buildVehicleTrackingPdfBuffer(
     for (const f of opts.fases) row(`${f.etiqueta}:`, f.ms ? formatDateEs(f.ms) : "-");
   }
 
-  if (track.length > 0 || stops.length > 0) {
+  // En el mapa, el número de cada movimiento en su lugar de llegada.
+  const marcas = movs.map((m) => ({ n: m.n, lat: m.llegadaLat, lng: m.llegadaLng }));
+  if (track.length > 0 || marcas.length > 0) {
     doc.moveDown(0.8);
     doc.fontSize(13).font("Helvetica-Bold").text("Recorrido");
     doc.moveDown(0.3);
     try {
-      const mapBuf = await buildTrackMapImage(track, stops);
+      const mapBuf = await buildTrackMapImage(track, marcas);
       // Sin "align": pdfkit solo admite center/right y la izquierda ya es el
       // valor por defecto, así que la opción anterior no hacía nada.
       if (mapBuf) doc.image(mapBuf, { fit: [480, 380] as [number, number] });
     } catch { /* sin mapa */ }
   }
 
-  doc.moveDown(0.8);
-  doc.fontSize(13).font("Helvetica-Bold").text("Paradas");
-  doc.moveDown(0.3);
-  if (stops.length === 0) {
-    doc.fontSize(10).font("Helvetica").text("Sin paradas registradas en el periodo.");
-  } else {
-    for (const s of stops) {
-      doc.fontSize(10).font("Helvetica-Bold").text(`${s.n}. ${s.place}`);
-      doc.fontSize(9).font("Helvetica").text(
-        `   Llegada: ${formatDateEs(s.arrival)}  ·  Salida: ${formatDateEs(s.departure)}  ·  Parado: ${fmtDuration(s.durationSec)}`
-      );
-      doc.moveDown(0.2);
-    }
-  }
-
-  doc.moveDown(0.6);
-  doc.fontSize(13).font("Helvetica-Bold").text("Trayectos");
-  doc.moveDown(0.3);
-  if (trips.length === 0) {
-    doc.fontSize(10).font("Helvetica").text("Sin trayectos en el periodo.");
-  } else {
-    for (const t of trips) {
-      doc.fontSize(9).font("Helvetica").text(
-        `${formatDateEs(new Date(t.start_time).getTime())} → ${formatDateEs(new Date(t.end_time).getTime())}  ·  ` +
-        `${((t.distance || 0) / 1000).toFixed(1)} km  ·  ${fmtDuration(t.duration || 0)}  ·  ` +
-        `máx ${t.max_speed ?? "-"} km/h  ·  ${t.end_postext || ""}`
-      );
-    }
-  }
+  // Una fila por movimiento: salida, viaje, llegada y tiempo parado.
+  doc.addPage();
+  doc.fontSize(13).font("Helvetica-Bold").fillColor("#000000").text("Movimientos", doc.page.margins.left, doc.y);
+  doc.fontSize(8).font("Helvetica").fillColor("#64748b").text(
+    `Hora y lugar de salida, tiempo de viaje y km, hora y lugar de llegada, y tiempo parado allí hasta la salida siguiente. ` +
+    `Las paradas de menos de ${Math.round(minStopSec / 60)} min no cortan el movimiento: se indican como «paradas cortas».`
+  );
+  doc.fillColor("#000000").moveDown(0.5);
+  dibujarMovimientos(doc, movs);
 
   doc.end();
   return finished;
 }
+
+// El mismo recorrido en datos, para el mapa interactivo (RecorridoFurgonetaPage).
+app.get("/api/webfleet/vehicle/:objectno/recorrido", requireAdminRole, async (req, res) => {
+  try {
+    const objectno = String(req.params.objectno);
+    const from = Number(req.query.from);
+    const to = Number(req.query.to);
+    const minStop = req.query.minStop ? Number(req.query.minStop) : 180;
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 7 * 86_400_000) {
+      return res.status(400).json({ error: "Parámetros from/to (ms) requeridos, como mucho 7 días" });
+    }
+    if (!Number.isFinite(minStop) || minStop < 0 || minStop > 7200) {
+      return res.status(400).json({ error: "minStop fuera de rango" });
+    }
+    const vp = await db.query(
+      `SELECT plate, name FROM roadside_vehicles WHERE "webfleetVehicleId" = $1 LIMIT 1`, [objectno]);
+    const { track, lugares, movs, resumen } = await recorridoFurgoneta(objectno, from, to, minStop);
+    res.json({
+      objectno,
+      matricula: vp.rows[0]?.plate ?? null,
+      nombre: vp.rows[0]?.name ?? null,
+      desdeMs: from,
+      hastaMs: to,
+      minParadaSec: minStop,
+      resumen: { ...resumen, movimientos: movs.length },
+      movimientos: movs.map((m) => ({
+        ...m,
+        salidaConocida: lugarConocido(m.salidaLat, m.salidaLng, lugares) !== null,
+        llegadaConocida: lugarConocido(m.llegadaLat, m.llegadaLng, lugares) !== null,
+      })),
+      track: adelgazarTrack(track, 4000).map((p) => [p.lat, p.lng]),
+    });
+  } catch (error: any) {
+    console.error("GET recorrido (vehicle) error:", error?.message || error);
+    if (!res.headersSent) res.status(502).json({ error: "No se ha podido leer el recorrido de Webfleet" });
+  }
+});
 
 // Por furgoneta + rango de fechas
 app.get("/api/webfleet/vehicle/:objectno/tracking-report.pdf", requireAdminRole, async (req, res) => {
@@ -12476,7 +12488,7 @@ async function buildTabletTrackingPdfBuffer(
   doc.fillColor("#000000").moveDown(0.8);
 
   function row(label: string, value: string) {
-    doc.fontSize(10).font("Helvetica-Bold").text(label, { continued: true, width: 180 });
+    doc.fontSize(10).font("Helvetica-Bold").text(`${label} `, { continued: true, width: 180 });
     doc.font("Helvetica").text(value);
   }
 
@@ -20281,7 +20293,7 @@ function normalizeOtfTrabajo(row: any) {
     // Cambio de neumáticos: el plano con las ruedas marcadas, el neumático y
     // si se registró en TyreControl. Los textos van hechos para la tablet.
     neumaticos: row.neumaticos ?? null,
-    neumaticosTexto: row.neumaticos ? textoNeumaticos(row.neumaticos as NeumaticosTrabajo) : null,
+    neumaticosTexto: row.neumaticos ? textoNeumaticos(row.neumaticos as NeumaticosTrabajo) || null : null,
     posicionesTexto: row.neumaticos ? resumenPosiciones(row.neumaticos as NeumaticosTrabajo) : null,
     tcMontaje: row.tcMontaje ?? null,
     createdAtMs: Number(row.createdAtMs ?? Date.now()),
@@ -21108,7 +21120,7 @@ app.post("/api/otf/:id/trabajos", requireSupervisorRole, async (req, res) => {
         throw e;
       }
     }
-    const detalle = (String(b.detalleManual ?? "").trim() || (neumaticos ? textoNeumaticos(neumaticos) : "")) || null;
+    const detalle = (String(b.detalleManual ?? "").trim() || (neumaticos ? detalleNeumaticos(neumaticos) : "")) || null;
     const trabajo = combineTrabajo(b.trabajoPlantilla, detalle);
     const now = Date.now();
     const r = await db.query(
@@ -21124,12 +21136,13 @@ app.post("/api/otf/:id/trabajos", requireSupervisorRole, async (req, res) => {
       await db.query(`UPDATE otf_trabajos SET "paisMatricula" = $2 WHERE id = $1`, [r.rows[0].id, r.rows[0].paisMatricula]);
     }
     // El neumático también es material del trabajo: sale en el informe y en el presupuesto.
-    if (neumaticos) {
+    // Solo las ruedas que se cambian: un pinchazo o un rayado no gastan neumático.
+    if (neumaticos && codigosCambio(neumaticos).length > 0) {
       await db.query(
         `INSERT INTO otf_trabajo_material ("trabajoId","otfId",tipo,descripcion,marca,estado,cantidad,"creadoPor","createdAtMs")
          VALUES ($1,$2,'neumatico',$3,$4,$5,$6,'oficina',$7)`,
         [r.rows[0].id, otfId, neumaticos.medida, [neumaticos.marca, neumaticos.modelo].filter(Boolean).join(" ") || null,
-         neumaticos.condicion, neumaticos.seleccion.length, now],
+         neumaticos.condicion, codigosCambio(neumaticos).length, now],
       );
     }
     res.json(normalizeOtfTrabajo(r.rows[0]));
@@ -21170,7 +21183,7 @@ app.put("/api/otf/trabajos/:tid", requireSupervisorRole, async (req, res) => {
     }
     const plantilla = b.trabajoPlantilla !== undefined ? (String(b.trabajoPlantilla ?? "").trim() || null) : previo.trabajoPlantilla;
     const detalle = tocaTexto
-      ? (String(b.detalleManual ?? "").trim() || (neumaticos ? textoNeumaticos(neumaticos) : "")) || null
+      ? (String(b.detalleManual ?? "").trim() || (neumaticos ? detalleNeumaticos(neumaticos) : "")) || null
       : previo.detalleManual;
     const trabajo = tocaTexto ? combineTrabajo(plantilla, detalle) : previo.trabajo;
     const ahora = Date.now();
@@ -21191,12 +21204,12 @@ app.put("/api/otf/trabajos/:tid", requireSupervisorRole, async (req, res) => {
     // El neumático que puso la oficina como material sigue al trabajo.
     if (b.neumaticos !== undefined) {
       await db.query(`DELETE FROM otf_trabajo_material WHERE "trabajoId" = $1 AND "creadoPor" = 'oficina' AND tipo = 'neumatico'`, [tid]);
-      if (neumaticos) {
+      if (neumaticos && codigosCambio(neumaticos).length > 0) {
         await db.query(
           `INSERT INTO otf_trabajo_material ("trabajoId","otfId",tipo,descripcion,marca,estado,cantidad,"creadoPor","createdAtMs")
            VALUES ($1,$2,'neumatico',$3,$4,$5,$6,'oficina',$7)`,
           [tid, previo.otfId, neumaticos.medida, [neumaticos.marca, neumaticos.modelo].filter(Boolean).join(" ") || null,
-           neumaticos.condicion, neumaticos.seleccion.length, ahora],
+           neumaticos.condicion, codigosCambio(neumaticos).length, ahora],
         );
       }
     }

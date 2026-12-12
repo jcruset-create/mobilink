@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sea_tarragona_operario/widgets/plano_ruedas.dart';
 import 'package:sea_tarragona_operario/screens/otf_trabajo_screens.dart';
 import 'package:sea_tarragona_operario/services/api_service.dart';
 
@@ -169,5 +170,46 @@ void main() {
     expect(find.text('E1 DER'), findsOneWidget);
     expect(find.text('Eje 2: izq. ext., izq. int.'), findsOneWidget);
     expect(find.text('2 × Continental HD3 315/70R22.5 (nuevo)'), findsOneWidget);
+  });
+
+  testWidgets('pinchazo: título del plano y observaciones grandes antes de empezar', (tester) async {
+    await pantallaAlta(tester);
+    await tester.pumpWidget(MaterialApp(
+      home: OtfInicioTrabajoScreen(
+        api: api,
+        trabajo: {
+          ..._trabajo(),
+          'trabajo': 'Intervención en ruedas',
+          'observaciones': 'plaza 412',
+          'posicionesTexto': 'E1 IZQ: reparar pinchazo',
+          'neumaticos': {
+            'imagenUrl': null,
+            'seleccion': ['E1_IZQ'],
+            'intervenciones': [
+              {'codigo': 'E1_IZQ', 'tipo': 'pinchazo'},
+            ],
+            'posiciones': [
+              {'id': 'a', 'codigo': 'E1_IZQ', 'eje': 1, 'lado': 'izq', 'x': 7, 'y': 10, 'w': 14, 'h': 14},
+              {'id': 'b', 'codigo': 'E1_DER', 'eje': 1, 'lado': 'der', 'x': 79, 'y': 10, 'w': 14, 'h': 14},
+            ],
+          },
+        },
+        numero: 1,
+        total: 1,
+      ),
+    ));
+    expect(find.text('Ruedas: qué hacer en cada una'), findsOneWidget);
+    expect(find.text('Ruedas a cambiar'), findsNothing);
+    expect(find.text('OBSERVACIONES'), findsOneWidget);
+    final obs = tester.widget<Text>(find.byKey(const ValueKey('observaciones-trabajo')));
+    expect(obs.data, 'plaza 412');
+    expect(obs.style!.fontSize, 24);
+  });
+
+  test('título del plano según lo que se hace', () {
+    expect(tituloPlanoRuedas({'seleccion': ['E1_IZQ']}), 'Ruedas a cambiar');
+    expect(tituloPlanoRuedas({'intervenciones': [{'codigo': 'E1_IZQ', 'tipo': 'cambio'}]}), 'Ruedas a cambiar');
+    expect(tituloPlanoRuedas({'intervenciones': [{'codigo': 'E1_IZQ', 'tipo': 'cambio'}, {'codigo': 'E1_DER', 'tipo': 'presion'}]}),
+        'Ruedas: qué hacer en cada una');
   });
 }

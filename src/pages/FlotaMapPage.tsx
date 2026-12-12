@@ -1,6 +1,7 @@
 import { apiFetch } from "../modules/apiFetch";
 import { abrirPdfConSesion } from "../modules/pdfConSesion";
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -133,6 +134,15 @@ export default function FlotaMapPage() {
   const [error, setError] = useState<string | null>(null);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
   const [reportDate, setReportDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+
+  // «11/12» para las tarjetas: qué día abre el informe.
+  const fechaInforme = reportDate.slice(8, 10) + "/" + reportDate.slice(5, 7);
+
+  const navigate = useNavigate();
+  // El recorrido del día en un mapa interactivo; el PDF se abre desde allí.
+  function openRecorrido(objectno: string) {
+    navigate(`/flota/recorrido/${encodeURIComponent(objectno)}?fecha=${reportDate}`);
+  }
 
   function openTrackingReport(objectno: string) {
     const day = new Date(`${reportDate}T00:00:00`);
@@ -340,14 +350,20 @@ export default function FlotaMapPage() {
                         {new Date(v.timestamp).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })}
                       </div>
                     )}
-                    {v.esPropio !== false && (
+                    {v.esPropio !== false && (<>
                       <button
-                        onClick={() => openTrackingReport(v.objectno)}
+                        onClick={() => openRecorrido(v.objectno)}
                         className="mt-2 w-full rounded bg-blue-600 px-2 py-1 text-xs font-bold text-white hover:bg-blue-700"
                       >
-                        🛰️ Informe seguimiento (día)
+                        🗺 Recorrido del día
                       </button>
-                    )}
+                      <button
+                        onClick={() => openTrackingReport(v.objectno)}
+                        className="mt-1 w-full rounded bg-slate-200 px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-300"
+                      >
+                        📄 Informe PDF
+                      </button>
+                    </>)}
                   </div>
                 </Popup>
               </Marker>
@@ -362,23 +378,46 @@ export default function FlotaMapPage() {
           {verTablets && tablets.map(t => {
             const activa = Date.now() - t.atMs <= TABLET_SIN_SENAL_MS;
             return (
-              <div key={`tablet-${t.techName}`} className="flex-shrink-0 rounded-lg px-3 py-1.5 text-center border bg-[#123c3a] border-[#0f766e]">
+              <button
+                type="button"
+                key={`tablet-${t.techName}`}
+                disabled={!t.esPropio}
+                onClick={() => openTabletReport(t.techName)}
+                title={t.esPropio ? `Recorrido de la tablet de ${t.techName} el ${fechaInforme}` : "Tablet de otro taller"}
+                data-testid={`tarjeta-tablet-${t.techName}`}
+                className="flex-shrink-0 rounded-lg px-3 py-1.5 text-center border bg-[#123c3a] border-[#0f766e] enabled:hover:border-teal-300 enabled:cursor-pointer disabled:opacity-80"
+              >
                 <div className="text-xs font-black text-teal-200">📱 {t.techName}</div>
                 <div className={`text-[10px] font-bold ${activa ? "text-emerald-400" : "text-red-400"}`}>
                   {activa ? "Enviando" : "Sin señal"} · {haceCuanto(t.atMs)}
                 </div>
-              </div>
+                {t.esPropio && <div className="text-[10px] font-bold text-teal-300">📄 Recorrido {fechaInforme}</div>}
+              </button>
             );
           })}
           {verFurgonetas && vehicles.map(v => (
-            <div key={v.objectno} className={`flex-shrink-0 rounded-lg px-3 py-1.5 text-center border ${v.esPropio === false ? "bg-[#22262c] border-[#3a3f46] opacity-80" : "bg-[#1e3a5f] border-[#2d4a6a]"}`}>
+            // Toda la tarjeta abre el informe del día: en el mapa los iconos de
+            // las furgonetas aparcadas juntas se tapan y no se pueden pulsar.
+            <button
+              type="button"
+              key={v.objectno}
+              disabled={v.esPropio === false}
+              onClick={() => openRecorrido(v.objectno)}
+              title={v.esPropio === false ? "Furgoneta de otro taller" : `Recorrido de ${v.plate ?? v.objectname} el ${fechaInforme}`}
+              data-testid={`tarjeta-furgoneta-${v.objectno}`}
+              className={`flex-shrink-0 rounded-lg px-3 py-1.5 text-center border ${v.esPropio === false ? "bg-[#22262c] border-[#3a3f46] opacity-80" : "bg-[#1e3a5f] border-[#2d4a6a] hover:border-[#f0c040] cursor-pointer"}`}
+            >
               <div className={`text-xs font-black ${v.esPropio === false ? "text-slate-300" : "text-[#f0c040]"}`}>{v.plate ?? v.objectname}</div>
+              {v.plate && v.objectname && v.objectname !== v.plate && (
+                <div className="text-[10px] text-slate-400">{v.objectname}</div>
+              )}
               <div className={`text-[10px] font-bold ${v.estado === "trabajando" ? "text-amber-400" : "text-emerald-400"}`}>
                 {v.estado === "trabajando" ? "Trabajando" : "En taller"}
                 {v.techName ? ` · ${v.techName}` : ""}
               </div>
               {v.tallerNombre && <div className="text-[10px] text-slate-500">{v.tallerNombre}</div>}
-            </div>
+              {v.esPropio !== false && <div className="text-[10px] font-bold text-sky-300">🗺 Recorrido {fechaInforme}</div>}
+            </button>
           ))}
         </div>
       )}
