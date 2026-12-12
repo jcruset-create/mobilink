@@ -200,7 +200,10 @@ export function textoNeumaticos(n: Pick<NeumaticosTrabajo, "seleccion" | "marca"
  */
 export function detalleNeumaticos(n: NeumaticosTrabajo): string {
   if (!n.intervenciones?.length || n.intervenciones.every((i) => i.tipo === "cambio")) return textoNeumaticos(n);
-  return resumenPosiciones(n).split("\n").join(" · ");
+  // Con pinchazos, presión, etc. el título se queda en «Intervención en ruedas»:
+  // lo de cada rueda ya va en posicionesTexto, debajo del plano. Repetirlo en
+  // el título lo sacaba dos veces en la tablet.
+  return "";
 }
 
 /**

@@ -99,7 +99,8 @@ describe("intervenciones por rueda", () => {
     expect(n.seleccion).toEqual(["E1_IZQ", "E2_DER_EXT"]);
     expect(n).toMatchObject({ medida: "", referenciaId: null, marca: null, modelo: null });
     expect(textoNeumaticos(n)).toBe("");
-    expect(detalleNeumaticos(n)).toBe("E1 IZQ: reparar pinchazo en la banda, interior · mecha · E2 DER EXT: ajustar presión · dejada 9,0 bar");
+    expect(detalleNeumaticos(n)).toBe("");
+    expect(resumenPosiciones(n)).toBe("E1 IZQ: reparar pinchazo en la banda, interior · mecha\nE2 DER EXT: ajustar presión · dejada 9,0 bar");
     expect(planMontaje(n, new Map(), "[OTF-1 T-1]")).toEqual([]);
   });
 
