@@ -115,6 +115,23 @@ export default function TalleresPage() {
     } finally { setBusy(null); }
   }
 
+  /*
+   * Teléfono profesional del taller. Hasta ahora solo se podía poner al crear el
+   * taller. Lo usa el botón «Llamar» del seguimiento público (PR #868) cuando se
+   * despliegue; hoy no lo lee ninguna otra pantalla. Vacío = sin teléfono.
+   */
+  async function guardarTelefono(t: Taller, telefono: string) {
+    setBusy(`tel${t.id}`);
+    try {
+      await apiFetch(`${API_BASE}/api/assist-talleres/${t.id}`, {
+        method: "PATCH",
+        headers: getAdminHeaders({ "Content-Type": "application/json" }) as HeadersInit,
+        body: JSON.stringify({ telefono: telefono.trim() || null }),
+      });
+      await load();
+    } finally { setBusy(null); }
+  }
+
   async function cambiarEmpresa(t: Taller, licenseId: string) {
     setBusy(`e${t.id}`);
     try {
@@ -281,6 +298,31 @@ export default function TalleresPage() {
                       {t.nTecnicos} técnicos · {t.nUnidades} unidades
                       {t.direccion ? ` · ${t.direccion}` : ""}
                     </div>
+                    <form
+                      className="mt-1.5 flex items-center gap-1.5"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const v = new FormData(e.currentTarget).get("telefono");
+                        void guardarTelefono(t, String(v ?? ""));
+                      }}
+                    >
+                      <input
+                        name="telefono"
+                        key={`${t.id}-${t.telefono ?? ""}`}
+                        defaultValue={t.telefono ?? ""}
+                        placeholder="Teléfono profesional del taller"
+                        aria-label={`Teléfono del taller ${t.nombre}`}
+                        inputMode="tel"
+                        className="w-52 rounded-md border border-slate-600 bg-slate-900 px-2 py-1 text-xs placeholder:text-slate-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy === `tel${t.id}`}
+                        className="rounded-md border border-slate-600 px-2 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                      >
+                        Guardar teléfono
+                      </button>
+                    </form>
                   </div>
                   <button
                     onClick={() => void toggleActivo(t)}
