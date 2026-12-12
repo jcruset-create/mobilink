@@ -7,6 +7,7 @@ import '../services/api_service.dart';
 import '../services/camara.dart';
 import '../theme/app_theme.dart';
 import '../widgets/contacto_base.dart';
+import '../widgets/observaciones_trabajo.dart';
 import '../widgets/plano_ruedas.dart';
 import '../widgets/plate_badge.dart';
 
@@ -875,12 +876,7 @@ class _CabeceraTrabajo extends StatelessWidget {
           const SizedBox(height: 6),
           Text(trabajo['trabajo']?.toString() ?? '',
               style: const TextStyle(color: AppColors.textPrimary, fontSize: 15)),
-          if ((trabajo['observaciones']?.toString() ?? '').trim().isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text('📌 ${trabajo['observaciones']}',
-                  style: const TextStyle(color: AppColors.warning, fontSize: 13, fontWeight: FontWeight.w700)),
-            ),
+          ObservacionesTrabajo(texto: trabajo['observaciones']),
         ],
       ),
     );

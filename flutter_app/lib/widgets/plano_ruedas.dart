@@ -39,6 +39,14 @@ String etiquetaPosicion(Map<String, dynamic> p) {
   return 'E$eje $lado$sufijo';
 }
 
+/// «Ruedas a cambiar» solo si todo son cambios. Con pinchazos, presión,
+/// rayado… el plano dice qué se hace en cada una.
+String tituloPlanoRuedas(Map<String, dynamic> neumaticos) {
+  final iv = neumaticos['intervenciones'];
+  final soloCambios = iv is! List || iv.isEmpty || iv.every((i) => i is Map && i['tipo'] == 'cambio');
+  return soloCambios ? 'Ruedas a cambiar' : 'Ruedas: qué hacer en cada una';
+}
+
 class PlanoRuedas extends StatefulWidget {
   /// El campo `neumaticos` de un trabajo de OTF.
   final Map<String, dynamic> neumaticos;
@@ -194,10 +202,10 @@ class RuedasACambiar extends StatelessWidget {
         border: Border.all(color: AppColors.warning.withValues(alpha: 0.6)),
       ),
       child: Column(children: [
-        const Align(
+        Align(
           alignment: Alignment.centerLeft,
-          child: Text('Ruedas a cambiar',
-              style: TextStyle(color: AppColors.textPrimary, fontSize: 16, fontWeight: FontWeight.w900)),
+          child: Text(tituloPlanoRuedas(Map<String, dynamic>.from(n)),
+              style: const TextStyle(color: AppColors.textPrimary, fontSize: 16, fontWeight: FontWeight.w900)),
         ),
         const SizedBox(height: 10),
         PlanoRuedas(neumaticos: Map<String, dynamic>.from(n)),
