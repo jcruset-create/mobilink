@@ -43,6 +43,7 @@ import {
 } from "../../domain/meses.ts";
 import {
   listMonthlyMileageAtrasados,
+  mapFinalOdometersOfMonth,
   listVehicleMappings,
   listVehiclesWithClosedMonth,
   nextCorrelationId,
@@ -54,12 +55,15 @@ import { ErrorRitmo, limitadorDe, ritmoDeConfig } from "../../infrastructure/rit
 import { resolveTelematicsConnectors } from "../../connectors/ConnectorRegistry.ts";
 import { pedirPorPartes } from "../../domain/partesDelMes.ts";
 import { elegirAtrasados, rangoAtrasados } from "../../domain/mesesAtrasados.ts";
+import { kmPorOdometro } from "../../domain/kmPorOdometro.ts";
 
 export const FUENTE = "summarytrips";
 /** Mes cerrado pedido por partes porque el mes entero fallaba. Ver `partesDelMes.ts`. */
 export const FUENTE_PARTES = "summarytrips_partes";
 /** Igual, y con días que fallan solos rellenados con el odómetro de los vecinos. */
 export const FUENTE_PARTES_ODOMETRO = "summarytrips_partes_odometro";
+/** Mes pedido entero cuyos viajes se quedaban cortos: km del odómetro. Ver `kmPorOdometro.ts`. */
+export const FUENTE_ODOMETRO = "summarytrips_odometro";
 /**
  * Cuántas peticiones puede gastar UNA pasada en pedir meses por partes.
  * Se suma al trabajo normal y va por el mismo limitador: con 12 cada 5
@@ -286,6 +290,15 @@ async function sincronizarCuenta(
       }
       if (pendientes.length === 0) continue;
 
+      // Dónde acabó cada vehículo el mes anterior: para fiarse del odómetro
+      // cuando los viajes se quedan cortos. Ver `kmPorOdometro.ts`.
+      const anterior = mesAnterior(mes);
+      const finesAnterior = await mapFinalOdometersOfMonth({
+        tenantId: op.tenantId, system: cuenta.key, accountKey: cuenta.accountKey,
+        year: anterior.year, month: anterior.month,
+      });
+      const diasMes = new Date(Date.UTC(mes.year, mes.month, 0)).getUTCDate();
+
       for (let i = 0; i < pendientes.length; i += lote) {
         const tanda = pendientes.slice(i, i + lote);
         r.lotes += 1;
@@ -332,8 +345,16 @@ async function sincronizarCuenta(
         const proveedorContesto = tanda.some((e) => porVehiculo.get(e.mobilink_id)?.tipo === "ok");
 
         for (const enlace of tanda) {
-          const res = porVehiculo.get(enlace.mobilink_id) ?? { tipo: "vacio" as const };
+          let res: Resultado = porVehiculo.get(enlace.mobilink_id) ?? { tipo: "vacio" as const };
           procesados.add(enlace.mobilink_id);
+          if (res.tipo === "ok") {
+            const km = kmPorOdometro({
+              km: res.resumen.distanceKm, odometroInicial: res.resumen.initialOdometerKm,
+              odometroFinal: res.resumen.finalOdometerKm, dias: diasMes,
+              finMesAnterior: finesAnterior.get(enlace.mobilink_id),
+            });
+            if (km != null) res = { tipo: "ok", fuente: FUENTE_ODOMETRO, resumen: { ...res.resumen, distanceKm: km } };
+          }
 
           if (res.tipo === "error") {
             anotarError(`${claveDeMes(mes)} ${enlace.external_code}: ${res.mensaje}`);
