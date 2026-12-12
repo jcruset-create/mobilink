@@ -38,6 +38,7 @@ import {
 import { IntegrationError } from "../domain/errors.ts";
 import { nextCorrelationId } from "../infrastructure/repositories.ts";
 import { esSuperadminPorSesion } from "./sesionSuperadmin.ts";
+import { montarTeltonika } from "./teltonika.ts";
 import { inventarioCombustible, veredictoCombustible } from "../application/services/fuelProbe.ts";
 import {
   listOperations,
@@ -480,6 +481,12 @@ export function createIntegrationHubRouter(): Router {
     } catch (err) {
       sendError(res, err);
     }
+  });
+
+  // ── Diagnóstico de los equipos Teltonika del receptor propio ──────────────
+  // Hereda el guard de arriba: solo super-admin. Ver api/teltonika.ts.
+  montarTeltonika(router, {
+    quien: (req) => ((req as ConSesion)[SUPERADMIN_POR_SESION] ? "super-admin (sesión)" : "token de administrador"),
   });
 
   // ── Catálogo controlado de WorkPlanner (SPEC §4) ───────────────────────────

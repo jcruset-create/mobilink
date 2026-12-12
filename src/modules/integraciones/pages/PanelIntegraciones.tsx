@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { getAdminHeaders } from "../../adminHeaders";
 import { listarEmpresas } from "../../tyrecontrol/services/data";
+import PestanaTeltonika from "./PestanaTeltonika";
 
 /**
  * Panel de integraciones del Mobilink Integration Hub (§2.11).
@@ -88,6 +89,15 @@ const CONNECTOR_META: Record<string, { nombre: string; kind: ConnectorKind; desc
       "Telemática de Movertis: posición, odómetro y resumen de kilómetros. " +
       'Config: {"baseUrl": "https://devapi.hellomovertis.com", "odometroEn": "km"} — sin unidad declarada NO se lee el odómetro, a propósito.',
     secretos: ["token", "api_key"],
+  },
+  teltonika: {
+    nombre: "Teltonika (receptor propio)",
+    kind: "telematics",
+    descripcion:
+      "Equipos Teltonika (FMC650) que llegan por el receptor TCP de Mobilink: posición y velocidad. " +
+      "SIN odómetro a propósito: no cambia la fuente del kilometraje oficial. Sin config ni secretos. " +
+      "Diagnóstico en la pestaña «📡 Teltonika».",
+    secretos: [],
   },
 };
 
@@ -1028,7 +1038,7 @@ function PestanaCatalogo({ tenantId }: { tenantId: string }) {
 
 export default function PanelIntegraciones() {
   const [tenantId, setTenantId] = useState(() => localStorage.getItem(TENANT_STORAGE_KEY) || "default");
-  const [pestana, setPestana] = useState<"conectores" | "operaciones" | "mapeos" | "catalogo">("conectores");
+  const [pestana, setPestana] = useState<"conectores" | "operaciones" | "mapeos" | "catalogo" | "teltonika">("conectores");
 
   useEffect(() => {
     localStorage.setItem(TENANT_STORAGE_KEY, tenantId);
@@ -1050,6 +1060,7 @@ export default function PanelIntegraciones() {
       { id: "operaciones" as const, label: "📋 Operaciones" },
       { id: "mapeos" as const, label: "🔗 Mapeos" },
       { id: "catalogo" as const, label: "📦 Catálogo" },
+      { id: "teltonika" as const, label: "📡 Teltonika" },
     ],
     []
   );
@@ -1099,6 +1110,7 @@ export default function PanelIntegraciones() {
         {pestana === "operaciones" && <PestanaOperaciones tenantId={tenantId} />}
         {pestana === "mapeos" && <PestanaMapeos tenantId={tenantId} />}
         {pestana === "catalogo" && <PestanaCatalogo tenantId={tenantId} />}
+        {pestana === "teltonika" && <PestanaTeltonika tenantId={tenantId} />}
       </main>
     </div>
   );

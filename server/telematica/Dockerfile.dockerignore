@@ -1,0 +1,8 @@
+# Contexto de construcción del receptor de Telemática. Todo fuera salvo lo que
+# hace falta: así ni un .env olvidado ni las apps móviles entran en la imagen.
+*
+!package.json
+!package-lock.json
+!server/telematica
+server/telematica/**/*.test.ts
+server/telematica/pruebasBd.ts

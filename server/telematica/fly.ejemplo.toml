@@ -1,0 +1,56 @@
+# EJEMPLO, NO DESPLEGADO. Fly.io está aprobado solo como opción provisional
+# para el piloto y sujeto a verificar precios, conectividad y condiciones. No
+# hay ninguna aplicación creada ni servicio contratado con este fichero.
+#
+# Para usarlo, cuando se autorice: copiarlo a fly.toml, revisar cada valor y
+# seguir docs/telematica/DESPLIEGUE.md. Los secretos (TEL_DATABASE_URL) van con
+# `fly secrets set`, nunca aquí.
+
+app = "CAMBIAR-nombre-de-la-app"
+
+# «mad» (Madrid) figura como región retirada en la documentación consultada.
+# Candidatas en Europa: cdg (París), fra (Fráncfort), ams (Ámsterdam). A
+# confirmar el día del alta, junto con la latencia hasta la base de datos.
+primary_region = "cdg"
+
+# Margen para el cierre ordenado: el receptor espera hasta TEL_ESPERA_CIERRE_MS
+# (10 s por defecto) a terminar los paquetes en curso.
+kill_signal = "SIGTERM"
+kill_timeout = "20s"
+
+[build]
+  dockerfile = "server/telematica/Dockerfile"
+
+[env]
+  TEL_ENTORNO = "staging"
+  TEL_PUERTO = "5027"
+  # La salud solo se expone dentro de la máquina y de la red privada de Fly.
+  TEL_PUERTO_SALUD = "8080"
+  TEL_HOST_SALUD = "0.0.0.0"
+  TEL_BD_SSL = "verificar"
+  # Para conocer la IP real del equipo detrás del proxy de Fly. Tiene que ir a
+  # la par con el handler «proxy_proto» de abajo: o los dos, o ninguno.
+  TEL_PROTOCOLO_PROXY = "1"
+
+# TCP crudo: sin handlers HTTP ni TLS. Exige una IPv4 DEDICADA (de pago); con
+# la IPv4 compartida de Fly solo funcionan HTTP y TLS con SNI.
+[[services]]
+  protocol = "tcp"
+  internal_port = 5027
+  # Un receptor que se duerme pierde conexiones: los equipos no esperan.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[services.ports]]
+    port = 5027
+    handlers = ["proxy_proto"]
+
+  [[services.tcp_checks]]
+    interval = "15s"
+    timeout = "3s"
+    grace_period = "10s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

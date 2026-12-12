@@ -32,6 +32,7 @@ import { TwilioWhatsAppConnector, type TwilioWhatsAppConfig } from "./communicat
 import { SmtpEmailConnector, type SmtpEmailConfig } from "./communications/smtp-email/SmtpEmailConnector.ts";
 import { MovertisConnector, type MovertisConfig } from "./telematics/movertis/MovertisConnector.ts";
 import { WebfleetConnector, type WebfleetConfig } from "./telematics/webfleet/WebfleetConnector.ts";
+import { TeltonikaConnector, type TeltonikaConfig } from "./telematics/teltonika/TeltonikaConnector.ts";
 
 /** Fábricas de conectores ERP disponibles, por key. */
 const ERP_FACTORIES: Record<string, (config: any) => IErpConnector> = {
@@ -313,6 +314,9 @@ export function supplierConnectorKeyForSupplierId(supplierId: string): string | 
 const TELEMATICS_FACTORIES: Record<string, (config: any) => ITelematicsConnector> = {
   movertis: (config: MovertisConfig) => new MovertisConnector(config),
   webfleet: (config: WebfleetConfig) => new WebfleetConnector(config),
+  // Equipos propios por el receptor TCP (server/telematica). Lee las tablas
+  // tel_* de la misma base; no tiene credenciales ni secretos.
+  teltonika: (config: TeltonikaConfig) => new TeltonikaConnector({ accountKey: config.accountKey }),
   // Futuro: "geotab", "samsara", OEM...
 };
 
