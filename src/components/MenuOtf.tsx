@@ -18,7 +18,7 @@ const claseItemV1 = (activo: boolean) =>
   }`;
 
 const claseItemV2 = (activo: boolean) =>
-  `flex items-center gap-3 whitespace-nowrap rounded-xl px-3 py-2.5 text-[15px] font-medium transition-colors [&>svg]:h-5 [&>svg]:w-5 ${
+  `flex min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-[15px] font-medium leading-snug break-words transition-colors [&>svg]:h-5 [&>svg]:w-5 [&>svg]:shrink-0 ${
     activo ? "bg-orange-600 text-white shadow-lg shadow-orange-900/30" : "text-slate-200 hover:bg-white/5"
   }`;
 
