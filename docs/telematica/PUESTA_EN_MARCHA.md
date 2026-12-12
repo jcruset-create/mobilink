@@ -48,9 +48,9 @@ para Accesos). Ningún cliente se conecta al receptor de Singapur.
 | 2 | Migraciones 0001–0005 en producción | Tú | Claude | **Hecho** el 12/12/2026 (08:51 UTC), comprobado |
 | 3 | Instalar el receptor, sin arrancarlo | Tú | Tú y Claude | **Hecho** el 12/12/2026 (14:19 UTC): paquete `3ae403bc` con huellas comprobadas, versión `20261212-141909-3ae403bc7de7`, habilitado y sin arrancar |
 | 4 | Credencial del receptor y rol en Supabase | Tú | Claude | **Hecho** el 12/12/2026: contraseña generada en el VPS; rol con login, sin superusuario y sin saltarse RLS, tope de 8 conexiones, miembro solo de `tel_receptor`. Pooler `aws-0-eu-west-1.pooler.supabase.com` (sesión, 5432) |
-| 5 | Certificado de Supabase en el VPS | Tú | Paso 7 | Pendiente |
+| 5 | Certificado de Supabase en el VPS | Tú | Paso 7 | **Hecho** el 12/12/2026: «Supabase Root 2021 CA», caduca el 26/04/2031, 640 root:mobilink-tel |
 | 6 | Autorizar el IMEI del piloto | Tú | Claude | **Hecho** el 12/12/2026 (09:53 UTC), comprobado: único equipo, `autorizado`, no simulado, sin empresa |
-| 7 | Arrancar el receptor | Tú | Tú y Claude | Pendiente |
+| 7 | Arrancar el receptor | Tú | Tú y Claude | **Hecho** el 12/12/2026 (14:38 UTC): `/salud` ok con esquema 5; base lista en 2,4 s con el certificado verificado; escucha en 0.0.0.0:5027 y 127.0.0.1:9090; 19 MB; Accesos activo. En Supabase, sesión de `tel_receptor_produccion` por Supavisor |
 | 8 | Abrir el 5027 | Tú | Tú | Pendiente |
 | 9 | Prueba desde Internet | Tú | Claude | Pendiente |
 | 10 | Configurar el FMC650 | Tú | Claude | **Solo con el 9 en verde** |
