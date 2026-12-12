@@ -204,8 +204,9 @@ export function dibujarMovimientos(doc: PDFKit.PDFDocument, movs: Movimiento[]):
       pad * 2;
 
     if (doc.y + alto > fondo()) {
+      // Sin fijar la y: la cabecera de la página (si la hay) ya la deja
+      // debajo de ella. Ponerla en el margen superior escribía encima.
       doc.addPage();
-      doc.y = doc.page.margins.top;
       cabecera();
     }
     const y = doc.y;
@@ -225,4 +226,17 @@ export function dibujarMovimientos(doc: PDFKit.PDFDocument, movs: Movimiento[]):
     doc.x = x0;
     doc.y = y + alto;
   });
+}
+
+/**
+ * Un día de Webfleet son miles de puntos. Para el mapa sobran: se queda uno de
+ * cada N, siempre con el primero y el último, hasta `max` como mucho.
+ */
+export function adelgazarTrack<T>(puntos: T[], max: number): T[] {
+  if (puntos.length <= max) return puntos;
+  const paso = Math.ceil(puntos.length / (max - 1));
+  const out: T[] = [];
+  for (let i = 0; i < puntos.length - 1; i += paso) out.push(puntos[i]);
+  out.push(puntos[puntos.length - 1]);
+  return out;
 }

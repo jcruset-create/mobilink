@@ -86,3 +86,15 @@ describe("movimientos de la furgoneta: salida, viaje, llegada y tiempo parado", 
     expect(r.text).toContain("fin del periodo");
   });
 });
+
+describe("adelgazarTrack", () => {
+  it("deja como mucho max puntos, con el primero y el último", async () => {
+    const { adelgazarTrack } = await import("./movimientos.ts");
+    const pts = Array.from({ length: 10_001 }, (_, i) => i);
+    const r = adelgazarTrack(pts, 4000);
+    expect(r.length).toBeLessThanOrEqual(4000);
+    expect(r[0]).toBe(0);
+    expect(r[r.length - 1]).toBe(10_000);
+    expect(adelgazarTrack([1, 2, 3], 4000)).toEqual([1, 2, 3]);
+  });
+});

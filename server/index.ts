@@ -7,7 +7,7 @@ import fs from "fs";
 import crypto from "crypto";
 import multer from "multer";
 import PDFDocument from "pdfkit";
-import { dibujarMovimientos, movimientosDeViajes, type LugarConocido } from "./webfleet/movimientos.ts";
+import { adelgazarTrack, dibujarMovimientos, lugarConocido, movimientosDeViajes, type LugarConocido } from "./webfleet/movimientos.ts";
 import sharp from "sharp";
 import nodemailer from "nodemailer";
 import { fileURLToPath } from "url";
@@ -12023,6 +12023,31 @@ app.get(
   }
 );
 
+// ── Recorrido de una furgoneta en un periodo: lo comparten el PDF y el mapa ──
+async function recorridoFurgoneta(objectno: string, fromMs: number, toMs: number, minStopSec: number) {
+  const [trips, track] = await Promise.all([
+    getWebfleetTrips(objectno, fromMs, toMs),
+    getWebfleetTracks(objectno, fromMs, toMs).catch(() => [] as { lat: number; lng: number }[]),
+  ]);
+  // Los lugares conocidos (taller, base, clientes) dan nombre a salidas y llegadas.
+  const lugares = await db
+    .query(`SELECT nombre, lat, lng FROM roadside_known_places WHERE active = true`)
+    .then((r) => r.rows.map((l: any) => ({ nombre: String(l.nombre), lat: Number(l.lat), lng: Number(l.lng) })))
+    .catch(() => [] as LugarConocido[]);
+  const movs = movimientosDeViajes(trips, { minParadaSec: minStopSec, lugares });
+  const velMax = trips.reduce((m, t) => Math.max(m, Number(t.max_speed) || 0), 0);
+  const resumen = {
+    km: trips.reduce((s, t) => s + (t.distance || 0), 0) / 1000,
+    conduccionSec: trips.reduce((s, t) => s + (t.duration || 0), 0),
+    paradoSec: movs.reduce((s, m) => s + (m.paradoSec ?? 0), 0),
+    primeraSalidaMs: trips.length ? new Date(trips[0].start_time).getTime() : null,
+    ultimaLlegadaMs: trips.length ? new Date(trips[trips.length - 1].end_time).getTime() : null,
+    velMaxKmh: velMax > 0 ? velMax : null,
+    conductor: trips.find((t) => t.drivername)?.drivername || null,
+  };
+  return { trips, track, lugares, movs, resumen };
+}
+
 // ── Informe de seguimiento de furgoneta (recorrido + paradas, estilo Webfleet) ──
 async function buildVehicleTrackingPdfBuffer(
   objectno: string,
@@ -12035,24 +12060,9 @@ async function buildVehicleTrackingPdfBuffer(
   } = {}
 ): Promise<Buffer> {
   const minStopSec = opts.minStopSec ?? 180;
-
-  const [trips, track] = await Promise.all([
-    getWebfleetTrips(objectno, fromMs, toMs),
-    getWebfleetTracks(objectno, fromMs, toMs).catch(() => [] as { lat: number; lng: number }[]),
-  ]);
-  // Los lugares conocidos (taller, base, clientes) dan nombre a salidas y llegadas.
-  const lugares = await db
-    .query(`SELECT nombre, lat, lng FROM roadside_known_places WHERE active = true`)
-    .then((r) => r.rows.map((l: any) => ({ nombre: String(l.nombre), lat: Number(l.lat), lng: Number(l.lng) })))
-    .catch(() => [] as LugarConocido[]);
-  const movs = movimientosDeViajes(trips, { minParadaSec: minStopSec, lugares });
-
-  const totalKm = trips.reduce((s, t) => s + (t.distance || 0), 0) / 1000;
-  const driveSec = trips.reduce((s, t) => s + (t.duration || 0), 0);
-  const stoppedSec = movs.reduce((s, m) => s + (m.paradoSec ?? 0), 0);
-  const driver = trips.find((t) => t.drivername)?.drivername || "-";
-  const firstStart = trips.length ? new Date(trips[0].start_time).getTime() : null;
-  const lastEnd = trips.length ? new Date(trips[trips.length - 1].end_time).getTime() : null;
+  const { trips, track, movs, resumen } = await recorridoFurgoneta(objectno, fromMs, toMs, minStopSec);
+  const { km: totalKm, conduccionSec: driveSec, paradoSec: stoppedSec, primeraSalidaMs: firstStart, ultimaLlegadaMs: lastEnd } = resumen;
+  const driver = resumen.conductor || "-";
 
   const doc = new PDFDocument({ margin: 40, size: "A4" });
   const chunks: Buffer[] = [];
@@ -12105,7 +12115,7 @@ async function buildVehicleTrackingPdfBuffer(
 
   // Una fila por movimiento: salida, viaje, llegada y tiempo parado.
   doc.addPage();
-  doc.fontSize(13).font("Helvetica-Bold").fillColor("#000000").text("Movimientos", doc.page.margins.left, doc.page.margins.top);
+  doc.fontSize(13).font("Helvetica-Bold").fillColor("#000000").text("Movimientos", doc.page.margins.left, doc.y);
   doc.fontSize(8).font("Helvetica").fillColor("#64748b").text(
     `Hora y lugar de salida, tiempo de viaje y km, hora y lugar de llegada, y tiempo parado allí hasta la salida siguiente. ` +
     `Las paradas de menos de ${Math.round(minStopSec / 60)} min no cortan el movimiento: se indican como «paradas cortas».`
@@ -12116,6 +12126,43 @@ async function buildVehicleTrackingPdfBuffer(
   doc.end();
   return finished;
 }
+
+// El mismo recorrido en datos, para el mapa interactivo (RecorridoFurgonetaPage).
+app.get("/api/webfleet/vehicle/:objectno/recorrido", requireAdminRole, async (req, res) => {
+  try {
+    const objectno = String(req.params.objectno);
+    const from = Number(req.query.from);
+    const to = Number(req.query.to);
+    const minStop = req.query.minStop ? Number(req.query.minStop) : 180;
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 7 * 86_400_000) {
+      return res.status(400).json({ error: "Parámetros from/to (ms) requeridos, como mucho 7 días" });
+    }
+    if (!Number.isFinite(minStop) || minStop < 0 || minStop > 7200) {
+      return res.status(400).json({ error: "minStop fuera de rango" });
+    }
+    const vp = await db.query(
+      `SELECT plate, name FROM roadside_vehicles WHERE "webfleetVehicleId" = $1 LIMIT 1`, [objectno]);
+    const { track, lugares, movs, resumen } = await recorridoFurgoneta(objectno, from, to, minStop);
+    res.json({
+      objectno,
+      matricula: vp.rows[0]?.plate ?? null,
+      nombre: vp.rows[0]?.name ?? null,
+      desdeMs: from,
+      hastaMs: to,
+      minParadaSec: minStop,
+      resumen: { ...resumen, movimientos: movs.length },
+      movimientos: movs.map((m) => ({
+        ...m,
+        salidaConocida: lugarConocido(m.salidaLat, m.salidaLng, lugares) !== null,
+        llegadaConocida: lugarConocido(m.llegadaLat, m.llegadaLng, lugares) !== null,
+      })),
+      track: adelgazarTrack(track, 4000).map((p) => [p.lat, p.lng]),
+    });
+  } catch (error: any) {
+    console.error("GET recorrido (vehicle) error:", error?.message || error);
+    if (!res.headersSent) res.status(502).json({ error: "No se ha podido leer el recorrido de Webfleet" });
+  }
+});
 
 // Por furgoneta + rango de fechas
 app.get("/api/webfleet/vehicle/:objectno/tracking-report.pdf", requireAdminRole, async (req, res) => {
