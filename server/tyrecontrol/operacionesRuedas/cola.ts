@@ -37,12 +37,19 @@
  *       `clienteEscrituraTc`): llave de escritura, entorno que no sea
  *       producción y lista blanca `TC_ESCRITURA_EMPRESAS`.
  *   La comprobación y la escritura quedan dentro de la misma transacción de
- *   Assist (nada de Assist cambia en medio) y las RPC de TC reciben el montaje
- *   esperado (`p_montaje`/`p_montaje_actual`): si cambió en TC, TC la rechaza.
+ *   Assist (nada de Assist cambia en medio) y las RPC de TC (unidad 7) reciben
+ *   el testigo completo y la correlación: TC bloquea el montaje, lo comprueba
+ *   y aplica TODO o NADA en una transacción; con la misma correlación, la
+ *   segunda llamada devuelve lo ya aplicado (idempotencia en TC).
+ *   Si el testigo no cuadra pero TC tiene la aplicación de esta correlación,
+ *   es un intento anterior nuestro cuya respuesta se perdió: COMPLETED.
  *
  * ── Estados (D10) ───────────────────────────────────────────────────────────
  *   Cola → `estado_sync` con `estadoSyncDeCola` (unidad 1). CONFIRMADA solo la
- *   pone la RELECTURA de TC: enviada no significa registrada.
+ *   pone la RELECTURA de TC: enviada no significa registrada. Para sustitución
+ *   y desmontaje, la relectura exige la aplicación registrada en TC
+ *   (`tc_assist_aplicacion`), que solo existe si el cambio está ENTERO.
+ *   Identidad del entrante que no cuadra (D2) → CONFLICTO `REVISION_IDENTIDAD`.
  *
  * ── Trazabilidad ────────────────────────────────────────────────────────────
  *   Cada transición de la sincronización deja un evento en
@@ -64,7 +71,7 @@ import { buscarEvidencia, ejecutarReparacion, type Desenlace, type PlanReparacio
 import { posicionDelPlano } from "../ruedas.ts";
 import type { CambioVehiculo, FilaVinculo, Rol } from "../vinculoEmpresa.ts";
 import {
-  AVISO_VEHICULO_CAMBIADO, comprobarTestigo, estadoSyncDeCola, OPERACION_COLA, transicionSyncPermitida,
+  AVISO_VEHICULO_CAMBIADO, CODIGO_REVISION_IDENTIDAD, comprobarTestigo, estadoSyncDeCola, OPERACION_COLA, transicionSyncPermitida,
   type EstadoSync, type TipoOperacion,
 } from "./dominio.ts";
 import {
@@ -101,9 +108,25 @@ export async function leerRuedaTc(op: Pick<Operacion, "tcVehiculoId" | "codigoPo
   };
 }
 
+/**
+ * Unidad 7: la aplicación que TC registró para esta correlación
+ * (`tc_assist_aplicacion`), o null si TC no tiene nada. Lanza si TC no
+ * responde. Solo lee. Es la ÚNICA prueba de que una sustitución o un
+ * desmontaje de Assist está hecho, y entero: TC la escribe en la misma
+ * transacción que el cambio.
+ */
+export async function leerAplicacionTc(op: Pick<Operacion, "correlationId" | "tcEmpresaId">): Promise<Record<string, unknown> | null> {
+  const r = await llamarRpc<Record<string, unknown> | null>("TC_TYRE_OP_LOOKUP", "tc_assist_aplicacion", { p_correlacion: op.correlationId },
+    { empresaId: op.tcEmpresaId });
+  if (!r.ok) throw new Error((r as { mensaje: string }).mensaje || "TyreControl no responde");
+  const a = r.datos;
+  return a && typeof a === "object" && (a as { correlacion?: unknown }).correlacion === op.correlationId ? a : null;
+}
+
 /** Lo que se puede sustituir en las pruebas (TC simulado). Por defecto, lo real. */
 export type DepsCola = {
   leerRueda?: typeof leerRuedaTc;
+  leerAplicacion?: typeof leerAplicacionTc;
   llamar?: typeof llamarRpc;
   clienteEscritura?: typeof clienteEscrituraTc;
   reparar?: typeof ejecutarReparacion;
@@ -111,6 +134,7 @@ export type DepsCola = {
 };
 const deps = (d: DepsCola = {}) => ({
   leerRueda: d.leerRueda ?? leerRuedaTc,
+  leerAplicacion: d.leerAplicacion ?? leerAplicacionTc,
   llamar: d.llamar ?? llamarRpc,
   clienteEscritura: d.clienteEscritura ?? clienteEscrituraTc,
   reparar: d.reparar ?? ejecutarReparacion,
@@ -400,8 +424,11 @@ type Veredicto = "APLICADA" | "NO_APLICADA" | "PARCIAL" | "AMBIGUA";
 /**
  * ¿Está en TC lo que se mandó? Lo usan la relectura (D10) y el reintento de
  * una operación cuyo intento anterior murió a medias. Solo lee.
- *   · desmontaje: el montaje esperado ya no está y la posición quedó vacía;
- *   · sustitución: hay OTRO montaje con OTRO neumático (vacía = a medias);
+ *   · sustitución y desmontaje (unidad 7): APLICADA solo si TC tiene la
+ *     aplicación registrada con esta correlación (`tc_assist_aplicacion`), que
+ *     se escribe en la misma transacción que el cambio: o está entera o no
+ *     está. El plano NUNCA basta para confirmar (otro pudo cambiar la rueda);
+ *     solo sirve para saber que no se aplicó (el montaje esperado sigue ahí);
  *   · reparación: TC tiene la operación de reparación enlazada a la incidencia.
  */
 async function evidencia(op: Operacion, respuesta: Record<string, unknown>, d: ReturnType<typeof deps>): Promise<{ v: Veredicto; motivo: string }> {
@@ -410,15 +437,16 @@ async function evidencia(op: Operacion, respuesta: Record<string, unknown>, d: R
     if (!inc) return { v: "AMBIGUA", motivo: "sin_incidencia" };
     return (await d.evidenciaReparacion(inc)) ? { v: "APLICADA", motivo: "operacion_tc_encontrada" } : { v: "NO_APLICADA", motivo: "sin_operacion_tc" };
   }
+  let apl: Record<string, unknown> | null;
+  try { apl = await d.leerAplicacion(op); } catch { return { v: "AMBIGUA", motivo: "tc_no_disponible" }; }
+  if (apl) return { v: "APLICADA", motivo: "aplicacion_registrada" };
   let l: LecturaTc | null;
   try { l = await d.leerRueda(op); } catch { return { v: "AMBIGUA", motivo: "tc_no_disponible" }; }
   if (!l || !l.posicionId) return { v: "AMBIGUA", motivo: "posicion_no_encontrada" };
   if (l.montajeActualId === op.montajeEsperado) return { v: "NO_APLICADA", motivo: "montaje_sin_cambios" };
-  if (op.tipo === "DESMONTAJE") {
-    return l.montajeActualId == null ? { v: "APLICADA", motivo: "posicion_vacia" } : { v: "AMBIGUA", motivo: "otro_montaje_en_la_posicion" };
-  }
-  if (l.montajeActualId == null) return { v: "PARCIAL", motivo: "posicion_vacia" };
-  return l.neumaticoId && l.neumaticoId !== op.neumaticoEsperado ? { v: "APLICADA", motivo: "neumatico_nuevo_montado" } : { v: "AMBIGUA", motivo: "montaje_cambiado_mismo_neumatico" };
+  // Cambió sin aplicación de Assist: no es nuestro. Una sustitución nunca se da por buena así.
+  if (op.tipo === "SUSTITUCION" && l.montajeActualId == null) return { v: "PARCIAL", motivo: "posicion_vacia_sin_aplicacion" };
+  return { v: "AMBIGUA", motivo: "montaje_cambiado_sin_aplicacion" };
 }
 
 /** Desenlace común de los tres tipos (el de Fase 0). */
@@ -454,11 +482,18 @@ async function enviar(op: Operacion, q: FilaCola, envio: EnvioOk, d: ReturnType<
   const resumen: Record<string, unknown> = { ...(resumenRespuesta(ultima) ?? {}), pasos: envio.pasos.length, pasosHechos: hechos };
   if (ultima?.ok) return { estado: "COMPLETED", operacionTcId: (resumen.idTc as string) ?? null, incidenciaId: null, camino: "en_sitio", respuesta: resumen, pasosHechos: hechos };
   const f = ultima as { codigo: string; mensaje: string; reintentable: boolean };
-  // A medias (desmontado y no montado): ni reintento a ciegas ni conflicto: una persona.
+  // A medias: con las RPC atómicas de la unidad 7 (un solo paso) no puede pasar; si algún día hay dos, una persona.
   if (hechos > 0) return { estado: "MANUAL_REVIEW", motivo: `Paso ${hechos + 1} de ${envio.pasos.length} falló: ${f.codigo}`, incidenciaId: null, respuesta: resumen, pasosHechos: hechos };
   if (f.codigo === "tc_write_disabled") return { estado: "RETRY", codigo: f.codigo, motivo: f.mensaje, respuesta: resumen };
-  // Montaje que ya no existe en TC: la rueda cambió (D9) aunque el testigo de hace un instante dijera otra cosa.
-  if (/montaje.*no encontrado/i.test(f.mensaje ?? "")) return { estado: "CONFLICT", motivo: f.mensaje, respuesta: resumen };
+  const msg = String(f.mensaje ?? "");
+  // D2: la identidad del entrante no cuadra (o la ganó otra alta a la vez). TC no escribió nada: revisión de oficina.
+  if (/IDENTIDAD_[A-Z_]+|uq_tc_neu_(rfid|serie)/.test(msg)) {
+    return { estado: "FAILED", codigo: CODIGO_REVISION_IDENTIDAD, motivo: msg, respuesta: { ...resumen, codigo: CODIGO_REVISION_IDENTIDAD } };
+  }
+  // La misma correlación con otros datos: no se aplica nada y lo mira una persona.
+  if (/CORRELACION_REUTILIZADA/.test(msg)) return { estado: "MANUAL_REVIEW", motivo: msg, incidenciaId: null, respuesta: resumen };
+  // Montaje que ya no existe o no cuadra en TC: la rueda cambió (D9) aunque el testigo de hace un instante dijera otra cosa.
+  if (/MONTAJE_CAMBIADO|montaje.*no encontrado/i.test(msg)) return { estado: "CONFLICT", motivo: f.mensaje, respuesta: resumen };
   return f.reintentable ? { estado: "RETRY", codigo: f.codigo, motivo: f.mensaje, respuesta: resumen }
     : { estado: "FAILED", codigo: f.codigo, motivo: f.mensaje, respuesta: resumen };
 }
@@ -541,6 +576,16 @@ export async function procesarOperacionCola(reclamada: FilaCola, dd: DepsCola = 
       return reintento("tc_unavailable", (e as Error)?.message ?? "TyreControl no responde");
     }
     const t = comprobarTestigo(op.montajeEsperado, lectura?.montajeActualId ?? null);
+    if (lectura && lectura.posicionId === op.posicionId && !t.ok && op.tipo !== "REPARACION") {
+      // ¿Lo cambió un intento anterior NUESTRO cuya respuesta se perdió? Si TC tiene
+      // la aplicación de esta correlación, ya está hecho (y entero): no es conflicto.
+      let apl: Record<string, unknown> | null;
+      try { apl = await d.leerAplicacion(op); } catch (e) { return reintento("tc_unavailable", (e as Error)?.message ?? "TyreControl no responde"); }
+      if (apl) {
+        return fin({ status: "COMPLETED", responsePayload: { recuperada: "aplicacion_registrada" }, evento: "cola.ya_aplicada",
+          respuesta: { ok: true, evidencia: "aplicacion_registrada" } });
+      }
+    }
     if (!lectura || lectura.posicionId !== op.posicionId || !t.ok) {
       const motivo = !lectura ? "vehiculo_no_encontrado" : lectura.posicionId !== op.posicionId ? "posicion_cambiada" : (t as { motivo: string }).motivo;
       return fin({ status: "FAILED", errorCode: "tc_montaje_cambiado", errorMessage: motivo, evento: "cola.conflicto_testigo" });
@@ -574,8 +619,11 @@ export async function procesarOperacionCola(reclamada: FilaCola, dd: DepsCola = 
           return fin({ status: "RETRY_PENDING", errorCode: r.codigo, errorMessage: r.motivo, evento: "cola.espera_llave", respuesta });
         }
         return reintento(r.codigo, r.motivo, respuesta);
-      default:
-        return fin({ status: "FAILED", errorCode: (r as { codigo: string }).codigo, errorMessage: (r as { motivo: string }).motivo, evento: "cola.fallida", respuesta });
+      default: {
+        const codigo = (r as { codigo: string }).codigo;
+        return fin({ status: "FAILED", errorCode: codigo, errorMessage: (r as { motivo: string }).motivo,
+          evento: codigo === CODIGO_REVISION_IDENTIDAD ? "cola.revision_identidad" : "cola.fallida", respuesta });
+      }
     }
   } catch (e) {
     await c.query("ROLLBACK").catch(() => {});
