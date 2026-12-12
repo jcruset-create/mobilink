@@ -6,7 +6,7 @@ import {
   ruedasCambio, ruedasTocadas, TIPOS_INTERVENCION, ZONAS_PINCHAZO,
   type Intervencion, type TipoIntervencion,
 } from "../modules/intervencionesRuedas";
-import { PlanoTc } from "./tyrecontrol/PlanoTc";
+import VehiculoSvg from "./otf/VehiculoSvg";
 
 /**
  * Las ruedas de un trabajo de OTF: el plano del vehículo tal como está en
@@ -65,45 +65,45 @@ const corto = (p: PosicionPlano) => {
  * asistencia); aquí solo se decide qué lleva cada caja y su aspecto en la OTF.
  */
 export function PlanoRuedas({
-  plano, seleccion, onToggle, compacto = false, intervenciones,
+  plano, seleccion, onToggle, compacto = false, intervenciones, tipo,
 }: {
   plano: Pick<Plano, "imagenUrl" | "posiciones">; seleccion: string[]; onToggle?: (codigo: string) => void; compacto?: boolean;
   /** Con ellas, cada rueda lleva el color y el icono de lo que se le hace. */
   intervenciones?: Intervencion[] | null;
+  /** Tipo de vehículo de TyreControl: con «remolque» se dibuja sin cabina. */
+  tipo?: string | null;
 }) {
   const tiposDe = (codigo: string) =>
     (intervenciones ?? []).filter((i) => i.codigo === codigo).map((i) => i.tipo)
       .sort((a, b) => TIPOS_INTERVENCION.indexOf(a) - TIPOS_INTERVENCION.indexOf(b));
+  // Plano técnico en SVG a partir de las posiciones reales (ejes, lados, gemelas):
+  // vale para cualquier configuración, sin depender de la imagen del tipo.
   return (
-    <PlanoTc
-      posiciones={plano.posiciones}
-      imagenUrl={plano.imagenUrl}
-      seleccion={seleccion}
-      onToggle={onToggle}
-      maxWidth={compacto ? 140 : 420}
-      cajaRejilla={{ width: compacto ? 34 : 76, height: compacto ? 22 : 52 }}
-      decorar={(p, on) => {
-        const tipos = intervenciones ? tiposDe(p.codigo) : [];
-        const color = tipos.length ? INTERVENCIONES[tipos[0]].color : null;
-        return {
-          className: `flex flex-col items-center justify-center overflow-hidden rounded-md border-2 px-0.5 text-center leading-tight ${
-            color ? "text-white" : on ? "border-orange-300 bg-orange-600 text-white" : "border-slate-500 bg-slate-900/85 text-slate-300"
-          } ${onToggle ? "cursor-pointer hover:border-orange-400" : "cursor-default"}`,
-          estilo: color ? { borderColor: color, background: `${color}cc` } : undefined,
-          contenido: (
-            <>
-              {tipos.length > 0 && <span className={compacto ? "text-[8px]" : "text-sm leading-none"}>{tipos.map((t) => INTERVENCIONES[t].icono).join("")}</span>}
-              <span className={`font-black ${compacto ? "text-[8px]" : "text-[10px]"}`}>{!tipos.length && on ? "✓ " : ""}{corto(p)}</span>
-              {!compacto && (
-                <span className="w-full truncate text-[9px] font-medium opacity-80">
-                  {tipos.length ? tipos.map((t) => INTERVENCIONES[t].etiqueta).join(" + ") : p.montado ?? "vacía"}
-                </span>
-              )}
-            </>
-          ),
-        };
-      }}
-    />
+    <div className={`rounded-xl border border-white/10 bg-[#0b1224] ${compacto ? "p-1" : "p-2"}`}>
+      <VehiculoSvg
+        posiciones={plano.posiciones}
+        tipo={tipo}
+        marcadas={seleccion}
+        etiquetas={compacto ? "ninguna" : "dentro"}
+        onToggle={onToggle}
+        colorDe={(c) => {
+          const tipos = intervenciones ? tiposDe(c) : [];
+          return tipos.length ? INTERVENCIONES[tipos[0]].color : null;
+        }}
+        iconoDe={(c) => {
+          const tipos = intervenciones ? tiposDe(c) : [];
+          return tipos.length ? tipos.map((t) => INTERVENCIONES[t].icono).join("") : null;
+        }}
+        tituloDe={(c) => {
+          const p = plano.posiciones.find((x) => x.codigo === c);
+          const tipos = intervenciones ? tiposDe(c) : [];
+          const que = tipos.length ? tipos.map((t) => INTERVENCIONES[t].etiqueta).join(" + ") : null;
+          return [corto(p ?? { codigo: c } as PosicionPlano), que, p?.montado ? `montado: ${p.montado}` : "vacía"].filter(Boolean).join(" · ");
+        }}
+        testId="plano-ruedas"
+        className={compacto ? "h-auto w-full" : "mx-auto h-auto max-h-[340px] w-full"}
+      />
+    </div>
   );
 }
 
@@ -335,9 +335,9 @@ export default function OtfNeumaticos({
             </div>
           </div>
 
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid gap-3">
             <div>
-              <PlanoRuedas plano={plano} seleccion={seleccion} onToggle={toggle} intervenciones={intervenciones} />
+              <PlanoRuedas plano={plano} seleccion={seleccion} onToggle={toggle} intervenciones={intervenciones} tipo={plano.tipo?.nombre ?? veh?.vehiculo?.tipoNombre} />
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {ejes.map((e) => (
                   <button key={e} type="button" onClick={() => marcarEje(e)} className="rounded-md border border-slate-600 bg-slate-800 px-2 py-1 text-xs font-semibold text-slate-200 hover:border-orange-400">
